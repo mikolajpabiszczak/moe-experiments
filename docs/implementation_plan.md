@@ -14,8 +14,11 @@ gate. They are not decided in advance.
 - [x] **S0.1** `AGENTS.md`, this plan and `OBSERVATIONS.md`.
 - [x] **S0.2** Switch to Python 3.14: `.python-version` and `requires-python`.
   - torchvision declares `!=3.14.1`; uv provides 3.14.6.
-- [ ] **S0.3** Dev dependencies: `uv add --dev ruff ty pytest`. (pre-commit and
-  commitizen are not project dependencies; they run via `uvx`.)
+- [x] **S0.3** Dev dependencies: `uv add --dev ruff ty pytest`. (pre-commit and
+  commitizen are not project dependencies; they run via `uvx`.) Also
+  commitizen: `[tool.commitizen]` (Conventional Commits, `cz bump` with the
+  `uv` version provider and changelog) and a `commit-msg` hook in
+  `.pre-commit-config.yaml`.
 - [ ] **S0.4** Runtime dependencies: `torch`, `torchvision`; check import and
   available devices.
   - Open: torch build and device support on macOS (CPU / MPS).
@@ -33,10 +36,9 @@ gate. They are not decided in advance.
 - [ ] **S0.9** jaxtyping (runtime) and beartype (dev); enable shape checks in
   tests via `--jaxtyping-packages=moe_experiments,beartype.beartype`; confirm
   ty understands jaxtyping annotations.
-- [ ] **S0.10** README section listing the developer tools to install (uv,
-  pre-commit, commitizen) with links to their documentation.
-- [ ] **S0.11** commitizen: `[tool.commitizen]` configuration (Conventional
-  Commits) and a `commit-msg` hook in `.pre-commit-config.yaml`.
+- [ ] **S0.10** README section listing the developer tools (uv, pre-commit,
+  commitizen) with links to their documentation, and the one-time
+  `uvx pre-commit install`.
 
 ## Phase 1: Configuration
 

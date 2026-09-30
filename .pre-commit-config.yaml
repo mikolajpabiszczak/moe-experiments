@@ -1,0 +1,59 @@
+# See https://pre-commit.com for more information
+# See https://pre-commit.com/hooks.html for more hooks
+# `pre-commit install` sets up both hook types; hooks run at pre-commit unless they declare their own stages.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+repos:
+  # Standard hygiene and sanity checks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: detect-private-key
+      # ML Asset & Weight Protection (prevents accidental commits of checkpoints/datasets)
+      - id: check-added-large-files
+        args: ["--maxkb=1000", "--enforce-all"]
+
+  # Jupyter Notebook Sanitization (strips outputs and metadata before committing)
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.7.1
+    hooks:
+      - id: nbstripout
+
+  # Secrets & Security Scanning (detects exposed API keys, credentials, and tokens)
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.18.4
+    hooks:
+      - id: gitleaks
+
+  # Ruff linting and formatting (matches pyproject.toml settings)
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.9
+    hooks:
+      # Run linter (supports auto-fixing standard errors and imports)
+      - id: ruff
+        args: ["--fix", "--unsafe-fixes"]
+      # Run formatter
+      - id: ruff-format
+
+  # Local hooks for tools integrated with the uv development environment
+  - repo: local
+    hooks:
+      # Type checking using ty as defined in pyproject.toml
+      - id: ty-check
+        name: ty check
+        entry: uv run ty check
+        language: system
+        types: [python]
+        pass_filenames: false
+
+  # Commit message check (Conventional Commits, configured in [tool.commitizen])
+  - repo: https://github.com/commitizen-tools/commitizen
+    rev: v4.19.0
+    hooks:
+      - id: commitizen

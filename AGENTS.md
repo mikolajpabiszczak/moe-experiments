@@ -81,8 +81,9 @@ The test: every changed line must trace back to the approved mini-plan.
 
 - Run git commands that change repository state (`add`, `commit`, `push`,
   `pull`, `merge`, `rebase`, `reset`, `restore`, `checkout`, `switch`, `stash`,
-  `tag`, creating or deleting branches). Read-only commands such as
-  `git status`, `git diff` and `git log` are fine.
+  `tag`, creating or deleting branches), or tools that commit or tag (e.g.
+  `cz bump`). Read-only commands such as `git status`, `git diff` and
+  `git log` are fine.
 - Edit `uv.lock` by hand or install packages with `pip`. Use `uv` (see
   "Dependencies").
 - Add datasets, model checkpoints, MLflow run data or other large binary files
