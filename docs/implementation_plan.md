@@ -1,0 +1,122 @@
+# Implementation plan
+
+Ordered list of implementation steps. Every step follows the step protocol in
+[AGENTS.md](../AGENTS.md): Plan gate → Implement → Verify → Review gate → the
+user commits. One step = one concept = one commit.
+
+Status: `[ ]` to do · `[x]` done (marked during the step's Implement phase).
+
+Open decisions are listed under the step where they will be raised at the Plan
+gate. They are not decided in advance.
+
+## Phase 0: Setup
+
+- [x] **S0.1** `AGENTS.md`, this plan and `OBSERVATIONS.md`.
+- [ ] **S0.2** Switch to Python 3.14: `.python-version` and `requires-python`.
+  - torchvision declares `!=3.14.1`; uv provides 3.14.6.
+- [ ] **S0.3** Dev dependencies: `uv add --dev ruff ty pytest`. (pre-commit and
+  commitizen are not project dependencies; they run via `uvx`.)
+- [ ] **S0.4** Runtime dependencies: `torch`, `torchvision`; check import and
+  available devices.
+  - Open: torch build and device support on macOS (CPU / MPS).
+- [ ] **S0.5** Runtime dependencies: `lightning`, `mlflow`, `pydantic`,
+  `pyyaml`, `typer`, `loguru`.
+- [ ] **S0.6** `[tool.ruff]` configuration; `ruff check` and
+  `ruff format --check` pass. Disable F722 (jaxtyping shape strings). Align the
+  ruff version in `.pre-commit-config.yaml` with the locked version.
+- [ ] **S0.7** `[tool.ty]` configuration; `ty check` passes.
+  - Open: what happens to the placeholder `main()` and the `moe-experiments`
+    script entry.
+- [ ] **S0.8** `[tool.pytest]` configuration, `tests/` with a first test,
+  `--device=cpu|mps|cuda` option (default `cpu`) exposed as a `device` fixture
+  in `tests/conftest.py`; `uvx pre-commit run --all-files` passes.
+- [ ] **S0.9** jaxtyping (runtime) and beartype (dev); enable shape checks in
+  tests via `--jaxtyping-packages=moe_experiments,beartype.beartype`; confirm
+  ty understands jaxtyping annotations.
+- [ ] **S0.10** README section listing the developer tools to install (uv,
+  pre-commit, commitizen) with links to their documentation.
+- [ ] **S0.11** commitizen: `[tool.commitizen]` configuration (Conventional
+  Commits) and a `commit-msg` hook in `.pre-commit-config.yaml`.
+
+## Phase 1: Configuration
+
+- [ ] **S1.1** Pydantic `ModelConfig` and `MoEConfig`.
+  - Open: field names; how `moe4_matched` expresses the expert hidden dim.
+- [ ] **S1.2** Pydantic `DataConfig` and `OptimConfig`.
+- [ ] **S1.3** `ExperimentConfig` composing the above, YAML loader, `dense.yaml`,
+  round-trip test.
+  - Open: where experiment YAML files live.
+
+## Phase 2: Dense ViT
+
+- [ ] **S2.1** Multi-head self-attention.
+- [ ] **S2.2** Dense FFN (Linear → GELU → Linear).
+- [ ] **S2.3** Pre-norm `TransformerBlock` with a swappable FFN slot.
+- [ ] **S2.4** Patch embedding, CLS token, learnable positional embedding.
+- [ ] **S2.5** Full `ViT` (d_model 256, 8 layers, 8 heads, FFN 1024, patch 8,
+  128×128 input).
+- [ ] **S2.6** Parameter counts (≈5–6M total; 4.19M in the FFNs).
+
+## Phase 3: Pipeline and data
+
+- [ ] **S3.1** Choose the pipeline and artifact-tracking approach, with tiny
+  prototypes of the main candidates.
+  - Goals: an experiment is a DAG of stages (download, split, train,
+    evaluate); explicit inputs and outputs; no magic file names; outputs
+    tracked and retrievable.
+  - Options: (1) Snakemake + MLflow artifacts; (2) Taskfile + MLflow (**owner
+    leans towards this**); (3) DataLad (+ Snakemake), which makes its own
+    commits; (4) Kedro + kedro-mlflow. DVC rejected: moved to lakeFS in
+    Nov 2025, last release in Mar 2026.
+  - Owner preference: run artifacts in gitignored top-level directories next
+    to `src/` (e.g. `data/`, `models/`).
+  - Open: MLflow backend (file store vs SQLite) and its location.
+- [ ] **S3.2** Fixed-seed 45k / 5k train/validation split.
+- [ ] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
+  Resize(128) → Normalize (train); Resize → Normalize (eval).
+- [ ] **S3.4** CIFAR-100 `LightningDataModule`.
+
+## Phase 4: Training (dense baseline)
+
+- [ ] **S4.1** Loss (cross-entropy; place for the MoE auxiliary loss).
+- [ ] **S4.2** Linear warmup → cosine decay learning-rate schedule.
+- [ ] **S4.3** `LightningModule`: train / validation / test steps, accuracy.
+- [ ] **S4.4** AdamW (lr 3e-4, weight decay 0.05), schedule, gradient clipping
+  1.0.
+- [ ] **S4.5** MLflow logging (config, git commit, dirty-tree flag, metrics).
+- [ ] **S4.6** Training entry point (typer CLI with `--config`).
+- [ ] **S4.7** Smoke run on a tiny subset: trains, logs, saves a checkpoint.
+
+## Phase 5: MoE components
+
+- [ ] **S5.1** Top-1 router (softmax gating).
+- [ ] **S5.2** Expert bank (N independent FFNs).
+- [ ] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
+  capacity limit yet). Tests first: identical experts equal the dense FFN;
+  only selected experts and the router receive gradients; token order is
+  preserved; agreement with a per-token loop reference.
+  - Open: how the top-1 gate probability scales the output; router input and
+    noise.
+- [ ] **S5.4** Capacity factor, token dropping and overflow handling.
+  - Open: what a dropped token outputs (zero FFN output, i.e. residual only,
+    or something else).
+- [ ] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
+
+## Phase 6: Integration and experiments
+
+- [ ] **S6.1** Choose dense FFN or MoE from the config.
+- [ ] **S6.2** Add the auxiliary loss to the training loss (fixed weight 0.01).
+- [ ] **S6.3** Collect per-layer MoE metrics: expert_fraction,
+  mean_router_prob, router_entropy, tokens_dropped, capacity_overflow,
+  aux_loss.
+- [ ] **S6.4** Log the MoE metrics to MLflow.
+- [ ] **S6.5** Top-2 routing.
+- [ ] **S6.6** Experiment configs: moe2, moe4, moe8.
+- [ ] **S6.7** Experiment configs: moe4_matched, moe4_top2.
+
+## Phase 7: Reproducibility and evaluation
+
+- [ ] **S7.1** Deterministic seeding (seeds 1, 2, 3).
+- [ ] **S7.2** Best-validation checkpoint selection.
+- [ ] **S7.3** Single final evaluation on the test set.
+- [ ] **S7.4** Documentation: how to launch each experiment.
