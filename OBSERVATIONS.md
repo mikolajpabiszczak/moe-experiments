@@ -76,3 +76,13 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** The MoE sanity checks (identical experts, selective
   gradients, token order) are the tests-first of S5.3 rather than separate
   later steps.
+
+### 2026-10-01 · Library · uv resolves torchvision under `>=3.14` despite the 3.14.1 exclusion
+- **Context:** S0.2.
+- **Observation:** With `requires-python = ">=3.14"`, `uv lock` still resolves
+  torchvision 0.29.1, even though torchvision excludes Python 3.14.1.
+- **Evidence / reasoning:** Scratch project on 2026-10-01 (outside the repo):
+  `uv lock` with `requires-python` `>=3.14` and `>=3.14.2` both gave
+  torchvision 0.29.1.
+- **Consequence:** `requires-python` needs no special exclusion; `>=3.14` is
+  enough. Interpreter pinned with `uv python pin 3.14` (3.14.3 used locally).

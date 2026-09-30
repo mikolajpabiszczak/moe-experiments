@@ -12,7 +12,7 @@ gate. They are not decided in advance.
 ## Phase 0: Setup
 
 - [x] **S0.1** `AGENTS.md`, this plan and `OBSERVATIONS.md`.
-- [ ] **S0.2** Switch to Python 3.14: `.python-version` and `requires-python`.
+- [x] **S0.2** Switch to Python 3.14: `.python-version` and `requires-python`.
   - torchvision declares `!=3.14.1`; uv provides 3.14.6.
 - [ ] **S0.3** Dev dependencies: `uv add --dev ruff ty pytest`. (pre-commit and
   commitizen are not project dependencies; they run via `uvx`.)
