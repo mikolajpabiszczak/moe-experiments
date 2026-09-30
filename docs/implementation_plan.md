@@ -19,10 +19,10 @@ gate. They are not decided in advance.
   commitizen: `[tool.commitizen]` (Conventional Commits, `cz bump` with the
   `uv` version provider and changelog) and a `commit-msg` hook in
   `.pre-commit-config.yaml`.
-- [ ] **S0.4** Runtime dependencies: `torch`, `torchvision`; check import and
+- [x] **S0.4** Runtime dependencies: `torch`, `torchvision`; check import and
   available devices.
   - Open: torch build and device support on macOS (CPU / MPS).
-- [ ] **S0.5** Runtime dependencies: `lightning`, `mlflow`, `pydantic`,
+- [x] **S0.5** Runtime dependencies: `lightning`, `mlflow`, `pydantic`,
   `pyyaml`, `typer`, `loguru`.
 - [ ] **S0.6** `[tool.ruff]` configuration; `ruff check` and
   `ruff format --check` pass. Disable F722 (jaxtyping shape strings). Align the

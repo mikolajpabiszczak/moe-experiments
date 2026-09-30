@@ -86,3 +86,36 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   torchvision 0.29.1.
 - **Consequence:** `requires-python` needs no special exclusion; `>=3.14` is
   enough. Interpreter pinned with `uv python pin 3.14` (3.14.3 used locally).
+
+### 2026-10-01 · Library · torch from plain PyPI gives a working MPS build
+- **Context:** S0.4; Apple M4 Pro, macOS 26.6.
+- **Observation:** torch 2.14.1 and torchvision 0.29.1 from PyPI (cp314
+  arm64 wheels) import on Python 3.14.3. MPS is built and available; CUDA is
+  not. A 256×256 matmul on MPS matched CPU (max abs diff 0.0).
+- **Evidence / reasoning:** Inline check with `uv run python`; no custom
+  PyTorch index needed on macOS.
+- **Consequence:** Full runs are planned on this Mac with MPS. If a CUDA
+  machine is used later, PyPI's default Linux wheels include CUDA; revisit
+  `[tool.uv.sources]` only if a specific CUDA version is needed.
+
+### 2026-10-01 · Library · Full `mlflow` package chosen over `mlflow-skinny`
+- **Context:** S0.5.
+- **Observation:** `mlflow` 3.16.1 brings 107 packages in total (with
+  lightning, pydantic, typer, loguru, torch); `mlflow-skinny` would bring 73.
+  All resolve on Python 3.14 arm64 from wheels only. On import, MLflow logs an
+  `INFO mlflow.agent.hint` line aimed at coding agents; it is silenced with
+  `MLFLOW_DISABLE_AGENT_HINT=1`.
+- **Evidence / reasoning:** `uv pip compile --only-binary :all:` in a scratch
+  directory; skinny lacks the UI server and SQLAlchemy/Alembic, so it cannot
+  use an SQLite tracking store.
+- **Consequence:** `mlflow ui` works from the project environment, and both
+  file and SQLite stores remain options for S3.1. The agent hint is log
+  noise, not a project instruction.
+
+### 2026-10-01 · Implementation · pydantic-settings not used
+- **Context:** S0.5.
+- **Observation:** pydantic-settings was considered and rejected.
+- **Evidence / reasoning:** By default it also reads environment variables
+  and `.env` files, which can silently override YAML values and break the rule
+  that a run is fully defined by its config.
+- **Consequence:** Configs are plain Pydantic models loaded from YAML.
