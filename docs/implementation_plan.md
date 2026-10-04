@@ -34,7 +34,7 @@ gate. They are not decided in advance.
 - [x] **S0.9** jaxtyping (runtime) and beartype (dev); enable shape checks in
   tests via `--jaxtyping-packages=moe_experiments,beartype.beartype`; confirm
   ty understands jaxtyping annotations.
-- [ ] **S0.10** README section listing the developer tools (uv, pre-commit,
+- [x] **S0.10** README section listing the developer tools (uv, pre-commit,
   commitizen) with links to their documentation, and the one-time
   `uvx pre-commit install`.
 

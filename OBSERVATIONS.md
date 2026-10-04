@@ -220,3 +220,19 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   friction, a custom beartype configuration (numeric tower) is an option.
   Removing the pytest option would switch the shape checks off silently, so
   the S2.1 attention tests include a wrong-shape input that must raise.
+
+### 2026-10-04 · Library · commitizen and pre-commit as uv tools; `cz bump` needs a tag
+- **Context:** S0.10.
+- **Observation:** pre-commit (4.6.2) and commitizen (4.16.5) are installed as
+  uv tools (`uv tool install`); `uvx` picks up the installed tools. The
+  commitizen hook in `.pre-commit-config.yaml` is pinned to v4.19.0 and
+  pre-commit manages its own environment for it, so the two versions can differ
+  without effect on commit checks. `cz bump --dry-run` currently stops with
+  "No tag matching configuration could be found" (no `v0.1.0` tag; the
+  `tag_format` is `v$version`) and then waits for an interactive answer, which
+  needs a terminal.
+- **Evidence / reasoning:** `uv tool list`; `cz bump --dry-run` run with and
+  without a terminal; traceback paths pointing into `~/.local/share/uv/tools/`.
+- **Consequence:** README documents `uv tool install` for both. Before the
+  first `cz bump`, the owner creates a tag matching the current version
+  (e.g. `v0.1.0`) or answers cz's prompt; agents never run `cz bump`.
