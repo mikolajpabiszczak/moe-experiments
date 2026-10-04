@@ -91,8 +91,10 @@ The test: every changed line must trace back to the approved mini-plan.
 - Download datasets or start a run longer than a smoke test without asking.
 - Delete or move files outside the step's scope.
 - Put secrets, tokens or machine-specific absolute paths in code or configs.
-- Silence checks to make them pass: no `# type: ignore`, `# noqa`,
-  `pytest.skip`, `xfail` or weakened assertions without the user's approval.
+- Silence checks to make them pass: no `# ty: ignore`, `# type: ignore`,
+  `# noqa`, `pytest.skip`, `xfail` or weakened assertions without the user's
+  approval. If approved, ignores must name the rule (`# ty: ignore[rule]`);
+  `# type: ignore` has no effect in this project.
 - Use mocks, monkeypatching or fake implementations of the code under test (or
   of PyTorch) in tests. Any test double requires the user's approval at the
   Plan gate (see "Testing").
@@ -128,9 +130,12 @@ uv run pytest tests/models/test_ffn.py   # targeted tests (prefer during a step)
 uv run pytest                            # all tests
 uv run ruff check                        # lint
 uv run ruff format                       # format (add --check to only verify)
-uv run ty check                          # type check
+TY_UV=1 uv run ty check                  # type check (TY_UV=1: see below)
 uvx pre-commit run --all-files           # all git hooks
 ```
+
+`TY_UV=1` lets ty read the dependency list from uv, so it can report imports
+of packages that are not declared directly in `pyproject.toml`.
 
 Before the Review gate, run at least: `ruff check`, `ruff format --check`,
 `ty check` and the tests related to the step. Developer tools that are not

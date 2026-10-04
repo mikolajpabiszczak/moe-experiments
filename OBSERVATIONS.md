@@ -133,3 +133,72 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Imports are sorted by `ruff check --fix`, not by
   `ruff format`. The placeholder `main()` and the `moe-experiments` script
   entry were removed; the real CLI comes in S4.6.
+
+### 2026-10-04 · Implementation · ty: stricter rules, rule-specific ignores only
+- **Context:** S0.7; ty 0.0.84.
+- **Observation:** ty's defaults already fit (Python version from
+  `requires-python`, `src/` layout, `.venv`; warnings fail the check). Enabled
+  as errors: possibly-unresolved-reference, possibly-missing-attribute,
+  possibly-missing-import, division-by-zero, missing-type-argument,
+  blanket-ignore-comment, missing-override-decorator,
+  missing-direct-dependency (see the entry below).
+  `respect-type-ignore-comments = false`.
+- **Evidence / reasoning:** Each rule fired on a scratch example using the
+  repo's `pyproject.toml` and stayed silent at ty's default level.
+  `@override` makes ty report misspelled framework hooks (e.g. a Lightning
+  `training_steps`) that Lightning would otherwise silently never call.
+- **Consequence:** Methods overriding framework methods (`forward`, Lightning
+  hooks) need `@override` from `typing`. `# type: ignore` has no effect; only
+  `# ty: ignore[rule]` does, and only with the owner's approval.
+
+### 2026-10-04 · Library · ty false positive on torchmetrics `Metric.compute()`
+- **Context:** S0.7, scratch probe outside the repo; ty 0.0.84,
+  torchmetrics 1.9.0.
+- **Observation:** For `acc = torchmetrics.Accuracy(task="multiclass", ...)`,
+  ty reports `acc.compute()` as `missing-argument` ("No argument provided for
+  required parameter `self`").
+- **Evidence / reasoning:** Likely because `Accuracy.__new__` returns an
+  instance of a task-specific class, which ty does not follow; the code is
+  valid at runtime.
+- **Consequence:** Revisit in S4.3. Using the task-specific class directly
+  (e.g. `MulticlassAccuracy`) may avoid it; check before adding any ignore.
+
+### 2026-10-04 · Library · ty's undeclared-import rule needs uv ≥ 0.12.3 and `TY_UV=1`
+- **Context:** S0.7; uv upgraded from 0.11.32 to 0.12.23 during the step.
+- **Observation:** ty's `missing-direct-dependency` rule (preview) reports
+  imports of packages installed only as transitive dependencies. In a scratch
+  copy it flagged `import torchmetrics` (installed only via lightning) and
+  accepted `import yaml` (pyyaml is declared). It is silently inactive unless
+  `TY_UV=1` is set.
+- **Evidence / reasoning:** `ty explain rule missing-direct-dependency`;
+  probes with and without `TY_UV=1`. `uv check` would enable the integration
+  automatically, but it chooses its own ty version (`--ty-version`) instead of
+  the one locked in `uv.lock`.
+- **Consequence:** Rule enabled as an error. The pre-commit hook and the
+  documented command run `TY_UV=1 uv run ty check`. torchmetrics must be
+  declared explicitly before it is imported (S4.3).
+
+### 2026-10-04 · Library · uv 0.12 needs a matching `uv_build` range
+- **Context:** S0.7.
+- **Observation:** After upgrading to uv 0.12.23, uv warned that
+  `build-system.requires = ["uv_build>=0.11.32,<0.12.0"]` does not contain the
+  current uv version.
+- **Evidence / reasoning:** Warning printed by `uv run` / `uv sync`.
+- **Consequence:** Range changed to `uv_build>=0.12.23,<0.13.0`. Upgrading uv
+  across a minor version needs the same update.
+
+### 2026-10-04 · Implementation · pytest setup and the `--device` fixture
+- **Context:** S0.8; pytest 9.1.1.
+- **Observation:** Config lives in the native `[tool.pytest]` table:
+  `testpaths`, `--import-mode=importlib` (same test file name allowed in
+  several folders; the default mode raised a collection error on duplicates),
+  `strict = true` and `filterwarnings = ["error"]` (all current dependencies
+  import without warnings). `--device=cpu|mps|cuda` (default `cpu`) feeds a
+  `device` fixture that fails, rather than skips or falls back, when the
+  device is unavailable.
+- **Evidence / reasoning:** The first version of the test passed even when a
+  deliberately broken fixture ignored `--device` (always CPU). Adding an
+  assertion that `device.type` equals the requested option made the broken
+  fixture fail.
+- **Consequence:** Tests of test infrastructure need a mutation check: break
+  the code on purpose and confirm that the test fails.

@@ -27,8 +27,8 @@ gate. They are not decided in advance.
 - [x] **S0.6** `[tool.ruff]` configuration; `ruff check` and
   `ruff format --check` pass. Disable F722 (jaxtyping shape strings). Align the
   ruff version in `.pre-commit-config.yaml` with the locked version.
-- [ ] **S0.7** `[tool.ty]` configuration; `ty check` passes.
-- [ ] **S0.8** `[tool.pytest]` configuration, `tests/` with a first test,
+- [x] **S0.7** `[tool.ty]` configuration; `ty check` passes.
+- [x] **S0.8** `[tool.pytest]` configuration, `tests/` with a first test,
   `--device=cpu|mps|cuda` option (default `cpu`) exposed as a `device` fixture
   in `tests/conftest.py`; `uvx pre-commit run --all-files` passes.
 - [ ] **S0.9** jaxtyping (runtime) and beartype (dev); enable shape checks in

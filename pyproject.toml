@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [build-system]
-requires = ["uv_build>=0.11.32,<0.12.0"]
+requires = ["uv_build>=0.12.23,<0.13.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
@@ -54,3 +54,22 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"  # variable may be undefined
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+division-by-zero = "error"
+missing-type-argument = "error"  # `list[int]`, not bare `list`
+blanket-ignore-comment = "error"  # ignore comments must name a rule
+missing-override-decorator = "error"  # catches misspelled framework hooks
+missing-direct-dependency = "error"  # needs TY_UV=1 (uv integration)
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false  # only `# ty: ignore[rule]` works
+
+[tool.pytest]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib"]  # same file name allowed in several folders
+strict = true  # unknown markers and config keys are errors
+filterwarnings = ["error"]  # a new warning fails the run
