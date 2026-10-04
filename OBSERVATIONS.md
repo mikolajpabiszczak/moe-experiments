@@ -202,3 +202,21 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   fixture fail.
 - **Consequence:** Tests of test infrastructure need a mutation check: break
   the code on purpose and confirm that the test fails.
+
+### 2026-10-04 · Library · jaxtyping + beartype: shape checks only in tests, stricter than ty
+- **Context:** S0.9; jaxtyping 0.3.11, beartype 0.22.9 (neither lists
+  Python 3.14, both work on 3.14.3).
+- **Observation:** The pytest option
+  `--jaxtyping-packages=moe_experiments,beartype.beartype` (in `addopts`)
+  makes beartype check every annotated function in the package during tests.
+  A wrong return shape fails with the axis values (`B=2, L=3, D=4`); without
+  the option the same call passes silently. ty reads `Float[Tensor, "B L D"]`
+  as plain `Tensor`, so it catches wrong types but not shapes. beartype is
+  stricter than ty: `int` is rejected where `float` is annotated, and list
+  items are checked one by one. ruff needs no extra ignore beyond F722.
+- **Evidence / reasoning:** Probes in scratch copies of the repo: hook on vs.
+  off, `reveal_type` under ty, `int` passed to a `float` parameter.
+- **Consequence:** Tests pass `2.0`, not `2`. If this strictness causes
+  friction, a custom beartype configuration (numeric tower) is an option.
+  Removing the pytest option would switch the shape checks off silently, so
+  the S2.1 attention tests include a wrong-shape input that must raise.

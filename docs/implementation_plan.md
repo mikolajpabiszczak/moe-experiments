@@ -31,7 +31,7 @@ gate. They are not decided in advance.
 - [x] **S0.8** `[tool.pytest]` configuration, `tests/` with a first test,
   `--device=cpu|mps|cuda` option (default `cpu`) exposed as a `device` fixture
   in `tests/conftest.py`; `uvx pre-commit run --all-files` passes.
-- [ ] **S0.9** jaxtyping (runtime) and beartype (dev); enable shape checks in
+- [x] **S0.9** jaxtyping (runtime) and beartype (dev); enable shape checks in
   tests via `--jaxtyping-packages=moe_experiments,beartype.beartype`; confirm
   ty understands jaxtyping annotations.
 - [ ] **S0.10** README section listing the developer tools (uv, pre-commit,
@@ -49,7 +49,9 @@ gate. They are not decided in advance.
 
 ## Phase 2: Dense ViT
 
-- [ ] **S2.1** Multi-head self-attention.
+- [ ] **S2.1** Multi-head self-attention. Its tests include a wrongly shaped
+  input that must raise, which proves the jaxtyping/beartype hook (S0.9) is
+  active on real code.
 - [ ] **S2.2** Dense FFN (Linear → GELU → Linear).
 - [ ] **S2.3** Pre-norm `TransformerBlock` with a swappable FFN slot.
 - [ ] **S2.4** Patch embedding, CLS token, learnable positional embedding.

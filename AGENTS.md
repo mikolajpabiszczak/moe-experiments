@@ -175,8 +175,13 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 ### Tensor shapes
 
 Annotate tensor arguments and return values with jaxtyping; shapes are checked
-by beartype when tests run. Inside functions, write the shape of intermediate
-tensors in a comment wherever it changes. Dimension symbols:
+by beartype when tests run (pytest option in `pyproject.toml`; not during
+training). Inside functions, write the shape of intermediate tensors in a
+comment wherever it changes.
+
+The same hook makes beartype check every annotation in `moe_experiments` during
+tests, and it is stricter than ty: an `int` is rejected where `float` is
+annotated, so tests pass `2.0`, not `2`. Dimension symbols:
 
 | Symbol | Meaning                                            |
 | ------ | -------------------------------------------------- |

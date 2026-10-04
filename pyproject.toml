@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "jaxtyping>=0.3.11",
     "lightning>=2.6.6",
     "loguru>=0.7.3",
     "mlflow>=3.16.1",
@@ -24,6 +25,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "beartype>=0.22.9",
     "pytest>=9.1.1",
     "ruff>=0.16.9",
     "ty>=0.0.84",
@@ -70,6 +72,9 @@ respect-type-ignore-comments = false  # only `# ty: ignore[rule]` works
 
 [tool.pytest]
 testpaths = ["tests"]
-addopts = ["--import-mode=importlib"]  # same file name allowed in several folders
+addopts = [
+    "--import-mode=importlib",  # same file name allowed in several folders
+    "--jaxtyping-packages=moe_experiments,beartype.beartype",  # shape checks
+]
 strict = true  # unknown markers and config keys are errors
 filterwarnings = ["error"]  # a new warning fails the run
