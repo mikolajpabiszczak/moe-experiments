@@ -119,3 +119,17 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   and `.env` files, which can silently override YAML values and break the rule
   that a run is fully defined by its config.
 - **Consequence:** Configs are plain Pydantic models loaded from YAML.
+
+### 2026-10-01 · Implementation · ruff rule set and line length
+- **Context:** S0.6.
+- **Observation:** Rules E, W, F, I, B, UP, SIM, C4, RUF, ANN, D (Google
+  style) and PT; line length 79. Ignored: F722, D100, D104, D105, D107; tests
+  are exempt from D only. The pre-commit hook runs `ruff-check --fix` without
+  `--unsafe-fixes`.
+- **Evidence / reasoning:** F722 misreads jaxtyping shape strings (confirmed
+  on a stdin snippet). `N` (pep8-naming) is not selected because it flags
+  shape variables such as `B, L, D` (N806) and `import torch.nn.functional as
+  F` (N812). Unsafe fixes could change reviewed code at commit time.
+- **Consequence:** Imports are sorted by `ruff check --fix`, not by
+  `ruff format`. The placeholder `main()` and the `moe-experiments` script
+  entry were removed; the real CLI comes in S4.6.

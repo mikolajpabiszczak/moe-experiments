@@ -24,12 +24,10 @@ gate. They are not decided in advance.
   - Open: torch build and device support on macOS (CPU / MPS).
 - [x] **S0.5** Runtime dependencies: `lightning`, `mlflow`, `pydantic`,
   `pyyaml`, `typer`, `loguru`.
-- [ ] **S0.6** `[tool.ruff]` configuration; `ruff check` and
+- [x] **S0.6** `[tool.ruff]` configuration; `ruff check` and
   `ruff format --check` pass. Disable F722 (jaxtyping shape strings). Align the
   ruff version in `.pre-commit-config.yaml` with the locked version.
 - [ ] **S0.7** `[tool.ty]` configuration; `ty check` passes.
-  - Open: what happens to the placeholder `main()` and the `moe-experiments`
-    script entry.
 - [ ] **S0.8** `[tool.pytest]` configuration, `tests/` with a first test,
   `--device=cpu|mps|cuda` option (default `cpu`) exposed as a `device` fixture
   in `tests/conftest.py`; `uvx pre-commit run --all-files` passes.

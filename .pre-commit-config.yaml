@@ -36,8 +36,8 @@ repos:
     rev: v0.16.9
     hooks:
       # Run linter (supports auto-fixing standard errors and imports)
-      - id: ruff
-        args: ["--fix", "--unsafe-fixes"]
+      - id: ruff-check
+        args: ["--fix"]
       # Run formatter
       - id: ruff-format
 
