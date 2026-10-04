@@ -98,8 +98,6 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S1.3: experiment config field names and YAML location. All run settings
-  come from the resolved config, not code edits or environment overrides.
 - S3.1-S3.4: pipeline/artifact conventions and MLflow backend, split seed and
   normalization values. Stages declare explicit input/output paths; run
   artifacts live in gitignored top-level directories.
@@ -187,6 +185,38 @@ Approved at S1.2:
   accumulation. The same recipe must be used across compared variants.
 - Split seed, normalization, artifact paths and data-loader settings remain
   deferred to Phase 3. This step does not construct optimizers or run training.
+
+## Experiment configuration and YAML contract
+
+Approved at S1.3:
+
+- `ExperimentConfig` requires a `name` containing non-whitespace text and an
+  explicit integer `seed` in `[0, 4294967295]`, Lightning's supported range.
+  The name is a descriptive label, not a file path or a behavior selector.
+  This step stores the seed; actual seeding belongs to S7.1.
+- `model`, `data` and `optim` compose the approved schemas and default to
+  independent instances of each. Partial YAML may use schema defaults;
+  unknown fields and inappropriate types are rejected at every level.
+- Tracked experiment YAML lives in the top-level `configs/` directory.
+  `configs/dense.yaml` explicitly lists all currently approved settings and
+  uses run seed 1. Pipeline and artifact paths remain undecided.
+- Experiment recipes are user-editable inputs, not test fixtures. Loader
+  tests define their own YAML and write it under pytest's `tmp_path`;
+  changing experiment recipes must not affect test results.
+- `load_config(path: Path) -> ExperimentConfig` reads UTF-8 YAML using safe
+  construction and requires a top-level mapping. Duplicate mapping keys are
+  rejected at every nesting level rather than silently taking the last value.
+- No includes, YAML merge-key inheritance, environment overrides or
+  arbitrary Python-object construction are supported.
+- File-access, decoding, YAML and Pydantic validation errors propagate.
+  Empty or non-mapping documents raise a descriptive `ValueError`.
+  Invalid input never falls back to a default experiment.
+- YAML floats use unambiguous decimal notation: PyYAML reads `3e-4` as a
+  string, so the dense recipe uses `0.0003`. Strict validation is preserved
+  rather than adding numeric-string coercion.
+- Resolved configuration can be serialized with `model_dump(mode="json")`
+  and `yaml.safe_dump`, then reloaded without changing its values. Beta
+  sequences become YAML lists and are validated back into tuples.
 
 ## Tracking
 

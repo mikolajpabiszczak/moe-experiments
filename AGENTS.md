@@ -239,6 +239,9 @@ Tests are the contract for a step and should be hard to satisfy by shortcut.
   implementing routing or approving its tests.
 - Tests live in `tests/` mirroring the source layout, use tiny sizes, set their
   seeds and are fast. They never download data.
+- Tests are self-contained: never read user-editable experiment recipes from
+  `configs/`. Define inputs in the tests; file-based tests write their own
+  fixtures under pytest's `tmp_path`.
 - Tests create tensors and modules on the `device` fixture, never on a
   hard-coded device. Choose it with `uv run pytest --device=cpu|mps|cuda`
   (default `cpu`).

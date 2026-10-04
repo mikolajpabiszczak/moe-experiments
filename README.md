@@ -7,6 +7,34 @@ implementation steps are in [docs/implementation_plan.md](docs/implementation_pl
 The [original conversation](docs/moe_cifar100_conversation.md) is historical
 background, not the source of truth.
 
+## Experiment configuration
+
+Tracked recipes live in `configs/`. The initial
+[dense recipe](configs/dense.yaml) explicitly lists all currently approved
+settings. From the repository root:
+
+```python
+from pathlib import Path
+
+from moe_experiments.config.loader import load_config
+
+config = load_config(Path("configs/dense.yaml"))
+```
+
+Each experiment requires a descriptive `name` and an integer run `seed`.
+Omitted model, data or optimization settings use the validated schema defaults.
+Optimizer parameters are nested under `optim.optimizer`.
+
+The loader rejects unknown fields, invalid values, duplicate YAML keys and
+merge-key inheritance. File, decoding, YAML and validation errors propagate;
+invalid files never fall back to a default experiment. Use decimal notation
+for YAML floats, such as `0.0003`: PyYAML treats `3e-4` as a string.
+
+To serialize resolved settings, pass `config.model_dump(mode="json")` to
+`yaml.safe_dump`; reloading preserves their values. Loading does not seed,
+construct a model, download data or launch training. Pipeline paths and other
+settings deferred to later phases are not part of these recipes yet.
+
 ## Developer setup
 
 ### Tools to install yourself

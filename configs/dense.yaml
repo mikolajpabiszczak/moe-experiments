@@ -1,0 +1,33 @@
+name: dense
+seed: 1
+
+model:
+  image_size: 128
+  patch_size: 8
+  in_channels: 3
+  num_classes: 100
+  d_model: 256
+  num_layers: 8
+  num_heads: 8
+  ffn_hidden_dim: 1024
+  dropout: 0.0
+  attention_dropout: 0.0
+  moe: null
+
+data:
+  train_size: 45000
+  val_size: 5000
+  batch_size: 128
+
+optim:
+  optimizer:
+    name: adamw
+    lr: 0.0003
+    weight_decay: 0.05
+    betas: [0.9, 0.999]
+    eps: 0.00000001
+  epochs: 200
+  warmup_epochs: 10
+  min_lr: 0.000001
+  gradient_clip_val: 1.0
+  accumulate_grad_batches: 1

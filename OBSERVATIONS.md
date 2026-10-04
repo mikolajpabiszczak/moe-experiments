@@ -323,3 +323,44 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Imports use the optimization namespace. No compatibility
   aliases are added for the uncommitted flat layout; fields, validation and
   test cases are unchanged.
+
+### 2026-10-04 · Implementation · Explicit experiment identity and standalone YAML
+- **Context:** S1.3; no experiment runs.
+- **Observation:** The owner approved required experiment names and run seeds,
+  defaulted nested schemas, top-level `configs/` recipes and duplicate-key
+  rejection. Names are descriptive labels, not behavior selectors. Seeds
+  are integers in Lightning's supported range, 0 through 4294967295.
+- **Evidence / reasoning:** Independent defaults allow partial configuration;
+  the dense recipe explicitly lists every currently approved setting.
+  A small SafeLoader extension rejects duplicate keys and merge inheritance
+  before Pydantic validates the composed settings. Parsing never constructs
+  arbitrary Python objects or falls back after an error.
+- **Consequence:** Configuration loading is separate from execution. Recipes
+  contain no pipeline conventions. Resolved settings can be dumped in JSON
+  mode, serialized with safe YAML and reloaded, including MoE and beta tuples.
+
+### 2026-10-04 · Library · PyYAML numeric notation and duplicate keys
+- **Context:** S1.3 runtime inspection with PyYAML 6.0.3.
+- **Observation:** `yaml.safe_load` reads `3e-4` as a string, but `3.0e-4`
+  and `0.0003` as floats. Repeated mapping keys silently keep their last
+  value in the standard loader.
+- **Evidence / reasoning:** Focused snippets checked the parsed values using
+  the project's interpreter; the duplicate-seed example resolved to seed 2
+  rather than raising.
+- **Consequence:** The dense YAML uses decimal float notation. Strict numeric
+  validation remains enabled, and the project loader explicitly rejects
+  duplicate keys with YAML source-location errors.
+
+### 2026-10-04 · Implementation · Keep YAML tests independent of experiment recipes
+- **Context:** S1.3 review correction requested and approved by the owner.
+- **Observation:** Loader tests initially read `configs/dense.yaml`, making
+  their expected results depend on a recipe the owner may edit during
+  experiments.
+- **Evidence / reasoning:** Three test call sites used the repository recipe
+  path. The complete-load and dense round-trip inputs now come from a
+  hand-written test fixture created under pytest's `tmp_path`; expected
+  values remain independently specified.
+- **Consequence:** Tests are self-contained and never read user-editable
+  experiment recipes. Existing cases and assertions are retained; runtime
+  loading and the supplied recipe are unchanged. The rule is recorded in
+  `AGENTS.md` and the experiment specification.
