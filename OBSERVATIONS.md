@@ -294,3 +294,32 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   type before the class exists and raises `NameError`. Using
   `from __future__ import annotations` keeps the class-name annotations
   unevaluated at that point and complies with Ruff's UP037 rule.
+
+### 2026-10-04 · Implementation · Typed optimizer recipes separate from training controls
+- **Context:** S1.2; owner asked about extending configuration to Muon.
+- **Observation:** The owner approved a nested `AdamWConfig` inside
+  `OptimConfig`, instead of flat AdamW-specific fields. The recipe has a
+  literal `name="adamw"`; only AdamW is supported in this step.
+- **Evidence / reasoning:** Separate typed recipes retain field descriptions,
+  range validation and rejection of irrelevant parameters. Additional
+  implemented recipes can form a name-discriminated union without weakening
+  parsing to an arbitrary parameter dictionary. Installed PyTorch 2.14.1
+  includes Muon, whose documentation calls for a standard optimizer for
+  biases, embeddings and other parameters outside its 2D hidden-layer scope.
+- **Consequence:** Optimizer parameters and training controls are separate.
+  AdamW beta lists are normalized to fixed two-element tuples with strict
+  element validation. Future Muon support needs an approved recipe,
+  parameter partitioning and training integration; it is not just a name
+  change. Data split sizes must sum to 50000, and single-device effective
+  batch size is per-step batch size times gradient accumulation.
+
+### 2026-10-04 · Implementation · Group optimization configuration schemas
+- **Context:** S1.2 review refinement approved by the owner.
+- **Observation:** AdamW settings and shared optimization controls now live
+  in `config/optimization/`, with tests mirroring that subpackage.
+- **Evidence / reasoning:** The two modules form one configuration concern;
+  grouping them leaves a clear location for additional typed optimizer
+  recipes without mixing them with data or backbone settings.
+- **Consequence:** Imports use the optimization namespace. No compatibility
+  aliases are added for the uncommitted flat layout; fields, validation and
+  test cases are unchanged.

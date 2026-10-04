@@ -98,9 +98,8 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S1.2-S1.3: data, optimizer and experiment config field names, and YAML
-  location. All run settings come from the resolved config, not code edits or
-  environment overrides.
+- S1.3: experiment config field names and YAML location. All run settings
+  come from the resolved config, not code edits or environment overrides.
 - S3.1-S3.4: pipeline/artifact conventions and MLflow backend, split seed and
   normalization values. Stages declare explicit input/output paths; run
   artifacts live in gitignored top-level directories.
@@ -149,6 +148,45 @@ Approved at S1.1:
   constraints or interactions. Defaults are validated too.
 - This step defines configuration only; it does not resolve gate weighting,
   router noise, overflow policy or capacity accounting for top-2.
+
+## Data and optimization configuration contract
+
+Approved at S1.2:
+
+- `DataConfig`: `train_size=45000`, `val_size=5000`, `batch_size=128`.
+  These are positive integers; the split sizes must sum to the official
+  CIFAR-100 training pool of 50,000 examples. `batch_size` is the per-step
+  batch size on the single device, not the effective batch size.
+- `AdamWConfig`: `name="adamw"`, `lr=3e-4`, `weight_decay=0.05`,
+  `betas=(0.9, 0.999)`, `eps=1e-8`. Only the name `adamw` is supported.
+- `OptimConfig` contains `optimizer`, defaulting to `AdamWConfig`, alongside
+  `epochs=200`, `warmup_epochs=10`, `min_lr=1e-6`,
+  `gradient_clip_val=1.0`, `accumulate_grad_batches=1`. Optimizer-specific
+  parameters live in the nested optimizer schema, not the training wrapper.
+- Optimization schemas live in `src/moe_experiments/config/optimization/`,
+  with matching tests in `tests/config/optimization/`. Data and backbone
+  schemas remain directly under the configuration package.
+- The optimizer schema is typed and named. Add further typed optimizer
+  recipes and a name-discriminated union when those recipes are implemented;
+  no arbitrary parameter dictionary or optimizer registry is introduced now.
+  Muon may require a hybrid recipe with explicit parameter selection, not
+  merely a new optimizer name.
+- All fields have descriptions. Unknown fields are rejected, defaults are
+  validated, and numeric input uses the same strict, finite-value policy as
+  the model schemas.
+- Learning rate, epsilon and gradient clipping are positive; weight decay and
+  minimum learning rate are nonnegative. `min_lr <= optimizer.lr`.
+- AdamW betas are exactly two finite numbers, each in `[0, 1)`. A tuple or
+  YAML-style list is accepted; only list-to-tuple container normalization is
+  performed. Boolean and string elements are rejected.
+- Epochs and accumulation count are positive integers;
+  `0 <= warmup_epochs < epochs` leaves a nonempty cosine-decay phase.
+- Effective batch size is
+  `data.batch_size * optim.accumulate_grad_batches` on the single device;
+  defaults yield 128. Smaller per-step batches can preserve this with
+  accumulation. The same recipe must be used across compared variants.
+- Split seed, normalization, artifact paths and data-loader settings remain
+  deferred to Phase 3. This step does not construct optimizers or run training.
 
 ## Tracking
 
