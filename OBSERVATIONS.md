@@ -262,3 +262,35 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   of truth; the conversation remains historical background. The owner chose
   to defer gate weighting, identical-expert expectations and router gradient
   source to S5.1, before routing implementation or test approval.
+
+### 2026-10-04 · Implementation · Explicit, described and validated model settings
+- **Context:** S1.1; no experiment runs.
+- **Observation:** The owner approved explicit expert widths and optional
+  nested MoE settings, and requested descriptions and value validation for
+  every configuration field. `moe=None` selects dense; `moe4_matched` uses
+  four 256-wide experts independently of the 1024-wide dense reference.
+- **Evidence / reasoning:** Explicit widths avoid variant-name inference and
+  contradictory selection flags. Pydantic field constraints enforce numeric
+  ranges; model validators enforce patch/head divisibility and
+  `top_k <= num_experts`. Descriptions are included in generated JSON Schema.
+- **Consequence:** Defaults follow the specification, while valid small
+  configurations remain available for tests. Unknown fields, invalid numeric
+  types and nonfinite floats are rejected. Strict Pydantic float fields
+  accept integer numbers as floats, but not strings or booleans; this was
+  confirmed with the installed Pydantic 2.13.5.
+
+### 2026-10-04 · Library · Explicit validator return types under the test hook
+- **Context:** S1.1 verification with jaxtyping and beartype.
+- **Observation:** Using `typing.Self` as the return annotation of a Pydantic
+  model validator fails at import under the test hook. Beartype reports that
+  `Self` requires class-level decoration; the hook decorates these methods
+  individually.
+- **Evidence / reasoning:** The targeted pytest run failed during collection
+  with `BeartypeDecorHintPep673Exception` on the validator return annotation.
+- **Consequence:** Validators use explicit class-name return annotations
+  instead of `Self`; no runtime checking is disabled.
+- **Additional evidence:** With unquoted class names and Python 3.14's default
+  deferred annotations, the hook's `inspect.signature` evaluates the return
+  type before the class exists and raises `NameError`. Using
+  `from __future__ import annotations` keeps the class-name annotations
+  unevaluated at that point and complies with Ruff's UP037 rule.

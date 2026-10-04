@@ -43,8 +43,9 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 1: Configuration
 
-- [ ] **S1.1** Pydantic `ModelConfig` and `MoEConfig`.
-  - Open: field names; how `moe4_matched` expresses the expert hidden dim.
+- [x] **S1.1** Pydantic `ModelConfig` and `MoEConfig`.
+  - Approved: described, strictly validated fields; optional nested MoE
+    config with explicit `expert_hidden_dim` (256 for `moe4_matched`).
 - [ ] **S1.2** Pydantic `DataConfig` and `OptimConfig`.
 - [ ] **S1.3** `ExperimentConfig` composing the above, YAML loader, `dense.yaml`,
   round-trip test.
