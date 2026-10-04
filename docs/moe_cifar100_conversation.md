@@ -1,5 +1,10 @@
 # Conversation Export — Mixture-of-Experts (MoE) Experimentation
 
+Historical background only. The approved requirements and open decisions are
+in [experiment_spec.md](experiment_spec.md), which supersedes this conversation.
+The export is preserved as written, including conflicting dataset counts,
+matched-MoE compute claims, and gating/sanity-test requirements.
+
 ## User
 
 I want to experiment with Mixture-of-Experts architectures (say compare the performance of dense architectures with very similar architectures but designed as MoE). I do not have industrial grade GPU access, so I would need to train the models with some smaller datasets. I was thinking about some vision problems first and then maybe text. Are there any typical settings in papers concerning these type of architectures? Typical datasets/benchmarks used? What would be a good starting point (say to replicate)?

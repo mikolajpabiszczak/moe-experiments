@@ -4,10 +4,13 @@ Ordered list of implementation steps. Every step follows the step protocol in
 [AGENTS.md](../AGENTS.md): Plan gate → Implement → Verify → Review gate → the
 user commits. One step = one concept = one commit.
 
-Status: `[ ]` to do · `[x]` done (marked during the step's Implement phase).
+Status: `[ ]` not yet complete · `[x]` done (marked only after verification
+passes and the user approves the review, before the user commits).
 
 Open decisions are listed under the step where they will be raised at the Plan
-gate. They are not decided in advance.
+gate. They are not decided in advance. Requirements and approved decisions
+belong in [experiment_spec.md](experiment_spec.md); this plan schedules work.
+Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 0: Setup
 
@@ -92,17 +95,22 @@ gate. They are not decided in advance.
 ## Phase 5: MoE components
 
 - [ ] **S5.1** Top-1 router (softmax gating).
+  - Open: output gate weighting, identical-expert expected output, router
+    gradient source, and router noise. Resolve the contract in
+    [experiment_spec.md](experiment_spec.md) at this Plan gate before
+    implementing routing or approving its tests.
 - [ ] **S5.2** Expert bank (N independent FFNs).
 - [ ] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
-  capacity limit yet). Tests first: identical experts equal the dense FFN;
-  only selected experts and the router receive gradients; token order is
-  preserved; agreement with a per-token loop reference.
-  - Open: how the top-1 gate probability scales the output; router input and
-    noise.
+  capacity limit yet). Tests first: identical experts satisfy the approved
+  gating formula; only selected experts receive task-loss gradients; router
+  task-loss gradients match the approved contract; token order is preserved;
+  agreement with a per-token loop reference. If router training relies on the
+  auxiliary loss, its positive-gradient test belongs in S5.5.
 - [ ] **S5.4** Capacity factor, token dropping and overflow handling.
   - Open: what a dropped token outputs (zero FFN output, i.e. residual only,
     or something else).
 - [ ] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
+  - Test router gradients from the auxiliary loss separately from task loss.
 
 ## Phase 6: Integration and experiments
 

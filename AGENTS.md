@@ -6,31 +6,33 @@ Instructions for AI coding agents working in this repository.
 
 This repository contains small-scale experiments comparing dense Vision
 Transformers with sparse Mixture-of-Experts (MoE) variants on CIFAR-100.
-The MoE layer replaces only the FFN of each Transformer block; everything else
-(attention, data, training recipe) stays identical, so differences in results
-can be attributed to the FFN design.
+See "Architecture" and "Experiments and reproducibility" for the comparison
+constraints.
 
 The owner wants to understand every line of code. Optimize for readability and
 small, reviewable steps over speed or cleverness.
 
 ## Key documents
 
+- [docs/experiment_spec.md](docs/experiment_spec.md): approved experiment
+  requirements and explicitly open decisions; the source of truth. If code
+  disagrees or an open decision blocks implementation, stop and ask.
 - [docs/moe_cifar100_conversation.md](docs/moe_cifar100_conversation.md):
-  design and experiment specification; the source of truth. If code and this
-  document disagree, stop and ask.
+  historical background, not an authoritative specification.
 - [docs/implementation_plan.md](docs/implementation_plan.md): ordered list of
   implementation steps and their status.
-- [OBSERVATIONS.md](OBSERVATIONS.md): running log of findings: experiment
-  results and their causes, architecture/data-protocol effects, implementation
-  choices, library limitations, common errors.
+- [OBSERVATIONS.md](OBSERVATIONS.md): findings, decisions and library gotchas,
+  with log maintenance rules and an entry template.
 
 ## Rule #1: Step protocol (always applies)
 
-Work proceeds in small steps listed in
-[docs/implementation_plan.md](docs/implementation_plan.md). Every step follows
-the gates below. This applies in every mode, including autopilot, auto-approve
-and background runs. Never skip, merge or batch gates. "Ask the user" means:
-ask, then stop until they answer (use your question tool if one is available).
+File changes follow the gates below, in every mode, including autopilot,
+auto-approve and background runs. Read-only investigation, reviews and
+explanations do not require these gates. Planned implementation follows
+[docs/implementation_plan.md](docs/implementation_plan.md); maintenance outside
+that plan is a separately approved step, not completion of a numbered step.
+Never skip, merge or batch gates. "Ask the user" means: ask, then stop until
+they answer (use your question tool if one is available).
 
 1. **Plan (gate).** Before changing any file, present a mini-plan:
    - the goal of the step and the files to create or modify;
@@ -41,15 +43,16 @@ ask, then stop until they answer (use your question tool if one is available).
 
    Ask the user to approve. Make no file changes before approval.
 2. **Implement.** Change only what was approved (see "Change discipline").
-   Mark the step as done in `docs/implementation_plan.md`.
 3. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
    output.
 4. **Review (gate).** Present the review summary (see "Review summary") and ask
    the user to approve. If they request changes, apply them, verify again and
-   ask again.
-5. **Commit (user only).** The user commits. Agents never run git write
-   commands. Suggest a commit message, then wait until the user confirms the
-   commit before starting the next step's Plan gate.
+   ask again. Mark a numbered step as done in `docs/implementation_plan.md`
+   only after verification passes and the user approves the review; this
+   status update is part of the step.
+5. **Commit (user only).** Follow the git restrictions in "Never do". Suggest
+   a commit message, then wait until the user confirms the commit before
+   starting the next step's Plan gate.
 
 **One step = one concept = one commit.** If a step turns out bigger than
 planned, stop, propose a split and go back to the Plan gate.
@@ -57,6 +60,11 @@ planned, stop, propose a split and go back to the Plan gate.
 **Also stop and ask when:** verification fails for reasons outside the step's
 scope; the design document is ambiguous or seems wrong; a new dependency, a
 dataset download or a run longer than a smoke test would be needed.
+
+Record approved design decisions in the experiment specification in the same
+step, before implementing them. Later approved specification revisions
+supersede earlier proposals; the plan schedules work and the observations log
+records reasoning, but neither overrides the specification.
 
 ## Change discipline
 
@@ -95,9 +103,7 @@ The test: every changed line must trace back to the approved mini-plan.
   `# noqa`, `pytest.skip`, `xfail` or weakened assertions without the user's
   approval. If approved, ignores must name the rule (`# ty: ignore[rule]`);
   `# type: ignore` has no effect in this project.
-- Use mocks, monkeypatching or fake implementations of the code under test (or
-  of PyTorch) in tests. Any test double requires the user's approval at the
-  Plan gate (see "Testing").
+- Use test doubles without Plan-gate approval (see "Testing").
 
 ## Tech stack
 
@@ -134,8 +140,8 @@ TY_UV=1 uv run ty check                  # type check (TY_UV=1: see below)
 uvx pre-commit run --all-files           # all git hooks
 ```
 
-`TY_UV=1` lets ty read the dependency list from uv, so it can report imports
-of packages that are not declared directly in `pyproject.toml`.
+`TY_UV=1` enables ty's direct-dependency checks through uv (see
+[OBSERVATIONS.md](OBSERVATIONS.md) for tool explanations).
 
 Before the Review gate, run at least: `ruff check`, `ruff format --check`,
 `ty check` and the tests related to the step. Developer tools that are not
@@ -179,9 +185,8 @@ by beartype when tests run (pytest option in `pyproject.toml`; not during
 training). Inside functions, write the shape of intermediate tensors in a
 comment wherever it changes.
 
-The same hook makes beartype check every annotation in `moe_experiments` during
-tests, and it is stricter than ty: an `int` is rejected where `float` is
-annotated, so tests pass `2.0`, not `2`. Dimension symbols:
+The hook also checks non-tensor annotations: pass `2.0`, not `2`, for `float`
+parameters. Details are in [OBSERVATIONS.md](OBSERVATIONS.md). Dimension symbols:
 
 | Symbol | Meaning                                            |
 | ------ | -------------------------------------------------- |
@@ -209,7 +214,7 @@ Tests are the contract for a step and should be hard to satisfy by shortcut.
 - **Test behaviour through a component's public interface** (e.g. the whole
   MoE layer, not its private helpers). Prefer checks that are hard to cheat:
   - properties and invariants on random inputs over several seeds (e.g.
-    identical experts ⇒ MoE equals the dense FFN);
+    identical experts satisfy the approved gating formula);
   - comparison with a simple, obviously correct reference implementation
     (e.g. a per-token loop vs vectorised gather/scatter);
   - small end-to-end checks (e.g. a tiny model overfits a few random batches,
@@ -226,9 +231,12 @@ Tests are the contract for a step and should be hard to satisfy by shortcut.
   the reasons.
 - Every component that returns tensors has an explicit output-shape test, in
   addition to the jaxtyping annotations.
-- Required MoE sanity checks (design document): identical experts equal the
-  dense FFN (top-1); only the selected experts and the router receive
-  gradients; token order is preserved through dispatch and combine.
+- Required MoE sanity checks: identical-expert output follows the approved
+  gating formula; only selected experts receive task-loss gradients; router
+  gradients are checked against the approved loss source; token order is
+  preserved. The gating formula and gradient source remain open in
+  [docs/experiment_spec.md](docs/experiment_spec.md); resolve them before
+  implementing routing or approving its tests.
 - Tests live in `tests/` mirroring the source layout, use tiny sizes, set their
   seeds and are fast. They never download data.
 - Tests create tensors and modules on the `device` fixture, never on a
@@ -237,17 +245,15 @@ Tests are the contract for a step and should be hard to satisfy by shortcut.
 - Compare floats with `torch.testing.assert_close`.
 - **Bug fixes** start with a test that reproduces the bug. The test itself
   contains a comment describing the bug and why the test was added.
-- No test doubles (see "Never do"). Use real small objects instead: a dataset
-  of random tensors instead of the CIFAR-100 download, MLflow writing to
-  pytest's `tmp_path`. If a stand-in really seems unavoidable, propose it with
-  a reason at the Plan gate.
+- No mocks, monkeypatching or fake implementations of the code under test or
+  PyTorch; any test double needs Plan-gate approval with a reason. Prefer real
+  small objects: random-tensor datasets, MLflow writing to pytest's `tmp_path`.
 
 ## Experiments and reproducibility
 
-- **Fair comparison.** Dense and MoE variants differ only in the FFN slot of
-  the Transformer block. Attention, data, augmentation, optimizer, schedule,
-  number of optimisation steps and effective batch size are identical. Never
-  tune a setting for one variant only.
+- **Fair comparison.** Follow "Architecture"; keep data, augmentation,
+  optimizer, schedule, number of optimisation steps and effective batch size
+  identical. Never tune a setting for one variant only.
 - **Stages and paths.** An experiment is a DAG of stages (e.g. download →
   split → train → evaluate). Each stage declares its inputs and outputs
   explicitly. Code never invents or guesses file paths ("magic names"); every
@@ -262,7 +268,7 @@ Tests are the contract for a step and should be hard to satisfy by shortcut.
   set is evaluated once, on the best validation checkpoint.
 - **Tracking.** Every run logs to MLflow: the full resolved config, the git
   commit hash plus whether the working tree had uncommitted changes, the
-  metrics, and the MoE router metrics listed in the design document.
+  metrics, and the MoE router metrics listed in the experiment specification.
 - **Compute.** Agents run only smoke runs (a few steps on a tiny subset). The
   owner launches full training runs.
 
@@ -291,18 +297,16 @@ step.
 
 ### Architecture
 
-Complete model definitions are implemented in this repository. Never import
-whole models or model families from other libraries or repositories (Hugging
-Face, timm, `torchvision.models`, ...). PyTorch layers and blocks
-(`nn.Linear`, `nn.LayerNorm`, `nn.MultiheadAttention`,
-`F.scaled_dot_product_attention`, ...) may be used, as long as the dense and
-MoE architectures stay directly comparable.
+Implement complete models here; never import whole models or model families
+from other libraries or repositories (Hugging Face, timm,
+`torchvision.models`, ...). PyTorch layers and blocks (`nn.Linear`,
+`nn.LayerNorm`, `nn.MultiheadAttention`, `F.scaled_dot_product_attention`, ...)
+are allowed.
 
-The only place where dense and MoE models differ is the FFN slot of the
-Transformer block. Keep that interface stable: a dense FFN and an MoE layer
-must be interchangeable there. (For example, `nn.TransformerEncoderLayer`
-doesn't qualify, because its FFN is built in and cannot be swapped for an MoE
-layer.)
+Dense and MoE architectures differ only in each Transformer block's FFN slot;
+attention stays identical. Keep the FFN interface stable and interchangeable.
+`nn.TransformerEncoderLayer` doesn't qualify: its built-in FFN cannot be
+swapped for an MoE layer.
 
 ## Review summary
 
@@ -327,32 +331,7 @@ At the Review gate, present these parts in this order, then ask for approval:
 
 ## Observations log
 
-[OBSERVATIONS.md](OBSERVATIONS.md) records what we learn: experiment results
-and their likely causes, effects of architecture choices and data protocols,
-non-obvious implementation decisions, library limitations and errors that took
-effort to solve.
-
-- **When:** add an entry in the step where something is learned or decided
-  (e.g. a Plan-gate decision with trade-offs, a library gotcha, a result the
-  owner asks to analyse). Entries are reviewed at the Review gate like any
-  other change.
-- **Append-only:** new entries go at the end. Don't rewrite old entries. If one
-  turns out wrong, add a new entry that corrects it and add only a
-  "Superseded by …" line to the old one.
-- **Evidence:** separate facts from hypotheses. Results reference the MLflow
-  run IDs and the git commit; results from a single seed are marked
-  *preliminary*.
-- **Don't duplicate MLflow:** summarise and link to runs instead of copying
-  metric tables.
-
-Entry format:
-
-```markdown
-### YYYY-MM-DD · <Category> · <short title>
-- **Context:** step, commit, MLflow run IDs (where relevant)
-- **Observation:** what happened or was decided, with numbers where relevant
-- **Evidence / reasoning:** how it was established (test, runs, docs link)
-- **Consequence:** what we did, or what to keep in mind
-```
-
-Categories: Experiment, Architecture, Data, Implementation, Library, Error.
+Add an entry to [OBSERVATIONS.md](OBSERVATIONS.md) in the step where something
+is learned or decided (e.g. a decision with trade-offs, a library gotcha, or a
+result the owner asks to analyse). Follow that file's maintenance rules and
+entry template. Entries are reviewed at the Review gate like any other change.

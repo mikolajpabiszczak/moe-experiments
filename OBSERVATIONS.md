@@ -3,7 +3,18 @@
 What we learn while building and running the experiments: results and their
 likely causes, effects of architecture choices and data protocols, non-obvious
 implementation decisions, library limitations and errors that took effort to
-solve. Rules for this file are in [AGENTS.md](AGENTS.md) ("Observations log").
+solve. [AGENTS.md](AGENTS.md) ("Observations log") defines when to add an entry.
+
+## Maintenance rules
+
+- **Append-only:** new entries go at the end. Don't rewrite old entries. If one
+  turns out wrong, add a new entry that corrects it and add only a
+  "Superseded by …" line to the old one.
+- **Evidence:** separate facts from hypotheses. Results reference the MLflow
+  run IDs and the git commit; results from a single seed are marked
+  *preliminary*.
+- **Don't duplicate MLflow:** summarise and link to runs instead of copying
+  metric tables.
 
 Entry format:
 
@@ -236,3 +247,18 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** README documents `uv tool install` for both. Before the
   first `cz bump`, the owner creates a tag matching the current version
   (e.g. `v0.1.0`) or answers cz's prompt; agents never run `cz bump`.
+
+### 2026-10-04 · Architecture · Separate the specification from historical proposals
+- **Context:** Documentation review before Phase 1; no experiment runs.
+- **Observation:** The conversation's raw top-1 softmax gate scales identical
+  experts by the selected probability, contradicting its exact-dense sanity
+  test. Its matched-MoE table also overstates active FFN compute, and its early
+  dataset table conflicts with the official 10,000-example test set.
+- **Evidence / reasoning:** For identical experts, `p_e * E_e(x)` is
+  `p_e * DenseFFN(x)`. Normalizing the selected gate to 1 restores equality
+  but removes task-loss gradients through that gate. A 256-wide selected
+  expert uses one-quarter of the weights of the 1024-wide dense FFN.
+- **Consequence:** [experiment_spec.md](docs/experiment_spec.md) is the source
+  of truth; the conversation remains historical background. The owner chose
+  to defer gate weighting, identical-expert expectations and router gradient
+  source to S5.1, before routing implementation or test approval.

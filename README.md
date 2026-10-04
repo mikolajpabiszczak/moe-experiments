@@ -2,8 +2,10 @@
 
 Small-scale experiments comparing dense Vision Transformers with sparse
 Mixture-of-Experts (MoE) variants on CIFAR-100. The experiment design is in
-[docs/moe_cifar100_conversation.md](docs/moe_cifar100_conversation.md); the
+[docs/experiment_spec.md](docs/experiment_spec.md); the
 implementation steps are in [docs/implementation_plan.md](docs/implementation_plan.md).
+The [original conversation](docs/moe_cifar100_conversation.md) is historical
+background, not the source of truth.
 
 ## Developer setup
 

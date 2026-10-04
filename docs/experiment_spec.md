@@ -1,0 +1,130 @@
+# CIFAR-100 experiment specification
+
+This is the source of truth for the initial dense ViT / sparse MoE comparison.
+It supersedes the [historical conversation](moe_cifar100_conversation.md).
+The [implementation plan](implementation_plan.md) schedules work;
+[AGENTS.md](../AGENTS.md) defines the workflow. Later approved revisions here
+supersede earlier proposals. Record approved decisions here in the same step,
+before implementation; unresolved choices below are not permission to guess.
+
+## Goal and comparison
+
+Compare a shared ViT backbone with either a dense FFN or sparse experts in
+every Transformer block. Only the FFN slot changes; attention, data,
+augmentation, optimizer, schedule, optimization steps and effective batch size
+stay identical. Do not tune the recipe separately for a variant.
+
+Distinguish comparisons at matched active expert compute from comparisons at
+approximately matched total FFN parameters. Measure actual whole-model
+parameters, compute and throughput; expert-only ratios omit router overhead
+and do not imply equal wall-clock cost.
+
+## Data and backbone
+
+- CIFAR-100: split the 50,000 training examples into 45,000 train and 5,000
+  validation using a separate fixed split seed shared by all runs.
+- Keep all 10,000 official test examples untouched until final evaluation.
+- Training transforms: RandomCrop(32, padding=4), horizontal flip, resize to
+  128 x 128, normalize. Evaluation: resize and normalize.
+- No Mixup or CutMix in the initial comparison.
+- Three input channels, 8 x 8 patches, 256 patch tokens plus a CLS token.
+- Eight pre-norm Transformer blocks: `d_model=256`, `num_heads=8`, head
+  dimension 32; learnable positional embeddings.
+- Each block: attention on normalized input plus residual, then the swappable
+  FFN on normalized input plus residual. Finish with LayerNorm, CLS selection
+  and a 256-to-100 classifier.
+- Dense FFN: Linear(256, 1024), GELU, Linear(1024, 256).
+- Dropout and attention dropout: 0.0.
+- Implement complete models locally using PyTorch building blocks; no imported
+  whole models and no distributed training.
+
+## Training and evaluation
+
+- AdamW: learning rate 3e-4, weight decay 0.05, betas (0.9, 0.999), eps 1e-8.
+- 200 epochs; 10-epoch linear warmup, then cosine decay toward 1e-6.
+- Gradient clipping: 1.0. Start with effective batch size 128. Any approved
+  batch-size adjustment applies to every variant; use gradient accumulation
+  if needed to maintain the same effective batch size.
+- Cross-entropy plus MoE load-balancing loss with `aux_loss_weight=0.01`,
+  fixed across MoE variants.
+- Seed initialization, augmentation and data loading from the run config.
+  Exploration may use one seed; final comparisons use seeds 1, 2 and 3 and
+  report mean and standard deviation of test accuracy.
+- Select the best-validation-accuracy checkpoint for each run, then evaluate
+  it once on the official test set.
+- Agents run only approved smoke runs; the owner launches full training.
+
+## Experiment variants
+
+Ratios below count the two expert/dense linear weight matrices only, ignoring
+biases and router parameters. Active expert weight count per token is a proxy
+for expert matrix-multiplication compute, not whole-model FLOPs.
+
+| Variant | Experts | Top-k | Expert hidden dim | Total FFN weights | Active FFN weights/token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| dense | 1 | - | 1024 | 1x | 1x |
+| moe2 | 2 | 1 | 1024 | 2x | 1x |
+| moe4 | 4 | 1 | 1024 | 4x | 1x |
+| moe8 | 8 | 1 | 1024 | 8x | 1x |
+| moe4_matched | 4 | 1 | 256 | 1x | 0.25x |
+| moe4_top2 | 4 | 2 | 1024 | 4x | 2x |
+
+A dense FFN has `2 * 256 * 1024 = 524,288` weights per block, or
+4,194,304 across eight blocks. Four 256-wide experts have the same total
+expert weights, but top-1 evaluates only `2 * 256 * 256 = 131,072` per token.
+Thus `moe4_matched` approximately matches total FFN parameters, not active
+FFN compute. Whole-model compute also includes the unchanged attention stack.
+
+## Routing: approved pieces and open contract
+
+Use a linear router with softmax probabilities and top-k expert selection on
+the normalized FFN input. Begin with top-1 and gather/scatter dispatch without
+capacity limits; add capacity handling later. Token order must be preserved.
+
+**Top-1 output weighting and router gradient source remain unresolved.**
+Decide them together at the S5.1 Plan gate, before implementing routing or
+approving its tests. With selected expert `e = argmax(p)`:
+
+| Alternative | Output | Identical experts, no dropping | Router task-loss gradient |
+| --- | --- | --- | --- |
+| Raw softmax gate | `p_e * E_e(x)` | `p_e * DenseFFN(x)` | Can flow through `p_e`, not the discrete selection |
+| Normalize selected gate to 1 | `E_e(x)` | `DenseFFN(x)` | None through the gate or discrete selection |
+
+Normalized top-1 would need another router-training source, such as the
+auxiliary loss. Do not require both exact dense equivalence and a nonzero
+task-loss router gradient under either of these alternatives. Test task-loss
+and auxiliary-loss gradients separately, with inputs that avoid degenerate
+zero-gradient cases.
+
+Additional decisions remain open at their implementation Plan gates:
+
+- S1.1-S1.3: config field names, representation of expert width, and YAML
+  location. All run settings come from the resolved config, not code edits or
+  environment overrides.
+- S3.1-S3.4: pipeline/artifact conventions and MLflow backend, split seed and
+  normalization values. Stages declare explicit input/output paths; run
+  artifacts live in gitignored top-level directories.
+- S5.1: router noise.
+- S5.4: overflow selection policy and dropped-token output. Top-1 capacity
+  factor is 1.25, with `C = ceil(T / E * 1.25)` and `T = B * L`.
+- S5.5: capacity interaction with load statistics and how per-layer losses
+  are aggregated. The per-layer balance formula is
+  `E * sum_i(f_i * P_i)`, where `f_i` is the routed-token fraction and `P_i`
+  the mean softmax probability for expert i; both are 1/E at perfect balance.
+- S6.5: top-2 gate weighting/normalization and capacity accounting.
+
+Required sanity checks: identical-expert output against the approved formula,
+selected versus unselected expert task-loss gradients, router gradients from
+the approved loss source, preserved token order, and agreement with a simple
+per-token reference implementation. Do not assume exact dense equivalence.
+
+## Tracking
+
+Log to MLflow the full resolved config, git commit and dirty-tree flag,
+classification metrics, and per-layer `expert_fraction`, `mean_router_prob`,
+`router_entropy`, `tokens_dropped`, `capacity_overflow` and `aux_loss`.
+
+Record total and active parameters, experts and top-k, FFN sizes, FLOPs per
+token/sample and training/inference compute, training throughput and device
+memory. Track load imbalance and routing stability across epochs alongside
+train/validation loss and final test accuracy.
