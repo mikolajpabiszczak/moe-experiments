@@ -262,3 +262,105 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   of truth; the conversation remains historical background. The owner chose
   to defer gate weighting, identical-expert expectations and router gradient
   source to S5.1, before routing implementation or test approval.
+
+### 2026-10-04 · Implementation · Explicit, described and validated model settings
+- **Context:** S1.1; no experiment runs.
+- **Observation:** The owner approved explicit expert widths and optional
+  nested MoE settings, and requested descriptions and value validation for
+  every configuration field. `moe=None` selects dense; `moe4_matched` uses
+  four 256-wide experts independently of the 1024-wide dense reference.
+- **Evidence / reasoning:** Explicit widths avoid variant-name inference and
+  contradictory selection flags. Pydantic field constraints enforce numeric
+  ranges; model validators enforce patch/head divisibility and
+  `top_k <= num_experts`. Descriptions are included in generated JSON Schema.
+- **Consequence:** Defaults follow the specification, while valid small
+  configurations remain available for tests. Unknown fields, invalid numeric
+  types and nonfinite floats are rejected. Strict Pydantic float fields
+  accept integer numbers as floats, but not strings or booleans; this was
+  confirmed with the installed Pydantic 2.13.5.
+
+### 2026-10-04 · Library · Explicit validator return types under the test hook
+- **Context:** S1.1 verification with jaxtyping and beartype.
+- **Observation:** Using `typing.Self` as the return annotation of a Pydantic
+  model validator fails at import under the test hook. Beartype reports that
+  `Self` requires class-level decoration; the hook decorates these methods
+  individually.
+- **Evidence / reasoning:** The targeted pytest run failed during collection
+  with `BeartypeDecorHintPep673Exception` on the validator return annotation.
+- **Consequence:** Validators use explicit class-name return annotations
+  instead of `Self`; no runtime checking is disabled.
+- **Additional evidence:** With unquoted class names and Python 3.14's default
+  deferred annotations, the hook's `inspect.signature` evaluates the return
+  type before the class exists and raises `NameError`. Using
+  `from __future__ import annotations` keeps the class-name annotations
+  unevaluated at that point and complies with Ruff's UP037 rule.
+
+### 2026-10-04 · Implementation · Typed optimizer recipes separate from training controls
+- **Context:** S1.2; owner asked about extending configuration to Muon.
+- **Observation:** The owner approved a nested `AdamWConfig` inside
+  `OptimConfig`, instead of flat AdamW-specific fields. The recipe has a
+  literal `name="adamw"`; only AdamW is supported in this step.
+- **Evidence / reasoning:** Separate typed recipes retain field descriptions,
+  range validation and rejection of irrelevant parameters. Additional
+  implemented recipes can form a name-discriminated union without weakening
+  parsing to an arbitrary parameter dictionary. Installed PyTorch 2.14.1
+  includes Muon, whose documentation calls for a standard optimizer for
+  biases, embeddings and other parameters outside its 2D hidden-layer scope.
+- **Consequence:** Optimizer parameters and training controls are separate.
+  AdamW beta lists are normalized to fixed two-element tuples with strict
+  element validation. Future Muon support needs an approved recipe,
+  parameter partitioning and training integration; it is not just a name
+  change. Data split sizes must sum to 50000, and single-device effective
+  batch size is per-step batch size times gradient accumulation.
+
+### 2026-10-04 · Implementation · Group optimization configuration schemas
+- **Context:** S1.2 review refinement approved by the owner.
+- **Observation:** AdamW settings and shared optimization controls now live
+  in `config/optimization/`, with tests mirroring that subpackage.
+- **Evidence / reasoning:** The two modules form one configuration concern;
+  grouping them leaves a clear location for additional typed optimizer
+  recipes without mixing them with data or backbone settings.
+- **Consequence:** Imports use the optimization namespace. No compatibility
+  aliases are added for the uncommitted flat layout; fields, validation and
+  test cases are unchanged.
+
+### 2026-10-04 · Implementation · Explicit experiment identity and standalone YAML
+- **Context:** S1.3; no experiment runs.
+- **Observation:** The owner approved required experiment names and run seeds,
+  defaulted nested schemas, top-level `configs/` recipes and duplicate-key
+  rejection. Names are descriptive labels, not behavior selectors. Seeds
+  are integers in Lightning's supported range, 0 through 4294967295.
+- **Evidence / reasoning:** Independent defaults allow partial configuration;
+  the dense recipe explicitly lists every currently approved setting.
+  A small SafeLoader extension rejects duplicate keys and merge inheritance
+  before Pydantic validates the composed settings. Parsing never constructs
+  arbitrary Python objects or falls back after an error.
+- **Consequence:** Configuration loading is separate from execution. Recipes
+  contain no pipeline conventions. Resolved settings can be dumped in JSON
+  mode, serialized with safe YAML and reloaded, including MoE and beta tuples.
+
+### 2026-10-04 · Library · PyYAML numeric notation and duplicate keys
+- **Context:** S1.3 runtime inspection with PyYAML 6.0.3.
+- **Observation:** `yaml.safe_load` reads `3e-4` as a string, but `3.0e-4`
+  and `0.0003` as floats. Repeated mapping keys silently keep their last
+  value in the standard loader.
+- **Evidence / reasoning:** Focused snippets checked the parsed values using
+  the project's interpreter; the duplicate-seed example resolved to seed 2
+  rather than raising.
+- **Consequence:** The dense YAML uses decimal float notation. Strict numeric
+  validation remains enabled, and the project loader explicitly rejects
+  duplicate keys with YAML source-location errors.
+
+### 2026-10-04 · Implementation · Keep YAML tests independent of experiment recipes
+- **Context:** S1.3 review correction requested and approved by the owner.
+- **Observation:** Loader tests initially read `configs/dense.yaml`, making
+  their expected results depend on a recipe the owner may edit during
+  experiments.
+- **Evidence / reasoning:** Three test call sites used the repository recipe
+  path. The complete-load and dense round-trip inputs now come from a
+  hand-written test fixture created under pytest's `tmp_path`; expected
+  values remain independently specified.
+- **Consequence:** Tests are self-contained and never read user-editable
+  experiment recipes. Existing cases and assertions are retained; runtime
+  loading and the supplied recipe are unchanged. The rule is recorded in
+  `AGENTS.md` and the experiment specification.

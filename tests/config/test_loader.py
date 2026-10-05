@@ -1,0 +1,275 @@
+from pathlib import Path
+
+import pytest
+import yaml
+from pydantic import ValidationError
+from yaml.constructor import ConstructorError
+
+from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.config.loader import load_config
+
+
+@pytest.fixture
+def complete_config_path(tmp_path: Path) -> Path:
+    path = tmp_path / "complete.yaml"
+    path.write_text(
+        """name: dense
+seed: 1
+model:
+  image_size: 128
+  patch_size: 8
+  in_channels: 3
+  num_classes: 100
+  d_model: 256
+  num_layers: 8
+  num_heads: 8
+  ffn_hidden_dim: 1024
+  dropout: 0.0
+  attention_dropout: 0.0
+  moe: null
+data:
+  train_size: 45000
+  val_size: 5000
+  batch_size: 128
+optim:
+  optimizer:
+    name: adamw
+    lr: 0.0003
+    weight_decay: 0.05
+    betas: [0.9, 0.999]
+    eps: 0.00000001
+  epochs: 200
+  warmup_epochs: 10
+  min_lr: 0.000001
+  gradient_clip_val: 1.0
+  accumulate_grad_batches: 1
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_load_complete_yaml_matches_expected_settings(
+    complete_config_path: Path,
+) -> None:
+    config = load_config(complete_config_path)
+
+    assert config.model_dump(mode="json") == {
+        "name": "dense",
+        "seed": 1,
+        "model": {
+            "image_size": 128,
+            "patch_size": 8,
+            "in_channels": 3,
+            "num_classes": 100,
+            "d_model": 256,
+            "num_layers": 8,
+            "num_heads": 8,
+            "ffn_hidden_dim": 1024,
+            "dropout": 0.0,
+            "attention_dropout": 0.0,
+            "moe": None,
+        },
+        "data": {
+            "train_size": 45000,
+            "val_size": 5000,
+            "batch_size": 128,
+        },
+        "optim": {
+            "optimizer": {
+                "name": "adamw",
+                "lr": 0.0003,
+                "weight_decay": 0.05,
+                "betas": [0.9, 0.999],
+                "eps": 0.00000001,
+            },
+            "epochs": 200,
+            "warmup_epochs": 10,
+            "min_lr": 0.000001,
+            "gradient_clip_val": 1.0,
+            "accumulate_grad_batches": 1,
+        },
+    }
+
+
+def test_complete_yaml_load_preserves_explicit_settings(
+    complete_config_path: Path,
+) -> None:
+    with complete_config_path.open(encoding="utf-8") as stream:
+        values = yaml.safe_load(stream)
+    resolved = load_config(complete_config_path).model_dump(mode="json")
+
+    assert values == resolved
+
+
+def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "partial.yaml"
+    path.write_text("name: smoke\nseed: 2\n", encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.name == "smoke"
+    assert config.seed == 2
+    assert config.model.d_model == 256
+    assert config.data.batch_size == 128
+    assert config.optim.optimizer.betas == (0.9, 0.999)
+
+
+@pytest.mark.parametrize("use_moe", [False, True], ids=["dense", "moe"])
+def test_yaml_round_trip_preserves_resolved_config(
+    tmp_path: Path, use_moe: bool, complete_config_path: Path
+) -> None:
+    if use_moe:
+        original = ExperimentConfig.model_validate(
+            {
+                "name": "small-moe",
+                "seed": 3,
+                "model": {
+                    "image_size": 16,
+                    "patch_size": 4,
+                    "d_model": 8,
+                    "num_heads": 2,
+                    "num_layers": 1,
+                    "ffn_hidden_dim": 16,
+                    "moe": {
+                        "num_experts": 4,
+                        "expert_hidden_dim": 4,
+                        "top_k": 2,
+                        "capacity_factor": 1.5,
+                        "aux_loss_weight": 0.02,
+                    },
+                },
+                "data": {"batch_size": 16},
+                "optim": {
+                    "optimizer": {"lr": 0.001, "betas": [0.8, 0.99]},
+                    "epochs": 2,
+                    "warmup_epochs": 0,
+                    "min_lr": 0.0,
+                    "accumulate_grad_batches": 8,
+                },
+            }
+        )
+    else:
+        original = load_config(complete_config_path)
+    resolved = original.model_dump(mode="json")
+    path = tmp_path / "resolved.yaml"
+    path.write_text(yaml.safe_dump(resolved), encoding="utf-8")
+
+    restored = load_config(path)
+
+    assert restored == original
+    assert restored.model_dump(mode="json") == resolved
+    assert restored.optim.optimizer.betas == original.optim.optimizer.betas
+
+
+@pytest.mark.parametrize(
+    "contents", ["", "# empty\n", "null\n", "[]\n", "- name: dense\n", "42\n"]
+)
+def test_load_rejects_non_mapping_documents(
+    tmp_path: Path, contents: str
+) -> None:
+    path = tmp_path / "non_mapping.yaml"
+    path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="mapping"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "name: dense\nseed: [\n",
+        "name: dense\nseed: 1\n---\nname: second\nseed: 2\n",
+        "name: dense\nseed: !!python/tuple [1, 2]\n",
+        "!!map []\n",
+        "? [name]\n: dense\nseed: 1\n",
+        "<<: {name: dense, seed: 1}\n",
+    ],
+    ids=[
+        "malformed",
+        "multiple-documents",
+        "unsafe-tag",
+        "invalid-map-tag",
+        "unhashable-key",
+        "merge-inheritance",
+    ],
+)
+def test_load_preserves_yaml_errors(tmp_path: Path, contents: str) -> None:
+    path = tmp_path / "invalid.yaml"
+    path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(yaml.YAMLError):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "name: dense\nseed: 1\nseed: 2\n",
+        'name: dense\nseed: 1\n"seed": 2\n',
+        "name: dense\nseed: 1\nmodel:\n  d_model: 256\n  d_model: 128\n",
+        (
+            "name: dense\nseed: 1\noptim:\n  optimizer:\n"
+            "    lr: 0.0003\n    lr: 0.001\n"
+        ),
+    ],
+    ids=["root", "quoted-key", "model", "optimizer"],
+)
+def test_load_rejects_duplicate_mapping_keys(
+    tmp_path: Path, contents: str
+) -> None:
+    path = tmp_path / "duplicate.yaml"
+    path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ConstructorError, match="duplicate") as error:
+        load_config(path)
+
+    assert error.value.problem_mark is not None
+
+
+@pytest.mark.parametrize(
+    ("contents", "field"),
+    [
+        ("seed: 1\n", "name"),
+        ("name: dense\n", "seed"),
+        ("name: dense\nseed: true\n", "seed"),
+        ("name: dense\nseed: 1\nunknown: 1\n", "unknown"),
+        ("name: dense\nseed: 1\nmodel:\n  num_heads: 7\n", "model"),
+        ("name: dense\nseed: 1\ndata:\n  batch_size: 0\n", "data"),
+        ("name: dense\nseed: 1\noptim:\n  warmup_epochs: 200\n", "optim"),
+        (
+            "name: dense\nseed: 1\noptim:\n  optimizer:\n    name: muon\n",
+            "optimizer",
+        ),
+        (
+            "name: dense\nseed: 1\noptim:\n  optimizer:\n    lr: 3e-4\n",
+            "lr",
+        ),
+    ],
+)
+def test_load_preserves_validation_errors(
+    tmp_path: Path, contents: str, field: str
+) -> None:
+    path = tmp_path / "invalid_settings.yaml"
+    path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ValidationError, match=field):
+        load_config(path)
+
+
+def test_load_preserves_missing_file_error(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        load_config(tmp_path / "missing.yaml")
+
+
+def test_load_preserves_directory_error(tmp_path: Path) -> None:
+    with pytest.raises(IsADirectoryError):
+        load_config(tmp_path)
+
+
+def test_load_preserves_utf8_decoding_error(tmp_path: Path) -> None:
+    path = tmp_path / "invalid_encoding.yaml"
+    path.write_bytes(b"\xff")
+
+    with pytest.raises(UnicodeDecodeError):
+        load_config(path)

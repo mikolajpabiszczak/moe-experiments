@@ -43,12 +43,16 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 1: Configuration
 
-- [ ] **S1.1** Pydantic `ModelConfig` and `MoEConfig`.
-  - Open: field names; how `moe4_matched` expresses the expert hidden dim.
-- [ ] **S1.2** Pydantic `DataConfig` and `OptimConfig`.
-- [ ] **S1.3** `ExperimentConfig` composing the above, YAML loader, `dense.yaml`,
+- [x] **S1.1** Pydantic `ModelConfig` and `MoEConfig`.
+  - Approved: described, strictly validated fields; optional nested MoE
+    config with explicit `expert_hidden_dim` (256 for `moe4_matched`).
+- [x] **S1.2** Pydantic `DataConfig` and `OptimConfig`.
+  - Approved: described, strictly validated fields; nested `AdamWConfig`
+    and training controls grouped under `config/optimization/`.
+- [x] **S1.3** `ExperimentConfig` composing the above, YAML loader, `dense.yaml`,
   round-trip test.
-  - Open: where experiment YAML files live.
+  - Approved: recipes in top-level `configs/`; tests use self-contained
+    temporary YAML fixtures, never user-editable experiment recipes.
 
 ## Phase 2: Dense ViT
 

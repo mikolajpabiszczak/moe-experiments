@@ -98,9 +98,6 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S1.1-S1.3: config field names, representation of expert width, and YAML
-  location. All run settings come from the resolved config, not code edits or
-  environment overrides.
 - S3.1-S3.4: pipeline/artifact conventions and MLflow backend, split seed and
   normalization values. Stages declare explicit input/output paths; run
   artifacts live in gitignored top-level directories.
@@ -117,6 +114,109 @@ Required sanity checks: identical-expert output against the approved formula,
 selected versus unselected expert task-loss gradients, router gradients from
 the approved loss source, preserved token order, and agreement with a simple
 per-token reference implementation. Do not assume exact dense equivalence.
+
+## Model configuration contract
+
+Approved at S1.1:
+
+- `ModelConfig`: `image_size=128`, `patch_size=8`, `in_channels=3`,
+  `num_classes=100`, `d_model=256`, `num_layers=8`, `num_heads=8`,
+  `ffn_hidden_dim=1024`, `dropout=0.0`, `attention_dropout=0.0`, `moe=None`.
+  Image and patch sizes describe square images and square patches.
+- `moe=None` selects a dense FFN. Otherwise, `moe` is a `MoEConfig` with
+  required `num_experts` and `expert_hidden_dim`, and defaults `top_k=1`,
+  `capacity_factor=1.25`, `aux_loss_weight=0.01`. These settings apply to
+  the FFN in every Transformer block.
+- Expert width is explicit, not inferred from a variant name or a matching
+  flag. `moe4_matched` specifies four experts with `expert_hidden_dim=256`.
+  `ffn_hidden_dim` remains the dense reference width; MoE uses
+  `expert_hidden_dim`, which need not equal it.
+- Both schemas reject unknown fields and use strict Pydantic validation:
+  integer fields reject booleans, strings and floats; floating-point fields
+  reject booleans and strings but accept integer numeric values.
+- All dimensions and counts are positive integers. `image_size` must be
+  divisible by `patch_size`; `d_model` must be divisible by `num_heads`;
+  `top_k` must be between one and `num_experts`, inclusive. Smaller valid
+  configurations are allowed for tests.
+- All floating-point settings must be finite. Dropout probabilities are in
+  `[0, 1]`, `capacity_factor` is positive, and `aux_loss_weight` is
+  nonnegative. A zero auxiliary weight or capacity factor below one is
+  valid configuration, not an endorsement of either for the comparison.
+- Every field has a Pydantic description explaining its meaning and relevant
+  constraints or interactions. Defaults are validated too.
+- This step defines configuration only; it does not resolve gate weighting,
+  router noise, overflow policy or capacity accounting for top-2.
+
+## Data and optimization configuration contract
+
+Approved at S1.2:
+
+- `DataConfig`: `train_size=45000`, `val_size=5000`, `batch_size=128`.
+  These are positive integers; the split sizes must sum to the official
+  CIFAR-100 training pool of 50,000 examples. `batch_size` is the per-step
+  batch size on the single device, not the effective batch size.
+- `AdamWConfig`: `name="adamw"`, `lr=3e-4`, `weight_decay=0.05`,
+  `betas=(0.9, 0.999)`, `eps=1e-8`. Only the name `adamw` is supported.
+- `OptimConfig` contains `optimizer`, defaulting to `AdamWConfig`, alongside
+  `epochs=200`, `warmup_epochs=10`, `min_lr=1e-6`,
+  `gradient_clip_val=1.0`, `accumulate_grad_batches=1`. Optimizer-specific
+  parameters live in the nested optimizer schema, not the training wrapper.
+- Optimization schemas live in `src/moe_experiments/config/optimization/`,
+  with matching tests in `tests/config/optimization/`. Data and backbone
+  schemas remain directly under the configuration package.
+- The optimizer schema is typed and named. Add further typed optimizer
+  recipes and a name-discriminated union when those recipes are implemented;
+  no arbitrary parameter dictionary or optimizer registry is introduced now.
+  Muon may require a hybrid recipe with explicit parameter selection, not
+  merely a new optimizer name.
+- All fields have descriptions. Unknown fields are rejected, defaults are
+  validated, and numeric input uses the same strict, finite-value policy as
+  the model schemas.
+- Learning rate, epsilon and gradient clipping are positive; weight decay and
+  minimum learning rate are nonnegative. `min_lr <= optimizer.lr`.
+- AdamW betas are exactly two finite numbers, each in `[0, 1)`. A tuple or
+  YAML-style list is accepted; only list-to-tuple container normalization is
+  performed. Boolean and string elements are rejected.
+- Epochs and accumulation count are positive integers;
+  `0 <= warmup_epochs < epochs` leaves a nonempty cosine-decay phase.
+- Effective batch size is
+  `data.batch_size * optim.accumulate_grad_batches` on the single device;
+  defaults yield 128. Smaller per-step batches can preserve this with
+  accumulation. The same recipe must be used across compared variants.
+- Split seed, normalization, artifact paths and data-loader settings remain
+  deferred to Phase 3. This step does not construct optimizers or run training.
+
+## Experiment configuration and YAML contract
+
+Approved at S1.3:
+
+- `ExperimentConfig` requires a `name` containing non-whitespace text and an
+  explicit integer `seed` in `[0, 4294967295]`, Lightning's supported range.
+  The name is a descriptive label, not a file path or a behavior selector.
+  This step stores the seed; actual seeding belongs to S7.1.
+- `model`, `data` and `optim` compose the approved schemas and default to
+  independent instances of each. Partial YAML may use schema defaults;
+  unknown fields and inappropriate types are rejected at every level.
+- Tracked experiment YAML lives in the top-level `configs/` directory.
+  `configs/dense.yaml` explicitly lists all currently approved settings and
+  uses run seed 1. Pipeline and artifact paths remain undecided.
+- Experiment recipes are user-editable inputs, not test fixtures. Loader
+  tests define their own YAML and write it under pytest's `tmp_path`;
+  changing experiment recipes must not affect test results.
+- `load_config(path: Path) -> ExperimentConfig` reads UTF-8 YAML using safe
+  construction and requires a top-level mapping. Duplicate mapping keys are
+  rejected at every nesting level rather than silently taking the last value.
+- No includes, YAML merge-key inheritance, environment overrides or
+  arbitrary Python-object construction are supported.
+- File-access, decoding, YAML and Pydantic validation errors propagate.
+  Empty or non-mapping documents raise a descriptive `ValueError`.
+  Invalid input never falls back to a default experiment.
+- YAML floats use unambiguous decimal notation: PyYAML reads `3e-4` as a
+  string, so the dense recipe uses `0.0003`. Strict validation is preserved
+  rather than adding numeric-string coercion.
+- Resolved configuration can be serialized with `model_dump(mode="json")`
+  and `yaml.safe_dump`, then reloaded without changing its values. Beta
+  sequences become YAML lists and are validated back into tuples.
 
 ## Tracking
 
