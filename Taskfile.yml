@@ -1,0 +1,39 @@
+version: '3'
+
+vars:
+  TRACKING_DIR: '{{.TASKFILE_DIR}}/mlflow'
+  PORT: '5000'
+
+tasks:
+  default:
+    desc: List available tasks without starting an experiment
+    cmds:
+      - task --taskfile "{{.TASKFILE_DIR}}/Taskfile.yml" --list
+
+  check:
+    desc: Check lint, formatting and types without modifying files
+    cmds:
+      - uv run ruff check
+      - uv run ruff format --check
+      - TY_UV=1 uv run ty check
+
+  test:
+    desc: Run pytest, forwarding arguments supplied after --
+    cmds:
+      - uv run pytest {{.CLI_ARGS}}
+
+  tracking:ui:
+    desc: Start local SQLite-backed MLflow with separate artifact storage
+    preconditions:
+      - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
+        msg: TRACKING_DIR must be an absolute local directory
+    cmds:
+      - mkdir -p "{{.TRACKING_DIR}}/artifacts"
+      - >-
+        uv run mlflow ui
+        --backend-store-uri "sqlite:///{{.TRACKING_DIR}}/mlflow.db"
+        --default-artifact-root "{{.TRACKING_DIR}}/artifacts"
+        --no-serve-artifacts
+        --host 127.0.0.1
+        --port "{{.PORT}}"
+        --workers 1

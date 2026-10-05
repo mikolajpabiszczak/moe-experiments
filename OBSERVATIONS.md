@@ -555,3 +555,63 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   the same total linear weight count because `4 * 192 = 768`.
 - **Consequence:** Correct the plan note without changing step statuses and
   link the historical S1.1 observation to its existing S2.5 supersession.
+
+### 2026-10-05 · Implementation · Taskfile and SQLite-backed MLflow
+- **Context:** S3.1; download-free session-workspace prototype, no experiment
+  runs or training.
+- **Observation:** The owner selected Taskfile directly rather than comparing
+  other pipeline tools, then approved SQLite metadata with separate local
+  MLflow artifacts. Local artifacts use gitignored `data/`, `models/` and
+  `mlflow/` directories; concrete stage paths remain explicit inputs.
+- **Evidence / reasoning:** Task 3.52.0 was already installed. A real
+  copy-to-digest pipeline passed dependency-ordering, unchanged-rerun,
+  changed-input, missing-output and upstream-failure checks. MLflow 3.16.1
+  retrieved exact artifact bytes through a reopened SQLite client after the
+  original output file was deleted. Seven prototype cases passed.
+  [MLflow backend documentation](https://mlflow.org/docs/latest/self-hosting/architecture/backend-store/)
+  recommends database metadata and describes the file backend as legacy.
+- **Consequence:** Declare Taskfile dependencies, `sources` and `generates`
+  explicitly; checksum freshness is not output versioning. Add production
+  tasks alongside their actual stage implementations. Keep official-test
+  evaluation separate from ordinary training. Local MLflow is not a remote
+  backup; preserve the database and artifact files together.
+
+### 2026-10-05 · Library · MLflow SQLite prototype and strict checks
+- **Context:** S3.1 prototype verification; MLflow 3.16.1, SQLAlchemy 2.1.1.
+- **Observation:** SQLite initialization triggered SQLAlchemy's
+  `SADeprecationWarning` about MLflow's deprecated `noload` loader strategy.
+  The project treats warnings as errors. ty also flagged `MlflowClient`
+  imported from `mlflow.tracking` as potentially missing.
+- **Evidence / reasoning:** The initial SQLite test failed on the warning.
+  The owner approved a warning filter matching that specific message and
+  category in the scratch test only. Runtime inspection confirmed the client
+  is conditionally re-exported by `mlflow.tracking`; importing its definition
+  from `mlflow.tracking.client` passed ty without casts or type ignores.
+- **Consequence:** Production warning policy and dependency versions remain
+  unchanged. Revisit this compatibility warning when production tracking is
+  implemented; the scratch allowance is not approval for a production
+  suppression. Six pipeline checks failed before the stage implementation;
+  the SQLite check exercises existing library behavior rather than new
+  production tracking code.
+
+### 2026-10-05 · Implementation · Ship the production Taskfile in S3.1
+- **Context:** S3.1 review feedback and approved scope revision.
+- **Observation:** The owner expected a production Taskfile in the worktree,
+  not only documentation and a session-only prototype. The approved revised
+  scope adds a root Taskfile with default listing, non-mutating quality
+  checks, pytest argument forwarding and a real local MLflow UI target.
+- **Evidence / reasoning:** All five new Taskfile tests failed before the
+  root file existed, then passed; the combined targeted run passed 33 cases.
+  `task check` passed lint, format verification and type checks. The actual
+  `tracking:ui` target used disposable SQLite storage and an explicitly
+  selected port; its health endpoint returned OK and the UI returned HTTP
+  200. A real run logged and retrieved identical artifact bytes through that
+  server using its configured local artifact root. The process was stopped
+  and its port no longer accepted connections.
+- **Consequence:** Root tasks are committed, not placeholders or session-only
+  deliverables. Download, split, train and evaluation targets still arrive
+  with their implementations. The default target lists tasks without
+  starting training. Tracking runs on localhost with one worker, direct local
+  artifact access, an absolute storage-directory override and an explicit
+  port override. No warning filter was added to repository tests; the
+  previously approved allowance remains confined to the scratch prototype.

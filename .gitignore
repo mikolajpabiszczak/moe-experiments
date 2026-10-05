@@ -1,6 +1,8 @@
 # Project specific
 artifacts/
 data/
+models/
+mlflow/
 *.pt
 *.pth
 *.ckpt

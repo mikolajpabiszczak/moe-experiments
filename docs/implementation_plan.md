@@ -70,18 +70,19 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 3: Pipeline and data
 
-- [ ] **S3.1** Choose the pipeline and artifact-tracking approach, with tiny
-  prototypes of the main candidates.
-  - Goals: an experiment is a DAG of stages (download, split, train,
-    evaluate); explicit inputs and outputs; no magic file names; outputs
-    tracked and retrievable.
-  - Options: (1) Snakemake + MLflow artifacts; (2) Taskfile + MLflow (**owner
-    leans towards this**); (3) DataLad (+ Snakemake), which makes its own
-    commits; (4) Kedro + kedro-mlflow. DVC rejected: moved to lakeFS in
-    Nov 2025, last release in Mar 2026.
-  - Owner preference: run artifacts in gitignored top-level directories next
-    to `src/` (e.g. `data/`, `models/`).
-  - Open: MLflow backend (file store vs SQLite) and its location.
+- [x] **S3.1** Taskfile orchestration and SQLite-backed MLflow artifacts.
+  - Approved: the owner selected Taskfile without comparing other tools.
+    The root Taskfile provides default listing, quality checks, pytest
+    argument forwarding and a working local MLflow UI target.
+  - SQLite metadata defaults to `mlflow/mlflow.db`, with separate local
+    artifacts under `mlflow/artifacts/`; storage and port overrides are
+    explicit. Run artifacts live in gitignored `data/`, `models/` and
+    `mlflow/` directories.
+  - Verified: tiny pipeline dependency/freshness/failure checks, production
+    Taskfile tests, live tracking health/UI and exact artifact retrieval.
+  - Download, split, train and evaluate tasks are added alongside their
+    implementations, with explicit dependencies, inputs and outputs.
+    Ordinary training does not automatically evaluate the official test set.
 - [ ] **S3.2** Fixed-seed 45k / 5k train/validation split.
 - [ ] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
   Normalize (train); Normalize (eval), native 32×32 with no resize.

@@ -378,6 +378,57 @@ Approved at S1.3:
 
 ## Tracking
 
+### Pipeline and local artifact contract
+
+Approved at S3.1:
+
+- Use Taskfile for stage orchestration and MLflow for run metadata and
+  retrievable artifacts. The owner selected Taskfile; comparison prototypes
+  of other pipeline tools are no longer required.
+- Declare stage dependencies explicitly. Taskfile does not infer the DAG
+  from file inputs and outputs. Declare each task's input files in `sources`
+  and output files in `generates`, using checksum-based freshness checks.
+  Include implementation files and configuration in the relevant sources.
+  Sibling dependencies may run concurrently; express required ordering as
+  dependency edges rather than relying on their list order. Freshness checks
+  do not replace run provenance or MLflow artifact tracking.
+- Download, split, train and evaluate are separate stages. Implement actual
+  tasks alongside their stage code, not as successful placeholder commands.
+  The normal training target must not invoke official-test evaluation.
+- Ship a root `Taskfile.yml` in S3.1. Its default target lists available
+  tasks; `check` runs non-mutating lint, format and type checks; `test`
+  forwards arguments after `--` to pytest; `tracking:ui` starts local MLflow.
+  The tracking target uses localhost, one server worker, SQLite metadata
+  and direct local artifact access rather than an artifact proxy.
+- `tracking:ui` accepts explicit Task command-line overrides `TRACKING_DIR`
+  (an absolute local directory) and `PORT` (a valid MLflow server port).
+  Defaults are the repository's `mlflow/` directory and port 5000.
+  The directory contains `mlflow.db` and a separate `artifacts/` directory.
+  These paths are declared in the Taskfile, not guessed by Python code.
+- Every stage receives explicit input and output paths from the pipeline
+  definition or validated configuration. A descriptive experiment name
+  must not implicitly select paths or behavior. Do not use environment
+  variables to override experiment settings.
+- Use SQLite for MLflow metadata, with a separately configured local
+  artifact store. The default project-relative metadata location is
+  `mlflow/mlflow.db`; explicitly configure its tracking URI rather than
+  relying on MLflow's current-directory default.
+- Use gitignored top-level `data/` for downloaded data and split artifacts,
+  `models/` for local checkpoints, and `mlflow/` for metadata and MLflow
+  artifact storage. These are location conventions, not paths for code to
+  invent. Concrete stage paths, path-resolution rules and validated config
+  fields are approved when the stage first needs them.
+- Register an explicit artifact location when creating an MLflow
+  experiment. Retrieve logged outputs by run ID and artifact path through
+  MLflow, without depending on its internal storage layout.
+- Local checkpoint paths and MLflow artifact paths serve different roles:
+  the former are stage outputs; the latter provide run-linked retrieval.
+  Log the selected checkpoint and evaluation outputs when their stages
+  exist. Data and splits can be rebuilt from their explicit inputs and
+  configuration; decide their persisted formats in S3.2-S3.4.
+- Local MLflow storage is not an off-machine backup. Preserve both the
+  SQLite database and the artifact files when backing up experiment runs.
+
 Log to MLflow the full resolved config, git commit and dirty-tree flag,
 classification metrics, and per-layer `expert_fraction`, `mean_router_prob`,
 `router_entropy`, `tokens_dropped`, `capacity_overflow` and `aux_loss`.

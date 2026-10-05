@@ -35,6 +35,53 @@ To serialize resolved settings, pass `config.model_dump(mode="json")` to
 construct a model, download data or launch training. Pipeline paths and other
 settings deferred to later phases are not part of these recipes yet.
 
+## Pipeline and artifacts
+
+The approved pipeline approach is [Task](https://taskfile.dev/) + MLflow.
+The root [Taskfile](Taskfile.yml) provides working verification and local
+tracking targets:
+
+```bash
+task                          # list targets; never starts training
+task check                    # lint, format verification and type checks
+task test -- tests/config/test_data.py --device=cpu
+task tracking:ui               # MLflow at http://127.0.0.1:5000
+task tracking:ui PORT=5001     # explicit port override
+```
+
+The UI runs in the foreground; stop it with Ctrl-C. It creates SQLite
+metadata at `mlflow/mlflow.db` and separate artifact files under
+`mlflow/artifacts/`, relative to the repository root rather than your shell's
+working directory. To override storage, pass `TRACKING_DIR` as an absolute
+local directory on the Task command line. The target rejects relative paths.
+It uses one server worker and direct local artifact access, without an
+artifact proxy.
+
+Download, split, train and evaluation targets will be added alongside their
+stage implementations; there is no runnable training pipeline yet.
+
+Task dependencies will declare the DAG explicitly, while `sources` and
+`generates` describe file inputs and outputs for checksum-based freshness
+checks. Stage paths come from the pipeline definition or validated config,
+not inferred experiment names or environment overrides. Ordinary training
+will not automatically invoke official-test evaluation.
+
+Local run artifacts belong in gitignored top-level directories:
+
+- `data/`: downloaded data and persisted train/validation splits.
+- `models/`: local checkpoint outputs.
+- `mlflow/`: SQLite run metadata and separate MLflow artifact files.
+
+The tracking target configures its locations explicitly; experiment-stage
+path fields remain deferred to their implementation steps.
+SQLite stores metadata, not checkpoint bytes. Logged artifacts are retrieved
+through MLflow by run ID and artifact path; its internal directory layout is
+not a pipeline interface. Local storage is not an off-machine backup:
+preserve both the database and artifact files.
+
+See the [pipeline contract](docs/experiment_spec.md#pipeline-and-local-artifact-contract)
+for the approved requirements and remaining stage-specific decisions.
+
 ## Developer setup
 
 ### Tools to install yourself
@@ -46,6 +93,9 @@ These are not project dependencies.
 | [uv](https://docs.astral.sh/uv/) | Python, dependencies, running everything | see the uv documentation |
 | [pre-commit](https://pre-commit.com/) | git hooks: lint, format, type check, secret scan | `uv tool install pre-commit` |
 | [commitizen](https://commitizen-tools.github.io/commitizen/) | [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) messages (`cz commit`), version bumps | `uv tool install commitizen` |
+
+[Task](https://taskfile.dev/) is also an external developer tool, not a Python
+dependency; see its [installation instructions](https://taskfile.dev/docs/installation).
 
 ### Installed by `uv sync`
 
