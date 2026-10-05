@@ -147,6 +147,26 @@ Approved at S1.1:
 - This step defines configuration only; it does not resolve gate weighting,
   router noise, overflow policy or capacity accounting for top-2.
 
+## Self-attention component contract
+
+Approved at S2.1:
+
+- `MultiHeadSelfAttention(config: ModelConfig)` maps floating-point token
+  tensors shaped `(B, L, D)` to the same shape, with `D = config.d_model`.
+  An incompatible embedding width raises a descriptive `ValueError`.
+- A biased combined linear projection produces Q, K and V. Split each into
+  `num_heads` heads of width `d_model / num_heads`, apply noncausal PyTorch
+  scaled-dot-product attention with the standard inverse-square-root head
+  scaling, merge the heads and apply a biased output linear projection.
+- Attention probabilities use `attention_dropout` during training and zero
+  dropout during evaluation. Apply `dropout` after the output projection.
+  Use PyTorch's default linear initialization.
+- The component owns no normalization, residual connections, masks, routing
+  or attention-weight reporting. The same attention implementation is used
+  in dense and MoE backbones.
+- Tensor annotations are checked by the existing test-only jaxtyping hook.
+  A wrong-rank input must raise `jaxtyping.TypeCheckError` in the tests.
+
 ## Data and optimization configuration contract
 
 Approved at S1.2:

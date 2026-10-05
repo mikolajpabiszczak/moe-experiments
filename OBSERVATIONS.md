@@ -364,3 +364,32 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   experiment recipes. Existing cases and assertions are retained; runtime
   loading and the supplied recipe are unchanged. The rule is recorded in
   `AGENTS.md` and the experiment specification.
+
+### 2026-10-05 · Architecture · Explicit attention projections with PyTorch SDPA
+- **Context:** S2.1 planning; no experiment runs.
+- **Observation:** The owner chose explicit combined Q/K/V and output
+  projections with PyTorch scaled-dot-product attention, rather than an
+  `nn.MultiheadAttention` wrapper. Both support the planned FFN-only MoE;
+  explicit projections make a possible later projection-routing experiment
+  easier to express. No projection routing or extension hooks are added now.
+- **Evidence / reasoning:** `nn.MultiheadAttention` owns its projections and
+  does not expose a forward option to bypass them with preprojected Q/K/V.
+  Explicit projections separate that responsibility from the attention
+  kernel and make the head layout visible. This choice does not establish a
+  performance advantage; all compared backbones must share the same attention.
+- **Consequence:** Keep the public token-to-token interface stable. SDPA
+  applies dropout according to its argument even during evaluation, so the
+  component explicitly passes zero when not training. Use PyTorch's default
+  linear initialization and test evaluation/dropout behavior independently.
+
+### 2026-10-05 · Implementation · Explicit keyword arguments at call sites
+- **Context:** S2.1 review revision.
+- **Observation:** The owner requested explicit parameter names in function
+  and method calls wherever supported by the API. Positional-only and
+  variadic APIs that require positional arguments remain exceptions.
+- **Evidence / reasoning:** Named arguments make call-site intent visible.
+  Focused runtime checks confirmed keyword support for the PyTorch tensor
+  operations used by attention, including tuple-valued shape arguments.
+- **Consequence:** Updated S2.1 code and tests and recorded the rule in
+  `AGENTS.md`. Test behavior and assertions are unchanged. Older unrelated
+  code is deferred to a separately approved maintenance step.

@@ -56,7 +56,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 2: Dense ViT
 
-- [ ] **S2.1** Multi-head self-attention. Its tests include a wrongly shaped
+- [x] **S2.1** Multi-head self-attention. Its tests include a wrongly shaped
   input that must raise, which proves the jaxtyping/beartype hook (S0.9) is
   active on real code.
 - [ ] **S2.2** Dense FFN (Linear → GELU → Linear).

@@ -161,6 +161,10 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 
 ## Code standards
 
+- Use explicit parameter names in function and method calls wherever the API
+  supports keyword arguments. Retain positional arguments only when required
+  by positional-only or variadic APIs. Apply this to new and changed code;
+  migration of unrelated existing code requires a separately approved step.
 - Type hints on all functions, methods and module-level constants; `ty check`
   must pass.
 - Every public class and function has a short docstring saying what it does.
