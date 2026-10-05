@@ -101,7 +101,7 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S3.3-S3.4: normalization values and data-loader settings. Pipeline and
+- S3.4: data-loader settings. Pipeline and
   local storage are approved at S3.1; the persisted split contract is
   approved at S3.2. Stages declare explicit input/output paths; run artifacts
   live in gitignored top-level directories.
@@ -413,6 +413,44 @@ Approved at S3.2:
   10000-example test set. Downloading is not evaluation. Train/validation
   setup does not use test examples; final checkpoint evaluation remains a
   separate S7.3 stage.
+
+## Image transform contract
+
+Approved at S3.3:
+
+- Add `DataConfig.dataset="cifar100"`, initially the only supported name.
+  Reject unsupported names rather than falling back to another dataset.
+  When another dataset is implemented, add its normalization constants,
+  loader and dataset-specific configuration constraints together.
+- Normalization is dataset-specific, not an editable experiment setting.
+  A shared dataset-keyed table hardcodes CIFAR-100 RGB mean
+  `(0.5071, 0.4867, 0.4408)` and standard deviation
+  `(0.2675, 0.2565, 0.2761)`. Both factories select from this table using
+  `data.dataset`. These are approved rounded recipe values, not statistics
+  computed in this step.
+- Add `DataConfig.crop_padding=4`, a nonnegative strict integer, and
+  `horizontal_flip_prob=0.5`, a finite probability in `[0, 1]`.
+  Apply the same augmentation settings to every compared model variant.
+- `build_train_transform(*, image_size: int, data: DataConfig) -> v2.Compose`
+  uses torchvision v2: convert to an image tensor, randomly crop to the
+  explicit image size with configured constant-zero padding, randomly flip
+  horizontally, convert uint8 values to float32 in `[0, 1]`, then normalize
+  with the selected dataset statistics. The initial CIFAR-100 caller
+  supplies `image_size=32` from the baseline model configuration.
+- `build_eval_transform(*, data: DataConfig) -> v2.Compose` converts to an
+  image tensor, scales uint8 to float32, and applies the same normalization.
+  It preserves spatial size and pixel order, does not augment or consume
+  random state, and is shared by validation and final test evaluation.
+- Both factories accept PIL RGB images and uint8 channel-first image tensors
+  through torchvision. Initial CIFAR-100 outputs are float32 `(3, 32, 32)`.
+  Neither path resizes images. Do not reset random seeds in the factories
+  or for each image; run and worker seeding are wired with data loading
+  and S7.1.
+- Tests use explicit temporary recipes and tiny in-memory images, never
+  downloaded data or user-editable recipes. Check shape, manual
+  normalization and scaling, deterministic evaluation, forced flips,
+  valid padded-crop/flip outputs across seeds, seeded reproducibility,
+  disabled-augmentation equivalence and the real PIL input path.
 
 ## Tracking
 

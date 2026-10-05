@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DataConfig(BaseModel):
-    """Configure the CIFAR-100 training split and per-step batch size.
+    """Configure dataset selection, splitting, augmentation and batch size.
 
     Field descriptions and constraints are available in the generated
     JSON Schema returned by `model_json_schema()`.
@@ -17,6 +19,14 @@ class DataConfig(BaseModel):
         validate_default=True,
     )
 
+    dataset: Literal["cifar100"] = Field(
+        default="cifar100",
+        description=(
+            "Dataset identifier selecting its loader and hardcoded "
+            "normalization statistics. Currently only cifar100 is "
+            "supported; unsupported datasets are rejected."
+        ),
+    )
     train_size: int = Field(
         default=45000,
         gt=0,
@@ -53,6 +63,24 @@ class DataConfig(BaseModel):
             "Fixed seed for the persisted training/validation partition; "
             "an integer in [0, 4294967295]. Shared by all compared runs "
             "and independent of the experiment's run seed."
+        ),
+    )
+    crop_padding: int = Field(
+        default=4,
+        ge=0,
+        description=(
+            "Constant-zero padding on each image edge before the random "
+            "training crop; a nonnegative integer. Evaluation has no "
+            "padding or cropping."
+        ),
+    )
+    horizontal_flip_prob: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Training-only horizontal flip probability; a finite number "
+            "in [0, 1]. Zero disables flipping; one always flips."
         ),
     )
 

@@ -91,8 +91,16 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     paths, declares checksum inputs/output and needs no downloaded images.
   - Verified: partition, reproducibility, validation, JSON round-trip,
     real CLI/Task integration and dense-recipe smoke checks.
-- [ ] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
+- [x] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
   Normalize (train); Normalize (eval), native 32×32 with no resize.
+  - Approved: torchvision v2 factories, uint8-to-float32 scaling and
+    shared dataset-keyed hardcoded normalization. `data.dataset` initially
+    accepts only `cifar100`; mean/std are not editable recipe fields.
+  - Configurable crop padding and flip probability default to 4 and 0.5.
+    Factories do not reset seeds; loader integration follows in S3.4.
+  - Verified: manual normalization and spatial references, shape/dtype,
+    evaluation determinism, seeded augmentation, PIL inputs and config
+    validation, with split and pipeline regression checks.
 - [ ] **S3.4** CIFAR-100 `LightningDataModule`.
   - Wire an explicit-path official-dataset download task using torchvision
     integrity checks; the archive includes training and test data.

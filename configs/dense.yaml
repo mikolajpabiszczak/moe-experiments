@@ -16,6 +16,9 @@ model:
   moe: null
 
 data:
+  dataset: cifar100
+  crop_padding: 4
+  horizontal_flip_prob: 0.5
   split_seed: 42
   train_size: 45000
   val_size: 5000

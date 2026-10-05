@@ -24,6 +24,10 @@ config = load_config(path=Path("configs/dense.yaml"))
 Each experiment requires a descriptive `name` and an integer run `seed`.
 The independent `data.split_seed` defaults to 42 and must stay identical
 across compared runs; changing the run seed does not change the partition.
+`data.dataset` currently accepts only `cifar100`. It selects hardcoded
+dataset-specific normalization; mean and standard deviation are not editable
+recipe fields. Other datasets will be selectable only when their data support
+and normalization constants are implemented together.
 Omitted model, data or optimization settings use the validated schema defaults.
 Optimizer parameters are nested under `optim.optimizer`.
 
@@ -111,6 +115,39 @@ The official 10,000-example CIFAR-100 test set is not split or used here.
 Its download will be wired alongside data preparation in S3.4; final
 evaluation remains a separate S7.3 action using the best-validation
 checkpoint.
+
+### Image transforms
+
+The transform factories use torchvision v2 and accept PIL RGB images or
+channel-first uint8 image tensors:
+
+```python
+from moe_experiments.data.transforms import (
+    build_eval_transform,
+    build_train_transform,
+)
+
+train_transform = build_train_transform(
+    image_size=config.model.image_size, data=config.data
+)
+eval_transform = build_eval_transform(data=config.data)
+```
+
+Training crops to 32x32 for the baseline after constant-zero padding
+(`data.crop_padding=4`), then flips horizontally with
+`data.horizontal_flip_prob=0.5`. Evaluation applies neither augmentation.
+Both paths convert pixels to float32, scale uint8 values to `[0, 1]`, and
+normalize each RGB channel. Neither path resizes images.
+
+For CIFAR-100, the shared dataset table uses mean
+`(0.5071, 0.4867, 0.4408)` and standard deviation
+`(0.2675, 0.2565, 0.2761)`. These are approved fixed recipe values, not
+statistics computed during a run. Validation and official-test evaluation
+use the same deterministic transform. Training randomness is controlled by
+run/worker seeding, not a seed reset inside the transform.
+
+The factories are implemented now; dataset and DataLoader wiring follows
+in S3.4.
 
 Task dependencies will declare the DAG explicitly, while `sources` and
 `generates` describe file inputs and outputs for checksum-based freshness

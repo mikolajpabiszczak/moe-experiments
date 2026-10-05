@@ -10,6 +10,9 @@ def test_data_defaults_match_specification() -> None:
         "val_size": 5000,
         "batch_size": 128,
         "split_seed": 42,
+        "dataset": "cifar100",
+        "crop_padding": 4,
+        "horizontal_flip_prob": 0.5,
     }
 
 
@@ -75,3 +78,66 @@ def test_data_field_descriptions_are_in_json_schema() -> None:
         description = properties[field]["description"]
         assert isinstance(description, str)
         assert description.strip()
+
+
+def test_data_accepts_supported_dataset() -> None:
+    assert DataConfig(dataset="cifar100").dataset == "cifar100"
+
+
+@pytest.mark.parametrize(
+    argnames="dataset", argvalues=["cifar10", "unknown", True, 1, None]
+)
+def test_data_rejects_unsupported_dataset(dataset: object) -> None:
+    with pytest.raises(expected_exception=ValidationError, match="dataset"):
+        DataConfig.model_validate(obj={"dataset": dataset})
+
+
+@pytest.mark.parametrize(argnames="padding", argvalues=[0, 4])
+def test_data_accepts_crop_padding(padding: int) -> None:
+    assert DataConfig(crop_padding=padding).crop_padding == padding
+
+
+@pytest.mark.parametrize(
+    argnames="padding", argvalues=[-1, 4.0, True, "4", None]
+)
+def test_data_rejects_invalid_crop_padding(padding: object) -> None:
+    with pytest.raises(
+        expected_exception=ValidationError, match="crop_padding"
+    ):
+        DataConfig.model_validate(obj={"crop_padding": padding})
+
+
+@pytest.mark.parametrize(argnames="probability", argvalues=[0.0, 0.5, 1.0])
+def test_data_accepts_flip_probability(probability: float) -> None:
+    assert (
+        DataConfig(horizontal_flip_prob=probability).horizontal_flip_prob
+        == probability
+    )
+
+
+@pytest.mark.parametrize(
+    argnames="probability",
+    argvalues=[
+        -0.1,
+        1.1,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        "0.5",
+        None,
+    ],
+)
+def test_data_rejects_invalid_flip_probability(probability: object) -> None:
+    with pytest.raises(
+        expected_exception=ValidationError, match="horizontal_flip_prob"
+    ):
+        DataConfig.model_validate(obj={"horizontal_flip_prob": probability})
+
+
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["normalization_mean", "normalization_std"]
+)
+def test_data_rejects_editable_dataset_statistics(field: str) -> None:
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        DataConfig.model_validate(obj={field: [0.5, 0.5, 0.5]})

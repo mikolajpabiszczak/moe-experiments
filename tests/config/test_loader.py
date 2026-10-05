@@ -29,6 +29,9 @@ model:
   cls_init_std: 0.02
   moe: null
 data:
+  dataset: cifar100
+  crop_padding: 4
+  horizontal_flip_prob: 0.5
   split_seed: 42
   train_size: 45000
   val_size: 5000
@@ -74,6 +77,9 @@ def test_load_complete_yaml_matches_expected_settings(
             "moe": None,
         },
         "data": {
+            "dataset": "cifar100",
+            "crop_padding": 4,
+            "horizontal_flip_prob": 0.5,
             "split_seed": 42,
             "train_size": 45000,
             "val_size": 5000,
@@ -146,7 +152,12 @@ def test_yaml_round_trip_preserves_resolved_config(
                         "aux_loss_weight": 0.02,
                     },
                 },
-                "data": {"batch_size": 16},
+                "data": {
+                    "batch_size": 16,
+                    "dataset": "cifar100",
+                    "crop_padding": 0,
+                    "horizontal_flip_prob": 1.0,
+                },
                 "optim": {
                     "optimizer": {"lr": 0.001, "betas": [0.8, 0.99]},
                     "epochs": 2,

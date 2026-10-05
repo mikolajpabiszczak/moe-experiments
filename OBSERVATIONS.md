@@ -652,3 +652,31 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   repository root, not the filesystem root. The split task declares its
   recipe, implementation and toolchain sources and explicit output. Its
   Task cache is disposable; the JSON split is the persisted data contract.
+
+### 2026-10-05 · Data · Dataset-keyed normalization and native-size augmentation
+- **Context:** S3.3 planning and implementation; no dataset downloads or
+  experiment runs.
+- **Observation:** The owner approved CIFAR-100 RGB mean
+  `(0.5071, 0.4867, 0.4408)` and standard deviation
+  `(0.2675, 0.2565, 0.2761)`, but requested dataset-specific hardcoded values
+  rather than editable recipe fields. `data.dataset` initially supports only
+  `cifar100`; both transform factories select from one shared dataset table.
+  Crop padding and horizontal flip probability remain configurable, with
+  defaults 4 and 0.5.
+- **Evidence / reasoning:** Torchvision v2 composes image conversion, padded
+  crop, flip, scaled float32 conversion and normalization. Tests compare
+  normalization with hand-computed pixel values, forced flipping with manual
+  reversal, and seeded training outputs with enumerated manually padded crops
+  and flips. They also check shape, dtype/device, deterministic evaluation
+  without RNG consumption, disabled-augmentation equivalence, reseeding and
+  real in-memory PIL images. No resize or per-image seed reset is introduced.
+  The pre-implementation run had 12 failures and a missing-transform-module
+  collection error. The final targeted run passed 186 cases, including all
+  split regressions; lint, formatting, type and syntax checks passed.
+- **Consequence:** Add another dataset's normalization, loader and
+  configuration constraints together; unsupported names must fail rather than
+  borrow CIFAR-100 statistics. Preserve code version alongside configuration
+  because normalization constants belong to the dataset implementation.
+  Augmentation settings stay identical across compared variants. Validation
+  and final test evaluation share normalization-only transforms; loader and
+  worker-seeding integration remain for S3.4/S7.1.
