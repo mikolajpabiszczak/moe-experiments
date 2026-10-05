@@ -482,3 +482,28 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   experts become 192-wide, retaining the 0.25x active-expert-weight ratio.
   Optimization and split settings remain unchanged. Larger explicit model
   dimensions remain supported; parameter accounting is verified in S2.6.
+
+### 2026-10-05 · Architecture · Exact dense tiny ViT parameter breakdown
+- **Context:** S2.6; CPU count tests, no experiment runs.
+- **Observation:** The baseline has 2,710,948 trainable parameters. FFNs
+  contribute 1,769,472 linear weights plus 5,760 biases, totaling 1,775,232.
+  Attention contributes 889,344; the remaining 46,372 belong to embeddings,
+  normalization and classification.
+- **Evidence / reasoning:** Tests compare individual weight/bias counts,
+  disjoint component groups and the registered-model total with independent
+  architecture formulas for a small model and the baseline. An in-memory
+  missing-QKV-bias probe failed the total assertion as intended: 2,710,372
+  observed, a deficit of 576. All 105 model cases passed afterward.
+- **Consequence:** Distinguish FFN weights, all FFN parameters and the full
+  model when reporting comparisons. Counts do not establish FLOPs, memory
+  during training, or throughput. No production counting API is added yet.
+
+### 2026-10-05 · Library · ModuleList iteration exposes generic module types
+- **Context:** S2.6 type checking.
+- **Observation:** ty sees ModuleList elements as generic nn.Module objects,
+  so it cannot infer concrete attention/FFN attributes from iteration alone.
+- **Evidence / reasoning:** The initial count tests passed at runtime but
+  failed type checking. Approved isinstance assertions establish real
+  TransformerBlock and DenseFFN types before collecting typed local lists.
+- **Consequence:** The tests strengthen the dense-architecture contract
+  without casts, ignores or production changes; ty passes.

@@ -64,8 +64,8 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 - [x] **S2.4** Patch embedding, CLS token, learnable positional embedding.
 - [x] **S2.5** Complete dense tiny `ViT` (d_model 192, 6 layers, 3 heads,
   FFN 768, patch 4, native 32×32 input); revise the initial baseline defaults.
-- [ ] **S2.6** Parameter counts (≈2.71M total; 1,769,472 FFN linear weights,
-  excluding biases).
+- [x] **S2.6** Parameter counts (2,710,948 total; 1,769,472 FFN linear
+  weights excluding biases, 1,775,232 FFN parameters including biases).
 
 ## Phase 3: Pipeline and data
 

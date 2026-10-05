@@ -275,6 +275,36 @@ Approved at S2.5:
   Larger explicitly configured models remain supported. Future dense/MoE
   selection belongs to S6.1.
 
+## Dense parameter accounting
+
+Verified at S2.6 for the initial tiny baseline: `D=192`, `F=768`, six
+blocks, three input channels, 4 x 4 patches, 64 patches and 100 classes.
+Counts include biases and LayerNorm scales unless explicitly excluded.
+
+| Component | Formula | Parameters |
+| --- | --- | ---: |
+| Attention, six blocks | `6 * (4 * D^2 + 4 * D)` | 889,344 |
+| FFNs, six blocks | `6 * (2 * D * F + F + D)` | 1,775,232 |
+| Block LayerNorms | `6 * 4 * D` | 4,608 |
+| Patch projection | `D * 3 * 4^2 + D` | 9,408 |
+| CLS token | `D` | 192 |
+| Positional embeddings | `65 * D` | 12,480 |
+| Final LayerNorm | `2 * D` | 384 |
+| Classifier | `D * 100 + 100` | 19,300 |
+| **Total** | Sum of the disjoint groups above | **2,710,948** |
+
+All current parameters are trainable. The two FFN linear weight matrices
+alone contain `6 * 2 * 192 * 768 = 1,769,472` parameters; adding their
+5,760 biases gives the 1,775,232 FFN total. Neither figure is the whole-model
+parameter count or a FLOP/throughput measurement.
+
+[Parameter-count tests](../tests/models/test_parameter_counts.py) verify
+individual weights and biases, per-block counts, grouped counts and the
+registered-model total against independent architecture formulas for both
+a small model and this baseline. An approved in-memory sensitivity probe
+removed one QKV bias: the total became 2,710,372, and the expected-total
+assertion failed with a deficit of 576.
+
 ## Data and optimization configuration contract
 
 Approved at S1.2:
