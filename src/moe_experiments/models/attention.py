@@ -8,7 +8,13 @@ from moe_experiments.config.model import ModelConfig
 
 
 class MultiHeadSelfAttention(nn.Module):
-    """Mix tokens with noncausal attention and configurable dropout."""
+    """Mix tokens with noncausal attention and configurable dropout.
+
+    Args:
+        config: Validated backbone configuration supplying the embedding
+            width, head count, attention-probability dropout and output
+            dropout. Each head has width d_model / num_heads.
+    """
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
@@ -28,7 +34,19 @@ class MultiHeadSelfAttention(nn.Module):
 
     @override
     def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:
-        """Return attended tokens with the same shape as the input."""
+        """Return attended tokens with the same shape as the input.
+
+        Args:
+            x: Floating-point tokens shaped (B, L, D), where B is batch size,
+                L is token count and D equals the configured d_model.
+
+        Returns:
+            Attended tokens shaped (B, L, D), after output projection and
+            dropout, without a residual connection or normalization.
+
+        Raises:
+            ValueError: If the input embedding width differs from d_model.
+        """
         if x.shape[-1] != self.d_model:
             raise ValueError(
                 f"Expected embedding width {self.d_model}, got {x.shape[-1]}"

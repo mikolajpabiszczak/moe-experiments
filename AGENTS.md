@@ -168,6 +168,10 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 - Type hints on all functions, methods and module-level constants; `ty check`
   must pass.
 - Every public class and function has a short docstring saying what it does.
+- Use Google-style `Args` and `Returns` sections where applicable to describe
+  public interface parameters and results, including tensor shapes. Document
+  constructor arguments in the class docstring and explicit errors under
+  `Raises`. Omit sections that do not apply, such as `Returns` for constructors.
 - Small, focused modules and functions, one idea per module (e.g.
   `models/router.py`).
 - Plain PyTorch. No extra tensor libraries (einops, ...) unless approved.

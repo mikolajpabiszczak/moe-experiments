@@ -393,3 +393,28 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Updated S2.1 code and tests and recorded the rule in
   `AGENTS.md`. Test behavior and assertions are unchanged. Older unrelated
   code is deferred to a separately approved maintenance step.
+
+### 2026-10-05 · Architecture · Dense FFN widths and dropout ownership
+- **Context:** S2.2 planning; no experiment runs.
+- **Observation:** The owner approved required keyword-only dimensions and
+  dropout for `DenseFFN`, exact GELU, biased linear layers and dropout after
+  both GELU and the second linear map.
+- **Evidence / reasoning:** Explicit dimensions let later experts reuse the
+  component with their configured hidden width without modifying a backbone
+  configuration. Dropout placement has no effect on the approved zero-dropout
+  recipe, but defines distinct behavior for nonzero probabilities.
+- **Consequence:** Callers supply validated configuration values; the FFN
+  does not duplicate configuration validation. Both dropout operations belong
+  to the FFN and turn off during evaluation. The Transformer block must not
+  add duplicate FFN-output dropout.
+
+### 2026-10-05 · Implementation · Document public parameters and return values
+- **Context:** S2.2 review revision, including S2.1 attention documentation.
+- **Observation:** The owner requested parameter and return descriptions in
+  public docstrings. Google-style `Args`, `Returns` and applicable `Raises`
+  sections were approved; constructor arguments belong in class docstrings.
+- **Evidence / reasoning:** The repository already uses Google's docstring
+  convention. Shape annotations alone do not explain parameter meaning,
+  configuration expectations or what processing the returned tensor includes.
+- **Consequence:** Expanded attention and FFN docstrings and recorded the
+  requirement in `AGENTS.md`. Signatures, computations and tests are unchanged.

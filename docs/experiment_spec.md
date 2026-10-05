@@ -167,6 +167,26 @@ Approved at S2.1:
 - Tensor annotations are checked by the existing test-only jaxtyping hook.
   A wrong-rank input must raise `jaxtyping.TypeCheckError` in the tests.
 
+## Dense FFN component contract
+
+Approved at S2.2:
+
+- `DenseFFN(*, d_model: int, ffn_hidden_dim: int, dropout: float)` maps
+  floating-point token tensors shaped `(B, L, D)` to the same shape, with
+  `D = d_model`. An incompatible input width raises a descriptive
+  `ValueError`.
+- Callers supply dimensions and dropout from validated configuration.
+  Explicit keyword-only arguments allow later experts to supply their own
+  hidden width without modifying a backbone configuration. The component
+  does not duplicate configuration validation.
+- Apply a biased linear map from `d_model` to `ffn_hidden_dim`, exact GELU
+  (`approximate="none"`), hidden dropout, a biased linear map back to
+  `d_model`, then output dropout. Both dropout locations use the supplied
+  probability during training and are disabled during evaluation.
+- Use PyTorch's default linear initialization. Each token is transformed
+  independently; the component owns no normalization, residual connections,
+  routing or auxiliary losses.
+
 ## Data and optimization configuration contract
 
 Approved at S1.2:
