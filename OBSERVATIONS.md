@@ -364,3 +364,146 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   experiment recipes. Existing cases and assertions are retained; runtime
   loading and the supplied recipe are unchanged. The rule is recorded in
   `AGENTS.md` and the experiment specification.
+
+### 2026-10-05 · Architecture · Explicit attention projections with PyTorch SDPA
+- **Constructor superseded by:** "Explicit model-component constructor
+  settings" below; the projection and dropout decisions remain unchanged.
+- **Context:** S2.1 planning; no experiment runs.
+- **Observation:** The owner chose explicit combined Q/K/V and output
+  projections with PyTorch scaled-dot-product attention, rather than an
+  `nn.MultiheadAttention` wrapper. Both support the planned FFN-only MoE;
+  explicit projections make a possible later projection-routing experiment
+  easier to express. No projection routing or extension hooks are added now.
+- **Evidence / reasoning:** `nn.MultiheadAttention` owns its projections and
+  does not expose a forward option to bypass them with preprojected Q/K/V.
+  Explicit projections separate that responsibility from the attention
+  kernel and make the head layout visible. This choice does not establish a
+  performance advantage; all compared backbones must share the same attention.
+- **Consequence:** Keep the public token-to-token interface stable. SDPA
+  applies dropout according to its argument even during evaluation, so the
+  component explicitly passes zero when not training. Use PyTorch's default
+  linear initialization and test evaluation/dropout behavior independently.
+
+### 2026-10-05 · Implementation · Explicit keyword arguments at call sites
+- **Context:** S2.1 review revision.
+- **Observation:** The owner requested explicit parameter names in function
+  and method calls wherever supported by the API. Positional-only and
+  variadic APIs that require positional arguments remain exceptions.
+- **Evidence / reasoning:** Named arguments make call-site intent visible.
+  Focused runtime checks confirmed keyword support for the PyTorch tensor
+  operations used by attention, including tuple-valued shape arguments.
+- **Consequence:** Updated S2.1 code and tests and recorded the rule in
+  `AGENTS.md`. Test behavior and assertions are unchanged. Older unrelated
+  code is deferred to a separately approved maintenance step.
+
+### 2026-10-05 · Architecture · Dense FFN widths and dropout ownership
+- **Context:** S2.2 planning; no experiment runs.
+- **Observation:** The owner approved required keyword-only dimensions and
+  dropout for `DenseFFN`, exact GELU, biased linear layers and dropout after
+  both GELU and the second linear map.
+- **Evidence / reasoning:** Explicit dimensions let later experts reuse the
+  component with their configured hidden width without modifying a backbone
+  configuration. Dropout placement has no effect on the approved zero-dropout
+  recipe, but defines distinct behavior for nonzero probabilities.
+- **Consequence:** Callers supply validated configuration values; the FFN
+  does not duplicate configuration validation. Both dropout operations belong
+  to the FFN and turn off during evaluation. The Transformer block must not
+  add duplicate FFN-output dropout.
+
+### 2026-10-05 · Implementation · Document public parameters and return values
+- **Context:** S2.2 review revision, including S2.1 attention documentation.
+- **Observation:** The owner requested parameter and return descriptions in
+  public docstrings. Google-style `Args`, `Returns` and applicable `Raises`
+  sections were approved; constructor arguments belong in class docstrings.
+- **Evidence / reasoning:** The repository already uses Google's docstring
+  convention. Shape annotations alone do not explain parameter meaning,
+  configuration expectations or what processing the returned tensor includes.
+- **Consequence:** Expanded attention and FFN docstrings and recorded the
+  requirement in `AGENTS.md`. Signatures, computations and tests are unchanged.
+
+### 2026-10-05 · Architecture · Pre-norm block with an explicitly injected FFN
+- **Context:** S2.3 planning; no experiment runs.
+- **Observation:** The owner approved an explicitly supplied FFN module and
+  two independent LayerNorms using PyTorch defaults. Both residual branches
+  normalize their inputs before processing; the second uses the result of
+  the first residual update.
+- **Evidence / reasoning:** Injecting a tensor-to-tensor FFN keeps attention
+  and residual structure independent of the dense versus MoE choice. The
+  approved attention and FFN components already own dropout, so adding it
+  again in the block would change the recipe.
+- **Consequence:** The FFN must accept `x=` and preserve (B, L, D). No registry,
+  auxiliary-loss plumbing or extra dropout is introduced here. LayerNorm
+  uses epsilon 1e-5 with learnable scale and bias; future setting changes
+  require an approved specification revision.
+
+### 2026-10-05 · Architecture · Explicit model-component constructor settings
+- **Context:** S2.3 review revision, including the S2.1 attention constructor.
+- **Observation:** The owner requested explicit constructor settings instead
+  of complete model configuration objects. Attention and TransformerBlock
+  now require keyword-only embedding width, head count and dropout settings;
+  the block additionally requires its injected FFN.
+- **Evidence / reasoning:** Components need only their own settings, not the
+  entire backbone schema. DenseFFN already follows this approach. Higher-level
+  construction code can extract the settings from validated configuration.
+- **Consequence:** Removed component configuration imports and updated all
+  affected callers without changing test values or assertions. No duplicate
+  configuration validation or compatibility wrappers are added. Block dropout
+  controls attention output; the injected FFN retains its own dropout settings.
+
+### 2026-10-05 · Architecture · Patch projection and learnable image tokens
+- **Context:** S2.4 planning; no experiment runs.
+- **Observation:** The owner approved a biased stride-equals-kernel Conv2d
+  patch projection, row-major patch order, CLS-first assembly and dropout
+  after positional addition. CLS uses mean-zero normal initialization with
+  configurable standard deviation 0.02; positions start at zero and remain
+  learnable.
+- **Evidence / reasoning:** The convolution applies the same linear map to
+  each non-overlapping patch without manual extraction in production code.
+  Explicit CLS initialization scale keeps the setting in resolved
+  configuration. Zero positional initialization introduces no additional
+  random-initialization setting; distinct patch contents can produce
+  distinct positional gradients.
+- **Consequence:** Fixed channels and image dimensions are checked without
+  resizing or interpolation. `cls_init_std` is finite and positive and is
+  listed in the dense recipe. Dense and MoE models will share this embedding
+  component and its initialization policy.
+
+### 2026-10-05 · Architecture · Start with the native-size tiny ViT baseline
+- **Context:** S2.5 planning; no experiment runs.
+- **Observation:** The owner chose the historical conversation's early small
+  custom backbone for the initial comparison: 32x32 input, 4x4 patches,
+  65 tokens including CLS, six blocks, width 192, three heads and FFN width
+  768. This supersedes the previous 128x128, width-256 initial recipe.
+- **Evidence / reasoning:** The initial experiment should start smaller.
+  Native input removes upscaling and reduces the token sequence from 257
+  to 65. No throughput or accuracy advantage has been measured.
+- **Consequence:** Defaults, the dense recipe and future data-transform plans
+  use the tiny backbone. Ordinary experts become 768-wide; four matched
+  experts become 192-wide, retaining the 0.25x active-expert-weight ratio.
+  Optimization and split settings remain unchanged. Larger explicit model
+  dimensions remain supported; parameter accounting is verified in S2.6.
+
+### 2026-10-05 · Architecture · Exact dense tiny ViT parameter breakdown
+- **Context:** S2.6; CPU count tests, no experiment runs.
+- **Observation:** The baseline has 2,710,948 trainable parameters. FFNs
+  contribute 1,769,472 linear weights plus 5,760 biases, totaling 1,775,232.
+  Attention contributes 889,344; the remaining 46,372 belong to embeddings,
+  normalization and classification.
+- **Evidence / reasoning:** Tests compare individual weight/bias counts,
+  disjoint component groups and the registered-model total with independent
+  architecture formulas for a small model and the baseline. An in-memory
+  missing-QKV-bias probe failed the total assertion as intended: 2,710,372
+  observed, a deficit of 576. All 105 model cases passed afterward.
+- **Consequence:** Distinguish FFN weights, all FFN parameters and the full
+  model when reporting comparisons. Counts do not establish FLOPs, memory
+  during training, or throughput. No production counting API is added yet.
+
+### 2026-10-05 · Library · ModuleList iteration exposes generic module types
+- **Context:** S2.6 type checking.
+- **Observation:** ty sees ModuleList elements as generic nn.Module objects,
+  so it cannot infer concrete attention/FFN attributes from iteration alone.
+- **Evidence / reasoning:** The initial count tests passed at runtime but
+  failed type checking. Approved isinstance assertions establish real
+  TransformerBlock and DenseFFN types before collecting typed local lists.
+- **Consequence:** The tests strengthen the dense-architecture contract
+  without casts, ignores or production changes; ty passes.

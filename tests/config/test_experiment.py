@@ -9,7 +9,7 @@ def test_experiment_composes_default_schemas() -> None:
 
     assert config.name == "dense"
     assert config.seed == 1
-    assert config.model.d_model == 256
+    assert config.model.d_model == 192
     assert config.model.moe is None
     assert config.data.batch_size == 128
     assert config.optim.optimizer.name == "adamw"

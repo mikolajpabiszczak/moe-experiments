@@ -16,7 +16,7 @@ class ModelConfig(BaseModel):
     )
 
     image_size: int = Field(
-        default=128,
+        default=32,
         gt=0,
         description=(
             "Side length of the square input image in pixels; a positive "
@@ -24,7 +24,7 @@ class ModelConfig(BaseModel):
         ),
     )
     patch_size: int = Field(
-        default=8,
+        default=4,
         gt=0,
         description=(
             "Side length of each square image patch in pixels; a positive "
@@ -48,7 +48,7 @@ class ModelConfig(BaseModel):
         ),
     )
     d_model: int = Field(
-        default=256,
+        default=192,
         gt=0,
         description=(
             "Token embedding width throughout the backbone; a positive "
@@ -56,7 +56,7 @@ class ModelConfig(BaseModel):
         ),
     )
     num_layers: int = Field(
-        default=8,
+        default=6,
         gt=0,
         description=(
             "Number of pre-norm Transformer blocks; a positive integer. "
@@ -64,7 +64,7 @@ class ModelConfig(BaseModel):
         ),
     )
     num_heads: int = Field(
-        default=8,
+        default=3,
         gt=0,
         description=(
             "Number of self-attention heads per block; a positive "
@@ -73,7 +73,7 @@ class ModelConfig(BaseModel):
         ),
     )
     ffn_hidden_dim: int = Field(
-        default=1024,
+        default=768,
         gt=0,
         description=(
             "Hidden width of the dense two-layer FFN; a positive integer. "
@@ -97,6 +97,14 @@ class ModelConfig(BaseModel):
         description=(
             "Dropout probability for self-attention probabilities; "
             "a finite value in [0, 1]. Zero disables attention dropout."
+        ),
+    )
+    cls_init_std: float = Field(
+        default=0.02,
+        gt=0.0,
+        description=(
+            "Standard deviation of mean-zero normal CLS-token initialization; "
+            "a finite positive value. Positional embeddings start at zero."
         ),
     )
     moe: MoEConfig | None = Field(

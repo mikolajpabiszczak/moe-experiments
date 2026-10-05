@@ -24,16 +24,19 @@ and do not imply equal wall-clock cost.
 - CIFAR-100: split the 50,000 training examples into 45,000 train and 5,000
   validation using a separate fixed split seed shared by all runs.
 - Keep all 10,000 official test examples untouched until final evaluation.
-- Training transforms: RandomCrop(32, padding=4), horizontal flip, resize to
-  128 x 128, normalize. Evaluation: resize and normalize.
+- Training transforms: RandomCrop(32, padding=4), horizontal flip, normalize.
+  Evaluation: normalize at native 32 x 32. No resizing is used in the
+  initial baseline.
 - No Mixup or CutMix in the initial comparison.
-- Three input channels, 8 x 8 patches, 256 patch tokens plus a CLS token.
-- Eight pre-norm Transformer blocks: `d_model=256`, `num_heads=8`, head
-  dimension 32; learnable positional embeddings.
+- Initial backbone revised at S2.5 to the early small custom ViT proposal:
+  three input channels, 32 x 32 images, 4 x 4 patches, 64 patch tokens plus
+  a CLS token.
+- Six pre-norm Transformer blocks: `d_model=192`, `num_heads=3`, head
+  dimension 64; learnable positional embeddings.
 - Each block: attention on normalized input plus residual, then the swappable
   FFN on normalized input plus residual. Finish with LayerNorm, CLS selection
-  and a 256-to-100 classifier.
-- Dense FFN: Linear(256, 1024), GELU, Linear(1024, 256).
+  and a 192-to-100 classifier.
+- Dense FFN: Linear(192, 768), GELU, Linear(768, 192).
 - Dropout and attention dropout: 0.0.
 - Implement complete models locally using PyTorch building blocks; no imported
   whole models and no distributed training.
@@ -62,16 +65,16 @@ for expert matrix-multiplication compute, not whole-model FLOPs.
 
 | Variant | Experts | Top-k | Expert hidden dim | Total FFN weights | Active FFN weights/token |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| dense | 1 | - | 1024 | 1x | 1x |
-| moe2 | 2 | 1 | 1024 | 2x | 1x |
-| moe4 | 4 | 1 | 1024 | 4x | 1x |
-| moe8 | 8 | 1 | 1024 | 8x | 1x |
-| moe4_matched | 4 | 1 | 256 | 1x | 0.25x |
-| moe4_top2 | 4 | 2 | 1024 | 4x | 2x |
+| dense | 1 | - | 768 | 1x | 1x |
+| moe2 | 2 | 1 | 768 | 2x | 1x |
+| moe4 | 4 | 1 | 768 | 4x | 1x |
+| moe8 | 8 | 1 | 768 | 8x | 1x |
+| moe4_matched | 4 | 1 | 192 | 1x | 0.25x |
+| moe4_top2 | 4 | 2 | 768 | 4x | 2x |
 
-A dense FFN has `2 * 256 * 1024 = 524,288` weights per block, or
-4,194,304 across eight blocks. Four 256-wide experts have the same total
-expert weights, but top-1 evaluates only `2 * 256 * 256 = 131,072` per token.
+A dense FFN has `2 * 192 * 768 = 294,912` weights per block, or
+1,769,472 across six blocks. Four 192-wide experts have the same total
+expert weights, but top-1 evaluates only `2 * 192 * 192 = 73,728` per token.
 Thus `moe4_matched` approximately matches total FFN parameters, not active
 FFN compute. Whole-model compute also includes the unchanged attention stack.
 
@@ -117,18 +120,18 @@ per-token reference implementation. Do not assume exact dense equivalence.
 
 ## Model configuration contract
 
-Approved at S1.1:
+Approved at S1.1; baseline defaults and expert widths revised at S2.5:
 
-- `ModelConfig`: `image_size=128`, `patch_size=8`, `in_channels=3`,
-  `num_classes=100`, `d_model=256`, `num_layers=8`, `num_heads=8`,
-  `ffn_hidden_dim=1024`, `dropout=0.0`, `attention_dropout=0.0`, `moe=None`.
+- `ModelConfig`: `image_size=32`, `patch_size=4`, `in_channels=3`,
+  `num_classes=100`, `d_model=192`, `num_layers=6`, `num_heads=3`,
+  `ffn_hidden_dim=768`, `dropout=0.0`, `attention_dropout=0.0`, `moe=None`.
   Image and patch sizes describe square images and square patches.
 - `moe=None` selects a dense FFN. Otherwise, `moe` is a `MoEConfig` with
   required `num_experts` and `expert_hidden_dim`, and defaults `top_k=1`,
   `capacity_factor=1.25`, `aux_loss_weight=0.01`. These settings apply to
   the FFN in every Transformer block.
 - Expert width is explicit, not inferred from a variant name or a matching
-  flag. `moe4_matched` specifies four experts with `expert_hidden_dim=256`.
+  flag. `moe4_matched` specifies four experts with `expert_hidden_dim=192`.
   `ffn_hidden_dim` remains the dense reference width; MoE uses
   `expert_hidden_dim`, which need not equal it.
 - Both schemas reject unknown fields and use strict Pydantic validation:
@@ -146,6 +149,161 @@ Approved at S1.1:
   constraints or interactions. Defaults are validated too.
 - This step defines configuration only; it does not resolve gate weighting,
   router noise, overflow policy or capacity accounting for top-2.
+
+## Self-attention component contract
+
+Approved at S2.1:
+
+- Constructor revised at S2.3:
+  `MultiHeadSelfAttention(*, d_model: int, num_heads: int, dropout: float,
+  attention_dropout: float)`. It maps floating-point token tensors shaped
+  `(B, L, D)` to the same shape, with `D = d_model`.
+  An incompatible embedding width raises a descriptive `ValueError`.
+- Higher-level construction code supplies the explicit settings from
+  validated configuration; the component does not accept a configuration
+  object or duplicate configuration validation.
+- A biased combined linear projection produces Q, K and V. Split each into
+  `num_heads` heads of width `d_model / num_heads`, apply noncausal PyTorch
+  scaled-dot-product attention with the standard inverse-square-root head
+  scaling, merge the heads and apply a biased output linear projection.
+- Attention probabilities use `attention_dropout` during training and zero
+  dropout during evaluation. Apply `dropout` after the output projection.
+  Use PyTorch's default linear initialization.
+- The component owns no normalization, residual connections, masks, routing
+  or attention-weight reporting. The same attention implementation is used
+  in dense and MoE backbones.
+- Tensor annotations are checked by the existing test-only jaxtyping hook.
+  A wrong-rank input must raise `jaxtyping.TypeCheckError` in the tests.
+
+## Dense FFN component contract
+
+Approved at S2.2:
+
+- `DenseFFN(*, d_model: int, ffn_hidden_dim: int, dropout: float)` maps
+  floating-point token tensors shaped `(B, L, D)` to the same shape, with
+  `D = d_model`. An incompatible input width raises a descriptive
+  `ValueError`.
+- Callers supply dimensions and dropout from validated configuration.
+  Explicit keyword-only arguments allow later experts to supply their own
+  hidden width without modifying a backbone configuration. The component
+  does not duplicate configuration validation.
+- Apply a biased linear map from `d_model` to `ffn_hidden_dim`, exact GELU
+  (`approximate="none"`), hidden dropout, a biased linear map back to
+  `d_model`, then output dropout. Both dropout locations use the supplied
+  probability during training and are disabled during evaluation.
+- Use PyTorch's default linear initialization. Each token is transformed
+  independently; the component owns no normalization, residual connections,
+  routing or auxiliary losses.
+
+## Transformer block component contract
+
+Approved at S2.3:
+
+- `TransformerBlock(*, d_model: int, num_heads: int, dropout: float,
+  attention_dropout: float, ffn: nn.Module)` maps floating-point token
+  tensors shaped `(B, L, D)` to the same shape, with `D = d_model`.
+  An incompatible input width raises a descriptive
+  `ValueError`.
+- Higher-level construction code supplies the explicit settings from
+  validated configuration. The block forwards its attention settings
+  explicitly; `dropout` controls attention-output dropout, not the supplied
+  FFN's independently configured dropout. No configuration object or
+  duplicate configuration validation is introduced in the component.
+- Require an explicitly supplied FFN module, registered as the block's
+  `ffn`. It must accept the keyword argument `x` and return a tensor of the
+  same shape. The caller chooses the FFN; no internal selection, registry
+  or MoE-specific return type is introduced in this step.
+- Compute `y = x + attention(norm1(x))`, followed by
+  `output = y + ffn(norm2(y))`. Attention is the approved self-attention
+  component. Both LayerNorms independently normalize the embedding dimension
+  using PyTorch defaults: `eps=1e-5`, learnable scale and learnable bias.
+- Attention and FFN components own their dropout. The block adds no dropout,
+  final normalization, classification or auxiliary-loss collection.
+
+## Image embedding component contract
+
+Approved at S2.4:
+
+- `PatchEmbedding(*, image_size: int, patch_size: int, in_channels: int,
+  d_model: int)` projects non-overlapping square patches with a biased
+  Conv2d whose kernel size and stride equal `patch_size`. Use PyTorch's
+  default convolution initialization.
+- Input tensors have shape `(B, C, IH, IW)` with the configured channel
+  count and fixed square image size. Incompatible channels or spatial sizes
+  raise descriptive `ValueError`s; no resizing, padding or positional
+  interpolation is performed.
+- Patch output has shape `(B, P, D)`, where
+  `P = (image_size / patch_size)^2`. Patches are ordered left to right,
+  then top to bottom.
+- `ViTEmbedding(*, image_size: int, patch_size: int, in_channels: int,
+  d_model: int, dropout: float, cls_init_std: float)` owns patch embedding,
+  a learnable CLS parameter `(1, 1, D)`, learnable positional parameters
+  `(1, P + 1, D)` and dropout. Expand CLS across the batch, prepend it to
+  patches, add positions to all tokens including CLS, then apply dropout.
+  Output shape is `(B, L, D)`, where `L = P + 1`.
+- Initialize CLS once from a normal distribution with mean zero and
+  supplied standard deviation `cls_init_std`. Initialize positions to zero;
+  they remain learnable. Dropout uses the supplied probability during
+  training and is disabled during evaluation.
+- Add `ModelConfig.cls_init_std=0.02`: a strictly validated, finite,
+  positive floating-point setting with a field description. The dense YAML
+  recipe explicitly includes it. Existing recipes that omit it use the
+  default. This extends the S1.1 model configuration contract.
+- Constructors take explicit settings from validated configuration, without
+  duplicating configuration validation. No encoder or classifier is added
+  in this component.
+
+## Dense ViT component contract
+
+Approved at S2.5:
+
+- `ViT(*, image_size: int, patch_size: int, in_channels: int,
+  num_classes: int, d_model: int, num_layers: int, num_heads: int,
+  ffn_hidden_dim: int, dropout: float, attention_dropout: float,
+  cls_init_std: float)` is a complete dense model. Higher-level construction
+  code supplies explicit values from validated configuration; the constructor
+  accepts no configuration object or MoE settings.
+- Assemble the approved image embedding component, `num_layers` independently
+  constructed TransformerBlocks with DenseFFNs, final LayerNorm using the
+  approved defaults, CLS selection and a biased linear classifier.
+- Preserve component initialization policies and PyTorch's default classifier
+  initialization; do not reinitialize the assembled model.
+- Map floating-point images `(B, C, IH, IW)` to raw logits `(B, N)`,
+  where `N = num_classes`. Input dimension errors propagate from embedding.
+  No softmax, training loop or config-to-model factory is added.
+- The new initial recipe uses the tiny dimensions in "Data and backbone".
+  Larger explicitly configured models remain supported. Future dense/MoE
+  selection belongs to S6.1.
+
+## Dense parameter accounting
+
+Verified at S2.6 for the initial tiny baseline: `D=192`, `F=768`, six
+blocks, three input channels, 4 x 4 patches, 64 patches and 100 classes.
+Counts include biases and LayerNorm scales unless explicitly excluded.
+
+| Component | Formula | Parameters |
+| --- | --- | ---: |
+| Attention, six blocks | `6 * (4 * D^2 + 4 * D)` | 889,344 |
+| FFNs, six blocks | `6 * (2 * D * F + F + D)` | 1,775,232 |
+| Block LayerNorms | `6 * 4 * D` | 4,608 |
+| Patch projection | `D * 3 * 4^2 + D` | 9,408 |
+| CLS token | `D` | 192 |
+| Positional embeddings | `65 * D` | 12,480 |
+| Final LayerNorm | `2 * D` | 384 |
+| Classifier | `D * 100 + 100` | 19,300 |
+| **Total** | Sum of the disjoint groups above | **2,710,948** |
+
+All current parameters are trainable. The two FFN linear weight matrices
+alone contain `6 * 2 * 192 * 768 = 1,769,472` parameters; adding their
+5,760 biases gives the 1,775,232 FFN total. Neither figure is the whole-model
+parameter count or a FLOP/throughput measurement.
+
+[Parameter-count tests](../tests/models/test_parameter_counts.py) verify
+individual weights and biases, per-block counts, grouped counts and the
+registered-model total against independent architecture formulas for both
+a small model and this baseline. An approved in-memory sensitivity probe
+removed one QKV bias: the total became 2,710,372, and the expected-total
+assertion failed with a deficit of 576.
 
 ## Data and optimization configuration contract
 

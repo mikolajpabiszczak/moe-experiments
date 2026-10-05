@@ -7,16 +7,17 @@ from moe_experiments.config.moe import MoEConfig
 
 def test_model_defaults_match_specification() -> None:
     assert ModelConfig().model_dump() == {
-        "image_size": 128,
-        "patch_size": 8,
+        "image_size": 32,
+        "patch_size": 4,
         "in_channels": 3,
         "num_classes": 100,
-        "d_model": 256,
-        "num_layers": 8,
-        "num_heads": 8,
-        "ffn_hidden_dim": 1024,
+        "d_model": 192,
+        "num_layers": 6,
+        "num_heads": 3,
+        "ffn_hidden_dim": 768,
         "dropout": 0.0,
         "attention_dropout": 0.0,
+        "cls_init_std": 0.02,
         "moe": None,
     }
 
@@ -36,6 +37,33 @@ def test_small_valid_model() -> None:
 
     for field, value in values.items():
         assert getattr(config, field) == value
+
+
+@pytest.mark.parametrize(
+    argnames="value",
+    argvalues=[
+        0.0,
+        -0.01,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.02",
+        None,
+    ],
+)
+def test_model_rejects_invalid_cls_initialization(value: object) -> None:
+    with pytest.raises(
+        expected_exception=ValidationError, match="cls_init_std"
+    ):
+        ModelConfig.model_validate(obj={"cls_init_std": value})
+
+
+@pytest.mark.parametrize(argnames="value", argvalues=[0.02, 0.1, 2])
+def test_model_accepts_positive_cls_initialization(value: float | int) -> None:
+    config = ModelConfig.model_validate(obj={"cls_init_std": value})
+
+    assert config.cls_init_std == value
 
 
 @pytest.mark.parametrize(
@@ -125,14 +153,14 @@ def test_model_validates_nested_moe(values: dict[str, int]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("num_experts", "top_k", "expert_hidden_dim"),
-    [
+    argnames=("num_experts", "top_k", "expert_hidden_dim"),
+    argvalues=[
         (None, None, None),
-        (2, 1, 1024),
-        (4, 1, 1024),
-        (8, 1, 1024),
-        (4, 1, 256),
-        (4, 2, 1024),
+        (2, 1, 768),
+        (4, 1, 768),
+        (8, 1, 768),
+        (4, 1, 192),
+        (4, 2, 768),
     ],
     ids=["dense", "moe2", "moe4", "moe8", "moe4_matched", "moe4_top2"],
 )
@@ -158,7 +186,7 @@ def test_documented_variants(
         assert config.moe.top_k == top_k
         assert config.moe.expert_hidden_dim == expert_hidden_dim
 
-    assert config.ffn_hidden_dim == 1024
+    assert config.ffn_hidden_dim == 768
 
 
 def test_model_field_descriptions_are_in_json_schema() -> None:

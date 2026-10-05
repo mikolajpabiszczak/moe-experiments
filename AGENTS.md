@@ -161,14 +161,26 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 
 ## Code standards
 
+- Use explicit parameter names in function and method calls wherever the API
+  supports keyword arguments. Retain positional arguments only when required
+  by positional-only or variadic APIs. Apply this to new and changed code;
+  migration of unrelated existing code requires a separately approved step.
 - Type hints on all functions, methods and module-level constants; `ty check`
   must pass.
 - Every public class and function has a short docstring saying what it does.
+- Use Google-style `Args` and `Returns` sections where applicable to describe
+  public interface parameters and results, including tensor shapes. Document
+  constructor arguments in the class docstring and explicit errors under
+  `Raises`. Omit sections that do not apply, such as `Returns` for constructors.
 - Small, focused modules and functions, one idea per module (e.g.
   `models/router.py`).
 - Plain PyTorch. No extra tensor libraries (einops, ...) unless approved.
 - No hard-coded hyperparameters (sizes, rates, seeds, ...) in model or training
   code; they come from the config objects.
+- Model-component constructors take explicit settings, not configuration
+  objects. Higher-level construction code extracts and passes values from
+  validated configuration; components do not duplicate configuration
+  validation.
 - Use the design document's names: `d_model`, `num_heads`, `num_experts`,
   `top_k`, `capacity_factor`, `aux_loss_weight`, ...
 - Command-line entry points use typer. Messages use loguru (no `print`, no

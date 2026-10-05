@@ -13,19 +13,20 @@ from moe_experiments.config.loader import load_config
 def complete_config_path(tmp_path: Path) -> Path:
     path = tmp_path / "complete.yaml"
     path.write_text(
-        """name: dense
+        data="""name: dense
 seed: 1
 model:
-  image_size: 128
-  patch_size: 8
+  image_size: 32
+  patch_size: 4
   in_channels: 3
   num_classes: 100
-  d_model: 256
-  num_layers: 8
-  num_heads: 8
-  ffn_hidden_dim: 1024
+  d_model: 192
+  num_layers: 6
+  num_heads: 3
+  ffn_hidden_dim: 768
   dropout: 0.0
   attention_dropout: 0.0
+  cls_init_std: 0.02
   moe: null
 data:
   train_size: 45000
@@ -58,16 +59,17 @@ def test_load_complete_yaml_matches_expected_settings(
         "name": "dense",
         "seed": 1,
         "model": {
-            "image_size": 128,
-            "patch_size": 8,
+            "image_size": 32,
+            "patch_size": 4,
             "in_channels": 3,
             "num_classes": 100,
-            "d_model": 256,
-            "num_layers": 8,
-            "num_heads": 8,
-            "ffn_hidden_dim": 1024,
+            "d_model": 192,
+            "num_layers": 6,
+            "num_heads": 3,
+            "ffn_hidden_dim": 768,
             "dropout": 0.0,
             "attention_dropout": 0.0,
+            "cls_init_std": 0.02,
             "moe": None,
         },
         "data": {
@@ -110,7 +112,7 @@ def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
 
     assert config.name == "smoke"
     assert config.seed == 2
-    assert config.model.d_model == 256
+    assert config.model.d_model == 192
     assert config.data.batch_size == 128
     assert config.optim.optimizer.betas == (0.9, 0.999)
 
