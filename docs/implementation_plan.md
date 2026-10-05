@@ -101,11 +101,21 @@ Unnumbered maintenance follows the same gates without changing these statuses.
   - Verified: manual normalization and spatial references, shape/dtype,
     evaluation determinism, seeded augmentation, PIL inputs and config
     validation, with split and pipeline regression checks.
-- [ ] **S3.4** CIFAR-100 `LightningDataModule`.
-  - Wire an explicit-path official-dataset download task using torchvision
-    integrity checks; the archive includes training and test data.
-    Downloading is not evaluation. Train/validation setup excludes the
-    official test set; final evaluation remains a separate S7.3 action.
+- [x] **S3.4a** Official CIFAR-100 download and verification.
+  - Approved split of S3.4: dataset preparation and Lightning integration
+    are separate steps, reviews and commits.
+  - Explicit-root download task using torchvision's archive and checksums;
+    verify training, test and metadata files. Downloading is not evaluation.
+  - Approved offline tests use real tiny CIFAR-format files served locally,
+    with test-only URL/checksum metadata overrides, not fake download code.
+  - Verified: reuse, cache repair/refetch, integrity and failure propagation,
+    real CIFAR100 loading and CLI behavior; Task path/error checks and data
+    regressions pass. No official dataset download ran.
+- [ ] **S3.4b** CIFAR-100 `LightningDataModule`.
+  - Wire the persisted split, transforms and configured loaders. Resolve
+    loader settings, paths, seeding and integration tests at its Plan gate.
+    Train/validation setup excludes the official test set; final evaluation
+    remains a separate S7.3 action.
 
 ## Phase 4: Training (dense baseline)
 

@@ -21,7 +21,7 @@ def test_default_lists_available_targets(tmp_path: Path) -> None:
     output = run_task(arguments=[], directory=tmp_path)
     for target in ("check:", "test:", "tracking:ui:"):
         assert target in output
-    assert "download:" not in output
+    assert "data:download:" in output
     assert "train:" not in output
 
 

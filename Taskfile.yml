@@ -22,6 +22,35 @@ tasks:
     cmds:
       - uv run pytest {{.CLI_ARGS}}
 
+  data:download:
+    desc: Download and verify official CIFAR-100 using explicit CONFIG and ROOT
+    requires:
+      vars: [CONFIG, ROOT]
+    preconditions:
+      - sh: 'test -f "{{.CONFIG}}"'
+        msg: CONFIG must point to an existing experiment YAML file
+    method: checksum
+    sources:
+      - '{{.CONFIG}}'
+      - src/moe_experiments/config/**/*.py
+      - src/moe_experiments/data/download.py
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+      - Taskfile.yml
+    generates:
+      - '{{.ROOT}}/cifar-100-python/train'
+      - '{{.ROOT}}/cifar-100-python/test'
+      - '{{.ROOT}}/cifar-100-python/meta'
+    status:
+      - >-
+        uv run python -m moe_experiments.data.download verify
+        --config "{{.CONFIG}}" --root "{{.ROOT}}"
+    cmds:
+      - >-
+        uv run python -m moe_experiments.data.download download
+        --config "{{.CONFIG}}" --root "{{.ROOT}}"
+
   data:split:
     desc: Persist training/validation indices using explicit CONFIG and OUTPUT
     requires:

@@ -680,3 +680,43 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   Augmentation settings stay identical across compared variants. Validation
   and final test evaluation share normalization-only transforms; loader and
   worker-seeding integration remain for S3.4/S7.1.
+
+### 2026-10-05 · Data · Official preparation before Lightning integration
+- **Context:** S3.4a, the approved first half of S3.4; no official dataset
+  download, training or evaluation.
+- **Observation:** The owner approved separate dataset-preparation and
+  LightningDataModule steps. Preparation uses explicit recipe/root paths and
+  torchvision's official CIFAR-100 archive metadata. Verification includes
+  training, test and metadata files, without loading images or downloading.
+  The Task target checks integrity before treating existing data as complete.
+- **Evidence / reasoning:** Tiny real CIFAR-format archives served over
+  localhost exercise torchvision downloading, extraction and checksum checks.
+  Approved test-only URL/checksum overrides let real CIFAR100 instances load
+  four synthetic training and two test images. Checks cover reuse without
+  fetch/rewrite, repair from cache, corrupted-cache refetch, missing/corrupt
+  archives, filesystem failures, post-extraction verification and CLI/Task
+  path/error behavior. No fake downloader or dataset implementation is used.
+  The pre-implementation run had four failures and a missing-module
+  collection error; final verification passed 203 targeted cases, plus lint,
+  formatting, type and syntax checks.
+- **Consequence:** The owner can download both official datasets explicitly;
+  downloading is not test evaluation. Training/validation loader integration
+  follows in S3.4b, and official-test evaluation stays separate in S7.3.
+  No network override is added to production configuration.
+
+### 2026-10-05 · Library · Metadata repair and expected HTTP-error cleanup
+- **Context:** S3.4a implementation and offline tests.
+- **Observation:** CIFAR100.download's early return checks training/test
+  files but not metadata. Metadata-only corruption can therefore survive its
+  shortcut. An expected urllib HTTPError in an offline failure test also
+  retained an open response and triggered delayed ResourceWarnings under the
+  project's warnings-as-errors policy.
+- **Evidence / reasoning:** Installed torchvision source showed the shortcut;
+  real fixture tests corrupt each extracted file independently and require
+  repair. Preparation checks all three files before reuse, uses the public
+  download/extraction utility to repair, then verifies the results. The owner
+  approved explicitly closing the caught 404 response after checking its
+  status code. All assertions remain intact; no warning filter is added.
+- **Consequence:** Integrity includes metadata, not just image batches.
+  Close expected HTTP-error responses in tests instead of suppressing resource
+  warnings. Test servers shut down and join their threads during teardown.

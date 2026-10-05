@@ -452,6 +452,41 @@ Approved at S3.3:
   valid padded-crop/flip outputs across seeds, seeded reproducibility,
   disabled-augmentation equivalence and the real PIL input path.
 
+## Official dataset preparation contract
+
+Approved at S3.4a, separately from Lightning integration at S3.4b:
+
+- `download_cifar100(*, root: Path) -> None` downloads/extracts the official
+  torchvision CIFAR-100 archive at an explicit root and verifies the result.
+  It prepares both training and official test files without evaluating either.
+- `verify_cifar100(*, root: Path) -> None` checks official checksums for
+  training, test and metadata files. Missing or corrupt files raise a
+  descriptive error. Verification never downloads, extracts or loads images.
+- Derive the archive URL, checksum and layout from torchvision's CIFAR-100
+  metadata. Use its public download/extraction and integrity utilities.
+  Reuse valid extracted files without fetching or extracting again. Repair
+  invalid extracted files from a valid cached archive where possible, or
+  refetch an absent/corrupt archive. Verify every extracted output afterward.
+- Check metadata as well as training/test files before reusing a dataset.
+  Torchvision's normal dataset download shortcut checks training/test
+  integrity but not metadata; metadata-only corruption must not bypass repair.
+- The Typer module CLI has `download` and `verify` actions, both requiring
+  `--config` and `--root`. Validate the recipe's supported dataset before
+  touching downloaded data. No production URL or checksum overrides.
+- `task data:download CONFIG=<recipe> ROOT=<dataset-directory>` declares its
+  recipe/implementation/toolchain inputs and the torchvision training, test
+  and metadata files as outputs. Verify integrity before treating the stage
+  as complete; file existence or Task freshness alone is insufficient.
+  Relative Task paths resolve from the repository root; direct CLI paths
+  resolve from the caller's working directory.
+- Use tiny synthetic CIFAR-format archives served over localhost in tests.
+  Test-only URL/checksum metadata overrides are approved; downloading,
+  extraction, checksum verification and dataset loading use real torchvision
+  implementations. Agents do not download the official dataset without
+  separate permission.
+- Dataset preparation does not construct split subsets, augment images,
+  instantiate training loaders or invoke official-test evaluation.
+
 ## Tracking
 
 ### Pipeline and local artifact contract

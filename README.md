@@ -63,8 +63,44 @@ local directory on the Task command line. The target rejects relative paths.
 It uses one server worker and direct local artifact access, without an
 artifact proxy.
 
-Download, train and evaluation targets will be added alongside their stage
+Train and evaluation targets will be added alongside their stage
 implementations; there is no runnable training pipeline yet.
+
+### Download and verify the official dataset
+
+The following command downloads the official CIFAR-100 archive, containing
+both the training pool and the official test set. Run it yourself when ready
+to download, with explicit recipe and dataset-root paths:
+
+```bash
+task data:download CONFIG=configs/dense.yaml ROOT=data/cifar100
+```
+
+Relative Task paths resolve from the repository root. The stage declares the
+recipe, implementation and toolchain inputs plus the extracted training,
+test and metadata files as outputs. It checks their official torchvision
+checksums before treating existing data as complete; file existence alone
+does not suffice.
+
+Valid extracted files are reused without downloading or extracting again.
+Missing/corrupt files are repaired from a valid cached archive when available;
+an absent/corrupt archive is fetched again. All extracted files, including
+metadata, are verified afterward. No images are loaded or evaluated by
+preparation.
+
+The direct CLI also supports verification without downloading:
+
+```bash
+uv run python -m moe_experiments.data.download download \
+  --config configs/dense.yaml --root data/cifar100
+uv run python -m moe_experiments.data.download verify \
+  --config configs/dense.yaml --root data/cifar100
+```
+
+Direct CLI paths resolve from your shell's working directory. Verification
+fails if data is missing or corrupt and does not fetch or repair anything.
+There are no production URL/checksum overrides. Official test-set evaluation
+remains a separate S7.3 action, not part of dataset preparation.
 
 ### Persist the training/validation split
 
@@ -112,7 +148,7 @@ duplicates, overlap, empty partitions, invalid seeds and unknown fields.
 File, decoding and validation errors propagate without defaults.
 
 The official 10,000-example CIFAR-100 test set is not split or used here.
-Its download will be wired alongside data preparation in S3.4; final
+Its download is included in the dataset preparation command above; final
 evaluation remains a separate S7.3 action using the best-validation
 checkpoint.
 
@@ -147,7 +183,7 @@ use the same deterministic transform. Training randomness is controlled by
 run/worker seeding, not a seed reset inside the transform.
 
 The factories are implemented now; dataset and DataLoader wiring follows
-in S3.4.
+in S3.4b.
 
 Task dependencies will declare the DAG explicitly, while `sources` and
 `generates` describe file inputs and outputs for checksum-based freshness
