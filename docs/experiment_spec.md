@@ -151,9 +151,14 @@ Approved at S1.1:
 
 Approved at S2.1:
 
-- `MultiHeadSelfAttention(config: ModelConfig)` maps floating-point token
-  tensors shaped `(B, L, D)` to the same shape, with `D = config.d_model`.
+- Constructor revised at S2.3:
+  `MultiHeadSelfAttention(*, d_model: int, num_heads: int, dropout: float,
+  attention_dropout: float)`. It maps floating-point token tensors shaped
+  `(B, L, D)` to the same shape, with `D = d_model`.
   An incompatible embedding width raises a descriptive `ValueError`.
+- Higher-level construction code supplies the explicit settings from
+  validated configuration; the component does not accept a configuration
+  object or duplicate configuration validation.
 - A biased combined linear projection produces Q, K and V. Split each into
   `num_heads` heads of width `d_model / num_heads`, apply noncausal PyTorch
   scaled-dot-product attention with the standard inverse-square-root head
@@ -186,6 +191,31 @@ Approved at S2.2:
 - Use PyTorch's default linear initialization. Each token is transformed
   independently; the component owns no normalization, residual connections,
   routing or auxiliary losses.
+
+## Transformer block component contract
+
+Approved at S2.3:
+
+- `TransformerBlock(*, d_model: int, num_heads: int, dropout: float,
+  attention_dropout: float, ffn: nn.Module)` maps floating-point token
+  tensors shaped `(B, L, D)` to the same shape, with `D = d_model`.
+  An incompatible input width raises a descriptive
+  `ValueError`.
+- Higher-level construction code supplies the explicit settings from
+  validated configuration. The block forwards its attention settings
+  explicitly; `dropout` controls attention-output dropout, not the supplied
+  FFN's independently configured dropout. No configuration object or
+  duplicate configuration validation is introduced in the component.
+- Require an explicitly supplied FFN module, registered as the block's
+  `ffn`. It must accept the keyword argument `x` and return a tensor of the
+  same shape. The caller chooses the FFN; no internal selection, registry
+  or MoE-specific return type is introduced in this step.
+- Compute `y = x + attention(norm1(x))`, followed by
+  `output = y + ffn(norm2(y))`. Attention is the approved self-attention
+  component. Both LayerNorms independently normalize the embedding dimension
+  using PyTorch defaults: `eps=1e-5`, learnable scale and learnable bias.
+- Attention and FFN components own their dropout. The block adds no dropout,
+  final normalization, classification or auxiliary-loss collection.
 
 ## Data and optimization configuration contract
 

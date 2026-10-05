@@ -177,6 +177,10 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 - Plain PyTorch. No extra tensor libraries (einops, ...) unless approved.
 - No hard-coded hyperparameters (sizes, rates, seeds, ...) in model or training
   code; they come from the config objects.
+- Model-component constructors take explicit settings, not configuration
+  objects. Higher-level construction code extracts and passes values from
+  validated configuration; components do not duplicate configuration
+  validation.
 - Use the design document's names: `d_model`, `num_heads`, `num_experts`,
   `top_k`, `capacity_factor`, `aux_loss_weight`, ...
 - Command-line entry points use typer. Messages use loguru (no `print`, no

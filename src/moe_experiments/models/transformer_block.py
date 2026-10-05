@@ -1,0 +1,67 @@
+from typing import override
+
+from jaxtyping import Float
+from torch import Tensor, nn
+
+from moe_experiments.models.attention import MultiHeadSelfAttention
+
+
+class TransformerBlock(nn.Module):
+    """Apply pre-norm attention and an injected FFN with residual connections.
+
+    Args:
+        d_model: Positive embedding width from validated configuration,
+            divisible by num_heads.
+        num_heads: Positive attention head count from validated configuration.
+        dropout: Attention-output dropout probability in [0, 1] from
+            validated configuration. Does not set the supplied FFN's dropout.
+        attention_dropout: Attention-probability dropout in [0, 1] from
+            validated configuration.
+        ffn: Token-to-token module accepting x as a keyword argument and
+            returning a tensor of the same (B, L, D) shape. The module owns
+            its dropout and is registered as a child of this block.
+    """
+
+    def __init__(
+        self,
+        *,
+        d_model: int,
+        num_heads: int,
+        dropout: float,
+        attention_dropout: float,
+        ffn: nn.Module,
+    ) -> None:
+        super().__init__()
+        self.d_model = d_model
+        self.norm1 = nn.LayerNorm(normalized_shape=d_model)
+        self.attention = MultiHeadSelfAttention(
+            d_model=d_model,
+            num_heads=num_heads,
+            dropout=dropout,
+            attention_dropout=attention_dropout,
+        )
+        self.norm2 = nn.LayerNorm(normalized_shape=d_model)
+        self.ffn = ffn
+
+    @override
+    def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:
+        """Return tokens after the two pre-norm residual updates.
+
+        Args:
+            x: Floating-point tokens shaped (B, L, D), where B is batch size,
+                L is token count and D equals the configured d_model.
+
+        Returns:
+            Tokens shaped (B, L, D), after attention and FFN residual updates,
+            without a final normalization.
+
+        Raises:
+            ValueError: If the input embedding width differs from d_model.
+        """
+        if x.shape[-1] != self.d_model:
+            raise ValueError(
+                f"Expected embedding width {self.d_model}, got {x.shape[-1]}"
+            )
+
+        x = x + self.attention(x=self.norm1(input=x))
+        return x + self.ffn(x=self.norm2(input=x))

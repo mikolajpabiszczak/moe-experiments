@@ -60,7 +60,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
   input that must raise, which proves the jaxtyping/beartype hook (S0.9) is
   active on real code.
 - [x] **S2.2** Dense FFN (Linear → GELU → Linear).
-- [ ] **S2.3** Pre-norm `TransformerBlock` with a swappable FFN slot.
+- [x] **S2.3** Pre-norm `TransformerBlock` with a swappable FFN slot.
 - [ ] **S2.4** Patch embedding, CLS token, learnable positional embedding.
 - [ ] **S2.5** Full `ViT` (d_model 256, 8 layers, 8 heads, FFN 1024, patch 8,
   128×128 input).

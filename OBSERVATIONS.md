@@ -366,6 +366,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   `AGENTS.md` and the experiment specification.
 
 ### 2026-10-05 · Architecture · Explicit attention projections with PyTorch SDPA
+- **Constructor superseded by:** "Explicit model-component constructor
+  settings" below; the projection and dropout decisions remain unchanged.
 - **Context:** S2.1 planning; no experiment runs.
 - **Observation:** The owner chose explicit combined Q/K/V and output
   projections with PyTorch scaled-dot-product attention, rather than an
@@ -418,3 +420,32 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   configuration expectations or what processing the returned tensor includes.
 - **Consequence:** Expanded attention and FFN docstrings and recorded the
   requirement in `AGENTS.md`. Signatures, computations and tests are unchanged.
+
+### 2026-10-05 · Architecture · Pre-norm block with an explicitly injected FFN
+- **Context:** S2.3 planning; no experiment runs.
+- **Observation:** The owner approved an explicitly supplied FFN module and
+  two independent LayerNorms using PyTorch defaults. Both residual branches
+  normalize their inputs before processing; the second uses the result of
+  the first residual update.
+- **Evidence / reasoning:** Injecting a tensor-to-tensor FFN keeps attention
+  and residual structure independent of the dense versus MoE choice. The
+  approved attention and FFN components already own dropout, so adding it
+  again in the block would change the recipe.
+- **Consequence:** The FFN must accept `x=` and preserve (B, L, D). No registry,
+  auxiliary-loss plumbing or extra dropout is introduced here. LayerNorm
+  uses epsilon 1e-5 with learnable scale and bias; future setting changes
+  require an approved specification revision.
+
+### 2026-10-05 · Architecture · Explicit model-component constructor settings
+- **Context:** S2.3 review revision, including the S2.1 attention constructor.
+- **Observation:** The owner requested explicit constructor settings instead
+  of complete model configuration objects. Attention and TransformerBlock
+  now require keyword-only embedding width, head count and dropout settings;
+  the block additionally requires its injected FFN.
+- **Evidence / reasoning:** Components need only their own settings, not the
+  entire backbone schema. DenseFFN already follows this approach. Higher-level
+  construction code can extract the settings from validated configuration.
+- **Consequence:** Removed component configuration imports and updated all
+  affected callers without changing test values or assertions. No duplicate
+  configuration validation or compatibility wrappers are added. Block dropout
+  controls attention output; the injected FFN retains its own dropout settings.

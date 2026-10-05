@@ -4,33 +4,43 @@ from jaxtyping import Float
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from moe_experiments.config.model import ModelConfig
-
 
 class MultiHeadSelfAttention(nn.Module):
     """Mix tokens with noncausal attention and configurable dropout.
 
     Args:
-        config: Validated backbone configuration supplying the embedding
-            width, head count, attention-probability dropout and output
-            dropout. Each head has width d_model / num_heads.
+        d_model: Positive embedding width from validated configuration,
+            divisible by num_heads.
+        num_heads: Positive head count from validated configuration. Each
+            head has width d_model / num_heads.
+        dropout: Attention-output dropout probability in [0, 1] from
+            validated configuration, applied during training.
+        attention_dropout: Attention-probability dropout in [0, 1] from
+            validated configuration, applied during training.
     """
 
-    def __init__(self, config: ModelConfig) -> None:
+    def __init__(
+        self,
+        *,
+        d_model: int,
+        num_heads: int,
+        dropout: float,
+        attention_dropout: float,
+    ) -> None:
         super().__init__()
-        self.d_model = config.d_model
-        self.num_heads = config.num_heads
-        self.head_dim = config.d_model // config.num_heads
-        self.attention_dropout = config.attention_dropout
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.head_dim = d_model // num_heads
+        self.attention_dropout = attention_dropout
         self.qkv = nn.Linear(
-            in_features=config.d_model,
-            out_features=3 * config.d_model,
+            in_features=d_model,
+            out_features=3 * d_model,
             bias=True,
         )
         self.proj = nn.Linear(
-            in_features=config.d_model, out_features=config.d_model, bias=True
+            in_features=d_model, out_features=d_model, bias=True
         )
-        self.output_dropout = nn.Dropout(p=config.dropout)
+        self.output_dropout = nn.Dropout(p=dropout)
 
     @override
     def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:

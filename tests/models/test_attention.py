@@ -6,7 +6,6 @@ from jaxtyping import TypeCheckError
 from torch import Tensor
 from torch.nn import functional as F
 
-from moe_experiments.config.model import ModelConfig
 from moe_experiments.models.attention import MultiHeadSelfAttention
 
 
@@ -49,7 +48,10 @@ def test_output_shape(
 ) -> None:
     torch.manual_seed(seed=0)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(d_model=d_model, num_heads=num_heads)
+        d_model=d_model,
+        num_heads=num_heads,
+        dropout=0.0,
+        attention_dropout=0.0,
     ).to(device=device)
     x = torch.randn(size=(batch_size, num_tokens, d_model), device=device)
 
@@ -63,7 +65,7 @@ def test_matches_per_head_reference(
 ) -> None:
     torch.manual_seed(seed=seed)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(d_model=8, num_heads=num_heads)
+        d_model=8, num_heads=num_heads, dropout=0.0, attention_dropout=0.0
     ).to(device=device)
     x = torch.randn(size=(2, 5, 8), device=device)
 
@@ -76,7 +78,7 @@ def test_matches_per_head_reference(
 def test_input_and_projection_gradients(device: torch.device) -> None:
     torch.manual_seed(seed=0)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(d_model=8, num_heads=2)
+        d_model=8, num_heads=2, dropout=0.0, attention_dropout=0.0
     ).to(device=device)
     x = torch.randn(size=(2, 5, 8), device=device, requires_grad=True)
     target = torch.randn(size=(2, 5, 8), device=device)
@@ -98,12 +100,10 @@ def test_input_and_projection_gradients(device: torch.device) -> None:
 def test_evaluation_disables_dropout(device: torch.device) -> None:
     torch.manual_seed(seed=0)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(
-            d_model=8,
-            num_heads=2,
-            dropout=0.7,
-            attention_dropout=0.6,
-        )
+        d_model=8,
+        num_heads=2,
+        dropout=0.7,
+        attention_dropout=0.6,
     ).to(device=device)
     layer.eval()
     x = torch.randn(size=(2, 5, 8), device=device)
@@ -121,12 +121,10 @@ def test_training_dropout_location(
 ) -> None:
     torch.manual_seed(seed=0)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(
-            d_model=8,
-            num_heads=2,
-            attention_dropout=1.0 if location == "attention" else 0.0,
-            dropout=1.0 if location == "output" else 0.0,
-        )
+        d_model=8,
+        num_heads=2,
+        attention_dropout=1.0 if location == "attention" else 0.0,
+        dropout=1.0 if location == "output" else 0.0,
     ).to(device=device)
     with torch.no_grad():
         layer.proj.bias.fill_(value=0.5)
@@ -144,7 +142,7 @@ def test_training_dropout_location(
 def test_wrong_rank_raises_jaxtyping_error(device: torch.device) -> None:
     torch.manual_seed(seed=0)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(d_model=8, num_heads=2)
+        d_model=8, num_heads=2, dropout=0.0, attention_dropout=0.0
     ).to(device=device)
 
     with pytest.raises(expected_exception=TypeCheckError, match="x"):
@@ -154,7 +152,7 @@ def test_wrong_rank_raises_jaxtyping_error(device: torch.device) -> None:
 def test_wrong_embedding_width_raises(device: torch.device) -> None:
     torch.manual_seed(seed=0)
     layer = MultiHeadSelfAttention(
-        config=ModelConfig(d_model=8, num_heads=2)
+        d_model=8, num_heads=2, dropout=0.0, attention_dropout=0.0
     ).to(device=device)
 
     with pytest.raises(
