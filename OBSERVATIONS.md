@@ -264,6 +264,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   source to S5.1, before routing implementation or test approval.
 
 ### 2026-10-04 · Implementation · Explicit, described and validated model settings
+- **Expert widths superseded by:** [Start with the native-size tiny ViT baseline](#2026-10-05--architecture--start-with-the-native-size-tiny-vit-baseline);
+  the validation and explicit-width decisions remain unchanged.
 - **Context:** S1.1; no experiment runs.
 - **Observation:** The owner approved explicit expert widths and optional
   nested MoE settings, and requested descriptions and value validation for
@@ -543,3 +545,13 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   `--cov=moe_experiments` plus `--cov-report=term-missing`. Keep test assertions,
   device selection and jaxtyping checks unchanged; use the full suite to
   assess overall coverage.
+
+### 2026-10-05 · Implementation · Align matched-expert documentation
+- **Context:** Review feedback on #3; documentation-only correction.
+- **Observation:** The S1.1 plan note still listed 256-wide matched experts
+  after the approved S2.5 revision to four 192-wide experts.
+- **Evidence / reasoning:** The specification and S2.5 observation use a
+  dense FFN width of 768 and matched expert width of 192; four experts have
+  the same total linear weight count because `4 * 192 = 768`.
+- **Consequence:** Correct the plan note without changing step statuses and
+  link the historical S1.1 observation to its existing S2.5 supersession.

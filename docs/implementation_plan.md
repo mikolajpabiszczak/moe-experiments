@@ -45,7 +45,8 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 - [x] **S1.1** Pydantic `ModelConfig` and `MoEConfig`.
   - Approved: described, strictly validated fields; optional nested MoE
-    config with explicit `expert_hidden_dim` (256 for `moe4_matched`).
+    config with explicit `expert_hidden_dim` (192 for `moe4_matched`, revised
+    at S2.5).
 - [x] **S1.2** Pydantic `DataConfig` and `OptimConfig`.
   - Approved: described, strictly validated fields; nested `AdamWConfig`
     and training controls grouped under `config/optimization/`.
