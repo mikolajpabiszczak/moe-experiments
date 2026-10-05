@@ -6,7 +6,11 @@ from moe_experiments.config.optimization.optim import OptimConfig
 
 
 class ExperimentConfig(BaseModel):
-    """Compose the validated settings for one named, seeded experiment."""
+    """Compose the validated settings for one named, seeded experiment.
+
+    Field descriptions and constraints are available in the generated
+    JSON Schema returned by `model_json_schema()`.
+    """
 
     model_config = ConfigDict(
         strict=True,

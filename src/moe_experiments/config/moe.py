@@ -4,7 +4,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MoEConfig(BaseModel):
-    """Configure the sparse FFN shared by all Transformer blocks."""
+    """Configure the sparse FFN shared by all Transformer blocks.
+
+    Field descriptions and constraints are available in the generated
+    JSON Schema returned by `model_json_schema()`.
+    """
 
     model_config = ConfigDict(
         strict=True,
@@ -24,7 +28,7 @@ class MoEConfig(BaseModel):
         gt=0,
         description=(
             "Hidden width of each expert's two-layer FFN; a positive "
-            "integer independent of the dense ffn_hidden_dim. Set to 256 "
+            "integer independent of the dense ffn_hidden_dim. Set to 192 "
             "with four experts for moe4_matched."
         ),
     )
@@ -58,7 +62,14 @@ class MoEConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_top_k(self) -> MoEConfig:
-        """Require enough experts for the requested routing selection."""
+        """Require enough experts for the requested routing selection.
+
+        Returns:
+            This configuration after checking the expert selection count.
+
+        Raises:
+            ValueError: If top_k exceeds num_experts.
+        """
         if self.top_k > self.num_experts:
             raise ValueError(
                 "top_k must not exceed num_experts "

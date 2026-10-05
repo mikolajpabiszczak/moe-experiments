@@ -507,3 +507,39 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   TransformerBlock and DenseFFN types before collecting typed local lists.
 - **Consequence:** The tests strengthen the dense-architecture contract
   without casts, ignores or production changes; ty passes.
+
+### 2026-10-05 · Implementation · Maintenance alignment and Ruff enforcement limits
+- **Context:** Standalone code-quality maintenance after S2.6; no numbered
+  implementation-plan changes or experiment runs.
+- **Observation:** Existing code and tests are being aligned with keyword-call
+  and Google-style documentation standards without changing public signatures
+  or behavior. Pydantic field descriptions and generated JSON Schema remain
+  the single source for field documentation, rather than duplicated class Args.
+- **Evidence / reasoning:** All 481 CPU tests passed before migration.
+  Ruff 0.16.9 with DOC201/DOC501 found 13 missing return/exception sections
+  in configuration code. D417 checks parameters only when an Args section
+  exists; FBT003 catches positional boolean literals, not all positional calls.
+  DOC502 flags useful propagated-error documentation, so it is not enabled.
+- **Consequence:** Explicitly enable only DOC201/DOC501 preview rules and
+  stable FBT003; preserve test-docstring exemptions. Manually review parameter
+  coverage, constructor documentation, propagated errors and API keyword
+  support. Behavior-preserving maintenance uses existing tests before/after
+  and failing quality checks, not an artificial failing runtime test.
+
+### 2026-10-05 · Implementation · Default pytest source coverage
+- **Context:** Approved amendment to standalone code-quality maintenance.
+- **Observation:** The owner requested pytest-cov and a terminal report with
+  uncovered lines on every pytest run. Measure statement coverage of the
+  `moe_experiments` package without a minimum threshold or branch requirement.
+- **Evidence / reasoning:** Pytest addopts apply to full and targeted runs.
+  Package-wide measurement includes source modules not exercised by the
+  selected tests; targeted reports therefore do not represent full-suite
+  coverage. The full CPU suite passed all 481 tests with 100% statement
+  coverage (240 statements, none missed); the 28 data-config tests alone
+  reported 5% package coverage and listed missing lines in other modules.
+  Existing gitignore rules already exclude coverage artifacts. Statement
+  coverage does not prove complete branch coverage or behavioral correctness.
+- **Consequence:** Add pytest-cov as a dev dependency and configure
+  `--cov=moe_experiments` plus `--cov-report=term-missing`. Keep test assertions,
+  device selection and jaxtyping checks unchanged; use the full suite to
+  assess overall coverage.

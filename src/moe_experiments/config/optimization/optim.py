@@ -6,7 +6,11 @@ from moe_experiments.config.optimization.adamw import AdamWConfig
 
 
 class OptimConfig(BaseModel):
-    """Configure training controls around a typed optimizer recipe."""
+    """Configure training controls around a typed optimizer recipe.
+
+    Field descriptions and constraints are available in the generated
+    JSON Schema returned by `model_json_schema()`.
+    """
 
     model_config = ConfigDict(
         strict=True,
@@ -68,7 +72,15 @@ class OptimConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_schedule(self) -> OptimConfig:
-        """Require a decay phase and a consistent learning-rate target."""
+        """Require a decay phase and a consistent learning-rate target.
+
+        Returns:
+            This configuration after checking the learning-rate schedule.
+
+        Raises:
+            ValueError: If warmup_epochs is not less than epochs or
+                min_lr exceeds optimizer.lr.
+        """
         if self.warmup_epochs >= self.epochs:
             raise ValueError(
                 "warmup_epochs must be less than epochs "

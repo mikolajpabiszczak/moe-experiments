@@ -113,7 +113,7 @@ The test: every changed line must trace back to the approved mini-plan.
 | Dependencies / envs     | uv                                                                 |
 | Lint + format           | ruff                                                               |
 | Type checking           | ty                                                                 |
-| Tests                   | pytest                                                             |
+| Tests / coverage        | pytest + pytest-cov                                                |
 | Deep learning           | PyTorch + Lightning (`lightning` package, not `pytorch-lightning`) |
 | Dataset                 | torchvision (CIFAR-100)                                            |
 | Experiment tracking     | MLflow                                                             |
@@ -143,6 +143,11 @@ uvx pre-commit run --all-files           # all git hooks
 `TY_UV=1` enables ty's direct-dependency checks through uv (see
 [OBSERVATIONS.md](OBSERVATIONS.md) for tool explanations).
 
+Every pytest run measures statement coverage of `moe_experiments` and shows
+uncovered lines in the terminal. No minimum coverage threshold is enforced.
+Targeted runs measure only what their selected tests exercise; use the full
+suite for the overall package report. Coverage artifacts are gitignored.
+
 Before the Review gate, run at least: `ruff check`, `ruff format --check`,
 `ty check` and the tests related to the step. Developer tools that are not
 project dependencies (uv, pre-commit, commitizen) are listed in
@@ -152,8 +157,8 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 
 - Runtime packages: `uv add <package>`; dev tools: `uv add --dev <package>`;
   removal: `uv remove <package>`.
-- `pyproject.toml` and `uv.lock` always change together, so they belong in the
-  same commit.
+- Dependency changes in `pyproject.toml` and `uv.lock` belong in the same
+  commit. Tool-configuration-only changes do not require a lockfile change.
 - Ask before adding any package (see "Tech stack").
 - Tools that are pinned both in `uv.lock` and in `.pre-commit-config.yaml`
   (e.g. ruff) must use the same version. When you change one, change the other
@@ -163,15 +168,22 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 
 - Use explicit parameter names in function and method calls wherever the API
   supports keyword arguments. Retain positional arguments only when required
-  by positional-only or variadic APIs. Apply this to new and changed code;
-  migration of unrelated existing code requires a separately approved step.
+  by positional-only or variadic APIs. This includes tests; do not change
+  library or framework signatures to enforce the rule. Apply it to new and
+  changed code; migration of unrelated existing code requires a separately
+  approved step.
 - Type hints on all functions, methods and module-level constants; `ty check`
   must pass.
-- Every public class and function has a short docstring saying what it does.
+- Every public class and function in source code has a short docstring saying
+  what it does. Test functions, fixtures and test helpers are exempt.
 - Use Google-style `Args` and `Returns` sections where applicable to describe
   public interface parameters and results, including tensor shapes. Document
   constructor arguments in the class docstring and explicit errors under
   `Raises`. Omit sections that do not apply, such as `Returns` for constructors.
+- Pydantic configuration fields are documented in `Field(description=...)`
+  and the generated JSON Schema, not duplicated in class `Args` sections.
+  Class docstrings point to that documentation; validators and loaders still
+  document their applicable parameters, results and errors.
 - Small, focused modules and functions, one idea per module (e.g.
   `models/router.py`).
 - Plain PyTorch. No extra tensor libraries (einops, ...) unless approved.
@@ -189,6 +201,15 @@ project dependencies (uv, pre-commit, commitizen) are listed in
 - Comments explain *why*, not *what*. Add short inline comments to dense or
   tricky lines (indexing, gather/scatter, masking, numerical stability) and to
   anything that could easily go wrong.
+
+Ruff checks Google-style docstrings (`D`), missing return sections (`DOC201`)
+and directly raised exceptions (`DOC501`). Only those two preview rules are
+explicitly enabled; test docstrings are exempt. These checks do not guarantee
+complete `Args` sections, constructor documentation, propagated-error
+documentation or accurate prose and tensor shapes; review those manually.
+`FBT003` catches positional boolean literals in calls, not arbitrary positional
+arguments. Review other calls against the API's keyword support; Ruff cannot
+enforce the full keyword-call rule.
 
 ### Tensor shapes
 
@@ -215,8 +236,8 @@ parameters. Details are in [OBSERVATIONS.md](OBSERVATIONS.md). Dimension symbols
 
 ```python
 def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:
-    q = self.q_proj(x)  # (B, L, D)
-    q = q.view(B, L, H, Dh).transpose(1, 2)  # (B, H, L, Dh)
+    q = self.q_proj(input=x)  # (B, L, D)
+    q = q.view(size=(B, L, H, Dh)).transpose(dim0=1, dim1=2)  # (B, H, L, Dh)
 ```
 
 ## Testing
@@ -236,8 +257,11 @@ Tests are the contract for a step and should be hard to satisfy by shortcut.
   implementation. No tests that only check "it runs" or restate the
   implementation.
 - **Tests first.** The Plan gate lists the planned tests: what each one checks
-  and where its expected values come from. After approval, write the tests,
-  show them failing, then implement.
+  and where its expected values come from. For behavior changes, after
+  approval, write the tests, show them failing, then implement.
+  Behavior-preserving maintenance uses existing behavior tests before and
+  after, plus failing quality checks where applicable; do not invent a failing
+  runtime test for a documentation or call-style change.
 - **Approved tests are fixed.** Don't change or delete them during
   implementation without asking. The review summary lists any test changes and
   the reasons.

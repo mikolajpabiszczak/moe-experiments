@@ -27,19 +27,21 @@ def test_experiment_nested_defaults_are_independent() -> None:
     assert first.optim.optimizer is not second.optim.optimizer
 
 
-@pytest.mark.parametrize("field", ["name", "seed"])
+@pytest.mark.parametrize(argnames="field", argvalues=["name", "seed"])
 def test_experiment_requires_name_and_seed(field: str) -> None:
     values: dict[str, object] = {"name": "dense", "seed": 1}
     del values[field]
 
-    with pytest.raises(ValidationError, match=field):
-        ExperimentConfig.model_validate(values)
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        ExperimentConfig.model_validate(obj=values)
 
 
-@pytest.mark.parametrize("value", ["", " ", "\t\n", True, 123, None])
+@pytest.mark.parametrize(
+    argnames="value", argvalues=["", " ", "\t\n", True, 123, None]
+)
 def test_experiment_rejects_invalid_name(value: object) -> None:
-    with pytest.raises(ValidationError, match="name"):
-        ExperimentConfig.model_validate({"name": value, "seed": 1})
+    with pytest.raises(expected_exception=ValidationError, match="name"):
+        ExperimentConfig.model_validate(obj={"name": value, "seed": 1})
 
 
 def test_experiment_name_is_a_preserved_descriptive_label() -> None:
@@ -48,20 +50,22 @@ def test_experiment_name_is_a_preserved_descriptive_label() -> None:
     assert ExperimentConfig(name=name, seed=1).name == name
 
 
-@pytest.mark.parametrize("seed", [0, 4294967295])
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 4294967295])
 def test_experiment_accepts_seed_boundaries(seed: int) -> None:
     assert ExperimentConfig(name="dense", seed=seed).seed == seed
 
 
-@pytest.mark.parametrize("value", [-1, 4294967296, 1.0, True, "1", None])
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[-1, 4294967296, 1.0, True, "1", None]
+)
 def test_experiment_rejects_invalid_seed(value: object) -> None:
-    with pytest.raises(ValidationError, match="seed"):
-        ExperimentConfig.model_validate({"name": "dense", "seed": value})
+    with pytest.raises(expected_exception=ValidationError, match="seed"):
+        ExperimentConfig.model_validate(obj={"name": "dense", "seed": value})
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
-    [
+    argnames=("field", "value"),
+    argvalues=[
         ("model", {"num_heads": 7}),
         ("data", {"val_size": 4999}),
         ("optim", {"optimizer": {"name": "muon"}}),
@@ -73,27 +77,31 @@ def test_experiment_rejects_invalid_seed(value: object) -> None:
 def test_experiment_validates_nested_settings(
     field: str, value: dict[str, object]
 ) -> None:
-    with pytest.raises(ValidationError, match=field):
+    with pytest.raises(expected_exception=ValidationError, match=field):
         ExperimentConfig.model_validate(
-            {"name": "dense", "seed": 1, field: value}
+            obj={"name": "dense", "seed": 1, field: value}
         )
 
 
-@pytest.mark.parametrize("field", ["model", "data", "optim"])
-@pytest.mark.parametrize("value", [None, "defaults", [], False])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["model", "data", "optim"]
+)
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[None, "defaults", [], False]
+)
 def test_experiment_rejects_invalid_nested_types(
     field: str, value: object
 ) -> None:
-    with pytest.raises(ValidationError, match=field):
+    with pytest.raises(expected_exception=ValidationError, match=field):
         ExperimentConfig.model_validate(
-            {"name": "dense", "seed": 1, field: value}
+            obj={"name": "dense", "seed": 1, field: value}
         )
 
 
 def test_experiment_rejects_unknown_fields() -> None:
-    with pytest.raises(ValidationError, match="run_seed"):
+    with pytest.raises(expected_exception=ValidationError, match="run_seed"):
         ExperimentConfig.model_validate(
-            {"name": "dense", "seed": 1, "run_seed": 2}
+            obj={"name": "dense", "seed": 1, "run_seed": 2}
         )
 
 

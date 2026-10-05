@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-DEVICES = ("cpu", "mps", "cuda")
+DEVICES: tuple[str, ...] = ("cpu", "mps", "cuda")
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -15,7 +15,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 @pytest.fixture
 def device(request: pytest.FixtureRequest) -> torch.device:
-    name: str = request.config.getoption("--device")
+    name: str = request.config.getoption(name="--device")
     available = {
         "cpu": True,
         "mps": torch.backends.mps.is_available(),
@@ -25,6 +25,7 @@ def device(request: pytest.FixtureRequest) -> torch.device:
     # mistaken for a passing GPU run.
     if not available[name]:
         pytest.fail(
-            f"--device={name} requested but not available", pytrace=False
+            reason=f"--device={name} requested but not available",
+            pytrace=False,
         )
-    return torch.device(name)
+    return torch.device(device=name)

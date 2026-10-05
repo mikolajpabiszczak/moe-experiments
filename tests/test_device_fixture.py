@@ -7,13 +7,13 @@ def test_device_fixture_computes_like_cpu(
 ) -> None:
     # The fixture must honour --device; otherwise a GPU run could silently
     # test the CPU.
-    assert device.type == request.config.getoption("--device")
+    assert device.type == request.config.getoption(name="--device")
 
-    torch.manual_seed(0)
-    a = torch.randn(16, 16)
-    b = torch.randn(16, 16)
+    torch.manual_seed(seed=0)
+    a = torch.randn(size=(16, 16))
+    b = torch.randn(size=(16, 16))
 
-    product = a.to(device) @ b.to(device)
+    product = a.to(device=device) @ b.to(device=device)
 
     assert product.device.type == device.type
-    torch.testing.assert_close(product.cpu(), a @ b)
+    torch.testing.assert_close(actual=product.cpu(), expected=a @ b)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from moe_experiments.config.loader import load_config
 
-config = load_config(Path("configs/dense.yaml"))
+config = load_config(path=Path("configs/dense.yaml"))
 ```
 
 Each experiment requires a descriptive `name` and an integer run `seed`.
@@ -51,7 +51,8 @@ These are not project dependencies.
 
 [ruff](https://docs.astral.sh/ruff/) (lint, format),
 [ty](https://docs.astral.sh/ty/) (type check) and
-[pytest](https://docs.pytest.org/) (tests).
+[pytest](https://docs.pytest.org/) (tests) with
+[pytest-cov](https://pytest-cov.readthedocs.io/) (coverage).
 
 ### One-time setup
 
@@ -63,3 +64,18 @@ pre-commit install   # installs the pre-commit and commit-msg hooks
 The commit-msg hook rejects messages that are not Conventional Commits, for
 example `feat(models): add dense FFN`. Commands for day-to-day work are listed
 in [AGENTS.md](AGENTS.md).
+
+### Code-quality checks
+
+Ruff checks Google-style docstrings and explicitly enables the preview rules
+`DOC201` (missing return sections) and `DOC501` (missing directly raised
+exceptions). Test docstrings are exempt. `FBT003` catches positional boolean
+literals, but Ruff cannot require keyword arguments for every call or verify
+complete, accurate documentation. Those remain review responsibilities; see
+[AGENTS.md](AGENTS.md) for the full standards and verification commands.
+
+Every `uv run pytest` invocation also measures statement coverage of the
+`moe_experiments` source package and reports uncovered lines in the terminal.
+No minimum threshold is enforced. Targeted runs report the fraction exercised
+by their selected tests; run the full suite for overall coverage. Coverage
+artifacts are gitignored.
