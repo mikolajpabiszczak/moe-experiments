@@ -9,6 +9,7 @@ def test_data_defaults_match_specification() -> None:
         "train_size": 45000,
         "val_size": 5000,
         "batch_size": 128,
+        "split_seed": 42,
     }
 
 
@@ -51,6 +52,19 @@ def test_data_accepts_split_boundaries(train_size: int, val_size: int) -> None:
 def test_data_rejects_unknown_fields() -> None:
     with pytest.raises(expected_exception=ValidationError, match="batchsize"):
         DataConfig.model_validate(obj={"batchsize": 128})
+
+
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 42, 4294967295])
+def test_data_accepts_split_seed(seed: int) -> None:
+    assert DataConfig(split_seed=seed).split_seed == seed
+
+
+@pytest.mark.parametrize(
+    argnames="seed", argvalues=[-1, 4294967296, 1.0, True, "42", None]
+)
+def test_data_rejects_invalid_split_seed(seed: object) -> None:
+    with pytest.raises(expected_exception=ValidationError, match="split_seed"):
+        DataConfig.model_validate(obj={"split_seed": seed})
 
 
 def test_data_field_descriptions_are_in_json_schema() -> None:

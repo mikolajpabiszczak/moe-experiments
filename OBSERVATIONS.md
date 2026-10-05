@@ -615,3 +615,40 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   artifact access, an absolute storage-directory override and an explicit
   port override. No warning filter was added to repository tests; the
   previously approved allowance remains confined to the scratch prototype.
+
+### 2026-10-05 · Data · Persist a run-independent training partition
+- **Context:** S3.2; index-only tests and a dense-recipe smoke invocation,
+  no dataset downloads, model training or official-test evaluation.
+- **Observation:** The owner approved split seed 42, stored separately from
+  the run seed, with a private standard-library `random.Random` shuffle of
+  all 50000 training indices. The default partition has 45000 training and
+  5000 validation entries. Readable JSON persists the seed and ordered index
+  lists; loading validates strict types, bounds and a complete disjoint pool.
+- **Evidence / reasoning:** Tests check coverage, uniqueness and disjointness
+  over three split seeds, independence from run seed and global random state,
+  alternate valid sizes, exact JSON round-trip order and invalid artifacts.
+  Real CLI and Task tests verify explicit paths, recipe changes, unchanged
+  reruns, missing-output rebuilding and error propagation. All 148 targeted
+  cases passed, as did lint, format verification and type checking. A smoke
+  run using the dense recipe verified the complete default partition.
+- **Consequence:** Preserve the split artifact and record the Python/toolchain
+  for regeneration; do not recompute splits from the run seed. The split is
+  random, not class-stratified. Generating indices needs no images. Official
+  dataset downloading, including the untouched 10000-example test set, is
+  wired in S3.4; final evaluation remains a separate S7.3 action.
+
+### 2026-10-05 · Implementation · Root-only data ignores and Task freshness
+- **Context:** S3.2; approved ignore-rule amendment.
+- **Observation:** The existing unanchored `data/` ignore matched not only
+  downloaded datasets but also the new source and test data packages.
+  It hid them from Git status and default Ruff discovery. Checksum-based
+  Task execution also creates a root `.task/` cache.
+- **Evidence / reasoning:** `git check-ignore --no-index -v` showed all three
+  data directories matched the old rule. After changing it to `/data/`,
+  top-level dataset output remains ignored while source/tests are visible.
+  The approved `/.task/` rule excludes the pipeline cache. Default quality
+  checks now include the data code; all checks pass.
+- **Consequence:** In a root `.gitignore`, a leading slash anchors to the
+  repository root, not the filesystem root. The split task declares its
+  recipe, implementation and toolchain sources and explicit output. Its
+  Task cache is disposable; the JSON split is the persisted data contract.

@@ -22,6 +22,29 @@ tasks:
     cmds:
       - uv run pytest {{.CLI_ARGS}}
 
+  data:split:
+    desc: Persist training/validation indices using explicit CONFIG and OUTPUT
+    requires:
+      vars: [CONFIG, OUTPUT]
+    preconditions:
+      - sh: 'test -f "{{.CONFIG}}"'
+        msg: CONFIG must point to an existing experiment YAML file
+    method: checksum
+    sources:
+      - '{{.CONFIG}}'
+      - src/moe_experiments/config/**/*.py
+      - src/moe_experiments/data/**/*.py
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+      - Taskfile.yml
+    generates:
+      - '{{.OUTPUT}}'
+    cmds:
+      - >-
+        uv run python -m moe_experiments.data.split
+        --config "{{.CONFIG}}" --output "{{.OUTPUT}}"
+
   tracking:ui:
     desc: Start local SQLite-backed MLflow with separate artifact storage
     preconditions:

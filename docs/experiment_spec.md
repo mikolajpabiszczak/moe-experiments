@@ -101,9 +101,10 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S3.1-S3.4: pipeline/artifact conventions and MLflow backend, split seed and
-  normalization values. Stages declare explicit input/output paths; run
-  artifacts live in gitignored top-level directories.
+- S3.3-S3.4: normalization values and data-loader settings. Pipeline and
+  local storage are approved at S3.1; the persisted split contract is
+  approved at S3.2. Stages declare explicit input/output paths; run artifacts
+  live in gitignored top-level directories.
 - S5.1: router noise.
 - S5.4: overflow selection policy and dropped-token output. Top-1 capacity
   factor is 1.25, with `C = ceil(T / E * 1.25)` and `T = B * L`.
@@ -375,6 +376,43 @@ Approved at S1.3:
 - Resolved configuration can be serialized with `model_dump(mode="json")`
   and `yaml.safe_dump`, then reloaded without changing its values. Beta
   sequences become YAML lists and are validated back into tuples.
+
+## Persisted training split contract
+
+Approved at S3.2:
+
+- Add `DataConfig.split_seed=42`, a strictly validated integer in
+  `[0, 4294967295]`, independent of `ExperimentConfig.seed`. Every compared
+  run uses the same split seed and sizes.
+- Uniformly shuffle training indices `0..49999` with a private standard-
+  library `random.Random(split_seed)` instance. The first `train_size`
+  indices form training; the rest form validation. Do not stratify or change
+  global random state. Record the Python/toolchain version for regeneration;
+  the persisted index order is authoritative.
+- `DataSplit` stores required `split_seed`, `train_indices` and `val_indices`.
+  JSON is UTF-8, with readable indentation and a final newline. Preserve
+  index order. Unknown fields, invalid seeds, non-integer indices (including
+  booleans), indices outside `[0, 49999]`, empty partitions, missing indices,
+  duplicates and overlap are rejected. Both partitions together must contain
+  each official training index exactly once. Their lengths encode the sizes;
+  alternate positive sizes totaling 50000 remain supported by `DataConfig`.
+- `create_split(*, data: DataConfig) -> DataSplit` creates the partition;
+  `save_split(*, split: DataSplit, path: Path) -> None` writes it;
+  `load_split(*, path: Path) -> DataSplit` reads and validates it.
+  File, decoding, JSON and validation errors propagate without fallback.
+- The Typer module command accepts required `--config` and `--output` paths.
+  The production task is `task data:split CONFIG=<recipe> OUTPUT=<path>`.
+  Both paths are explicit; Task resolves relative paths from the repository
+  root, while the direct CLI uses the caller's working directory.
+  Create output parent directories as needed. An explicit invocation can
+  replace the supplied output; Task uses checksum freshness and declares
+  recipe, implementation and toolchain inputs plus the generated JSON.
+- This stage generates indices only and needs no downloaded images.
+  Official dataset downloading is wired in S3.4: torchvision's archive
+  includes both the 50000-example training pool and the untouched official
+  10000-example test set. Downloading is not evaluation. Train/validation
+  setup does not use test examples; final checkpoint evaluation remains a
+  separate S7.3 stage.
 
 ## Tracking
 

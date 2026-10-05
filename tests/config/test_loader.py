@@ -29,6 +29,7 @@ model:
   cls_init_std: 0.02
   moe: null
 data:
+  split_seed: 42
   train_size: 45000
   val_size: 5000
   batch_size: 128
@@ -73,6 +74,7 @@ def test_load_complete_yaml_matches_expected_settings(
             "moe": None,
         },
         "data": {
+            "split_seed": 42,
             "train_size": 45000,
             "val_size": 5000,
             "batch_size": 128,
@@ -114,6 +116,7 @@ def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
     assert config.seed == 2
     assert config.model.d_model == 192
     assert config.data.batch_size == 128
+    assert config.data.split_seed == 42
     assert config.optim.optimizer.betas == (0.9, 0.999)
 
 

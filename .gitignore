@@ -1,7 +1,8 @@
 # Project specific
-artifacts/
-data/
-models/
+/artifacts/
+/data/
+/.task/
+/models/
 mlflow/
 *.pt
 *.pth

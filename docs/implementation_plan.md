@@ -83,10 +83,21 @@ Unnumbered maintenance follows the same gates without changing these statuses.
   - Download, split, train and evaluate tasks are added alongside their
     implementations, with explicit dependencies, inputs and outputs.
     Ordinary training does not automatically evaluate the official test set.
-- [ ] **S3.2** Fixed-seed 45k / 5k train/validation split.
+- [x] **S3.2** Fixed-seed 45k / 5k train/validation split.
+  - Approved: `data.split_seed=42`, independent of the run seed; private
+    standard-library shuffle, no stratification. Persist ordered indices
+    and seed as strictly validated JSON covering the full training pool.
+  - Production `data:split` task requires explicit `CONFIG` and `OUTPUT`
+    paths, declares checksum inputs/output and needs no downloaded images.
+  - Verified: partition, reproducibility, validation, JSON round-trip,
+    real CLI/Task integration and dense-recipe smoke checks.
 - [ ] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
   Normalize (train); Normalize (eval), native 32×32 with no resize.
 - [ ] **S3.4** CIFAR-100 `LightningDataModule`.
+  - Wire an explicit-path official-dataset download task using torchvision
+    integrity checks; the archive includes training and test data.
+    Downloading is not evaluation. Train/validation setup excludes the
+    official test set; final evaluation remains a separate S7.3 action.
 
 ## Phase 4: Training (dense baseline)
 

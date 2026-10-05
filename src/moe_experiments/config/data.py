@@ -45,6 +45,16 @@ class DataConfig(BaseModel):
             "times optim.accumulate_grad_batches."
         ),
     )
+    split_seed: int = Field(
+        default=42,
+        ge=0,
+        le=4294967295,
+        description=(
+            "Fixed seed for the persisted training/validation partition; "
+            "an integer in [0, 4294967295]. Shared by all compared runs "
+            "and independent of the experiment's run seed."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_split_sizes(self) -> DataConfig:

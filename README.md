@@ -22,6 +22,8 @@ config = load_config(path=Path("configs/dense.yaml"))
 ```
 
 Each experiment requires a descriptive `name` and an integer run `seed`.
+The independent `data.split_seed` defaults to 42 and must stay identical
+across compared runs; changing the run seed does not change the partition.
 Omitted model, data or optimization settings use the validated schema defaults.
 Optimizer parameters are nested under `optim.optimizer`.
 
@@ -57,8 +59,58 @@ local directory on the Task command line. The target rejects relative paths.
 It uses one server worker and direct local artifact access, without an
 artifact proxy.
 
-Download, split, train and evaluation targets will be added alongside their
-stage implementations; there is no runnable training pipeline yet.
+Download, train and evaluation targets will be added alongside their stage
+implementations; there is no runnable training pipeline yet.
+
+### Persist the training/validation split
+
+The split stage needs no downloaded images. From the repository root, provide
+both the recipe and output path explicitly:
+
+```bash
+task data:split CONFIG=configs/dense.yaml OUTPUT=data/splits/cifar100.json
+```
+
+Task resolves relative paths from the repository root. It declares the
+recipe, implementation and toolchain inputs and skips unchanged work using
+checksums; changed inputs or a deleted output trigger rebuilding. Use
+`task --force data:split CONFIG=... OUTPUT=...` to regenerate explicitly.
+
+The equivalent direct command resolves relative paths from your current
+working directory:
+
+```bash
+uv run python -m moe_experiments.data.split \
+  --config configs/dense.yaml --output data/splits/cifar100.json
+```
+
+The stage creates output parent directories and replaces the explicitly
+supplied file when it executes. JSON stores `split_seed`, `train_indices` and
+`val_indices`, preserving their shuffled order. A private
+`random.Random(data.split_seed)` shuffles all 50,000 training indices; the
+default partition is 45,000 training and 5,000 validation examples. It is
+not stratified and does not change global random state. Keep the persisted
+indices when preserving experiments; regeneration depends on the recorded
+Python/toolchain.
+
+Load a persisted split through its validated public interface:
+
+```python
+from pathlib import Path
+
+from moe_experiments.data.split import load_split
+
+split = load_split(path=Path("data/splits/cifar100.json"))
+```
+
+Loading rejects invalid index types and bounds, incomplete coverage,
+duplicates, overlap, empty partitions, invalid seeds and unknown fields.
+File, decoding and validation errors propagate without defaults.
+
+The official 10,000-example CIFAR-100 test set is not split or used here.
+Its download will be wired alongside data preparation in S3.4; final
+evaluation remains a separate S7.3 action using the best-validation
+checkpoint.
 
 Task dependencies will declare the DAG explicitly, while `sources` and
 `generates` describe file inputs and outputs for checksum-based freshness

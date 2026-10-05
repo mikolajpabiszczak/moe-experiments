@@ -57,7 +57,7 @@ def test_test_target_forwards_pytest_arguments(tmp_path: Path) -> None:
         arguments=["test", "--", "tests/config/test_data.py", "--device=cpu"],
         directory=tmp_path,
     )
-    assert "28 passed" in output
+    assert "37 passed" in output
 
 
 def test_test_target_propagates_pytest_failure(tmp_path: Path) -> None:
