@@ -17,6 +17,7 @@ def test_model_defaults_match_specification() -> None:
         "ffn_hidden_dim": 1024,
         "dropout": 0.0,
         "attention_dropout": 0.0,
+        "cls_init_std": 0.02,
         "moe": None,
     }
 
@@ -36,6 +37,33 @@ def test_small_valid_model() -> None:
 
     for field, value in values.items():
         assert getattr(config, field) == value
+
+
+@pytest.mark.parametrize(
+    argnames="value",
+    argvalues=[
+        0.0,
+        -0.01,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.02",
+        None,
+    ],
+)
+def test_model_rejects_invalid_cls_initialization(value: object) -> None:
+    with pytest.raises(
+        expected_exception=ValidationError, match="cls_init_std"
+    ):
+        ModelConfig.model_validate(obj={"cls_init_std": value})
+
+
+@pytest.mark.parametrize(argnames="value", argvalues=[0.02, 0.1, 2])
+def test_model_accepts_positive_cls_initialization(value: float | int) -> None:
+    config = ModelConfig.model_validate(obj={"cls_init_std": value})
+
+    assert config.cls_init_std == value
 
 
 @pytest.mark.parametrize(

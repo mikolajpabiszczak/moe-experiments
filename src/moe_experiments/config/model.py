@@ -99,6 +99,14 @@ class ModelConfig(BaseModel):
             "a finite value in [0, 1]. Zero disables attention dropout."
         ),
     )
+    cls_init_std: float = Field(
+        default=0.02,
+        gt=0.0,
+        description=(
+            "Standard deviation of mean-zero normal CLS-token initialization; "
+            "a finite positive value. Positional embeddings start at zero."
+        ),
+    )
     moe: MoEConfig | None = Field(
         default=None,
         description=(

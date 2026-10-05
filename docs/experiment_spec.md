@@ -217,6 +217,39 @@ Approved at S2.3:
 - Attention and FFN components own their dropout. The block adds no dropout,
   final normalization, classification or auxiliary-loss collection.
 
+## Image embedding component contract
+
+Approved at S2.4:
+
+- `PatchEmbedding(*, image_size: int, patch_size: int, in_channels: int,
+  d_model: int)` projects non-overlapping square patches with a biased
+  Conv2d whose kernel size and stride equal `patch_size`. Use PyTorch's
+  default convolution initialization.
+- Input tensors have shape `(B, C, IH, IW)` with the configured channel
+  count and fixed square image size. Incompatible channels or spatial sizes
+  raise descriptive `ValueError`s; no resizing, padding or positional
+  interpolation is performed.
+- Patch output has shape `(B, P, D)`, where
+  `P = (image_size / patch_size)^2`. Patches are ordered left to right,
+  then top to bottom.
+- `ViTEmbedding(*, image_size: int, patch_size: int, in_channels: int,
+  d_model: int, dropout: float, cls_init_std: float)` owns patch embedding,
+  a learnable CLS parameter `(1, 1, D)`, learnable positional parameters
+  `(1, P + 1, D)` and dropout. Expand CLS across the batch, prepend it to
+  patches, add positions to all tokens including CLS, then apply dropout.
+  Output shape is `(B, L, D)`, where `L = P + 1`.
+- Initialize CLS once from a normal distribution with mean zero and
+  supplied standard deviation `cls_init_std`. Initialize positions to zero;
+  they remain learnable. Dropout uses the supplied probability during
+  training and is disabled during evaluation.
+- Add `ModelConfig.cls_init_std=0.02`: a strictly validated, finite,
+  positive floating-point setting with a field description. The dense YAML
+  recipe explicitly includes it. Existing recipes that omit it use the
+  default. This extends the S1.1 model configuration contract.
+- Constructors take explicit settings from validated configuration, without
+  duplicating configuration validation. No encoder or classifier is added
+  in this component.
+
 ## Data and optimization configuration contract
 
 Approved at S1.2:

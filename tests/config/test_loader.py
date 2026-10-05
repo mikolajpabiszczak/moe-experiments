@@ -26,6 +26,7 @@ model:
   ffn_hidden_dim: 1024
   dropout: 0.0
   attention_dropout: 0.0
+  cls_init_std: 0.02
   moe: null
 data:
   train_size: 45000
@@ -68,6 +69,7 @@ def test_load_complete_yaml_matches_expected_settings(
             "ffn_hidden_dim": 1024,
             "dropout": 0.0,
             "attention_dropout": 0.0,
+            "cls_init_std": 0.02,
             "moe": None,
         },
         "data": {

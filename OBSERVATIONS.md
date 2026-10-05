@@ -449,3 +449,21 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   affected callers without changing test values or assertions. No duplicate
   configuration validation or compatibility wrappers are added. Block dropout
   controls attention output; the injected FFN retains its own dropout settings.
+
+### 2026-10-05 · Architecture · Patch projection and learnable image tokens
+- **Context:** S2.4 planning; no experiment runs.
+- **Observation:** The owner approved a biased stride-equals-kernel Conv2d
+  patch projection, row-major patch order, CLS-first assembly and dropout
+  after positional addition. CLS uses mean-zero normal initialization with
+  configurable standard deviation 0.02; positions start at zero and remain
+  learnable.
+- **Evidence / reasoning:** The convolution applies the same linear map to
+  each non-overlapping patch without manual extraction in production code.
+  Explicit CLS initialization scale keeps the setting in resolved
+  configuration. Zero positional initialization introduces no additional
+  random-initialization setting; distinct patch contents can produce
+  distinct positional gradients.
+- **Consequence:** Fixed channels and image dimensions are checked without
+  resizing or interpolation. `cls_init_std` is finite and positive and is
+  listed in the dense recipe. Dense and MoE models will share this embedding
+  component and its initialization policy.
