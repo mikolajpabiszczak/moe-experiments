@@ -4,7 +4,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AdamWConfig(BaseModel):
-    """Configure AdamW with explicitly validated optimizer parameters."""
+    """Configure AdamW with explicitly validated optimizer parameters.
+
+    Field descriptions and constraints are available in the generated
+    JSON Schema returned by `model_json_schema()`.
+    """
 
     model_config = ConfigDict(
         strict=True,
@@ -60,7 +64,15 @@ class AdamWConfig(BaseModel):
     @field_validator("betas", mode="before")
     @classmethod
     def normalize_betas(cls, value: object) -> object:
-        """Normalize YAML lists before strict beta-value validation."""
+        """Normalize YAML lists before strict beta-value validation.
+
+        Args:
+            value: Unvalidated beta settings supplied to the schema.
+
+        Returns:
+            A tuple if value is a list, otherwise the unchanged value.
+            Element types, length and ranges are validated afterward.
+        """
         if isinstance(value, list):
             return tuple(value)
         return value

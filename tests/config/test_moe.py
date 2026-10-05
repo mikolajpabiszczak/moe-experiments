@@ -16,19 +16,23 @@ def test_moe_defaults_match_specification() -> None:
     }
 
 
-@pytest.mark.parametrize("field", ["num_experts", "expert_hidden_dim"])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["num_experts", "expert_hidden_dim"]
+)
 def test_moe_requires_explicit_expert_dimensions(field: str) -> None:
     values = {"num_experts": 4, "expert_hidden_dim": 1024}
     del values[field]
 
-    with pytest.raises(ValidationError, match=field):
-        MoEConfig.model_validate(values)
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        MoEConfig.model_validate(obj=values)
 
 
 @pytest.mark.parametrize(
-    "field", ["num_experts", "expert_hidden_dim", "top_k"]
+    argnames="field", argvalues=["num_experts", "expert_hidden_dim", "top_k"]
 )
-@pytest.mark.parametrize("value", [0, -1, 1.5, True, "1", None])
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[0, -1, 1.5, True, "1", None]
+)
 def test_moe_rejects_invalid_counts(field: str, value: object) -> None:
     values: dict[str, object] = {
         "num_experts": 4,
@@ -36,16 +40,20 @@ def test_moe_rejects_invalid_counts(field: str, value: object) -> None:
         field: value,
     }
 
-    with pytest.raises(ValidationError, match=field):
-        MoEConfig.model_validate(values)
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        MoEConfig.model_validate(obj=values)
 
 
 def test_moe_rejects_top_k_above_expert_count() -> None:
-    with pytest.raises(ValidationError, match=r"top_k.*num_experts"):
+    with pytest.raises(
+        expected_exception=ValidationError, match=r"top_k.*num_experts"
+    ):
         MoEConfig(num_experts=2, expert_hidden_dim=16, top_k=3)
 
 
-@pytest.mark.parametrize(("num_experts", "top_k"), [(1, 1), (2, 1), (2, 2)])
+@pytest.mark.parametrize(
+    argnames=("num_experts", "top_k"), argvalues=[(1, 1), (2, 1), (2, 2)]
+)
 def test_moe_accepts_top_k_boundaries(num_experts: int, top_k: int) -> None:
     config = MoEConfig(
         num_experts=num_experts, expert_hidden_dim=1, top_k=top_k
@@ -57,13 +65,24 @@ def test_moe_accepts_top_k_boundaries(num_experts: int, top_k: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "value",
-    [0.0, -0.1, float("nan"), float("inf"), -float("inf"), True, "1.25", None],
+    argnames="value",
+    argvalues=[
+        0.0,
+        -0.1,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "1.25",
+        None,
+    ],
 )
 def test_moe_rejects_invalid_capacity(value: object) -> None:
-    with pytest.raises(ValidationError, match="capacity_factor"):
+    with pytest.raises(
+        expected_exception=ValidationError, match="capacity_factor"
+    ):
         MoEConfig.model_validate(
-            {
+            obj={
                 "num_experts": 2,
                 "expert_hidden_dim": 16,
                 "capacity_factor": value,
@@ -72,13 +91,23 @@ def test_moe_rejects_invalid_capacity(value: object) -> None:
 
 
 @pytest.mark.parametrize(
-    "value",
-    [-0.01, float("nan"), float("inf"), -float("inf"), True, "0.01", None],
+    argnames="value",
+    argvalues=[
+        -0.01,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.01",
+        None,
+    ],
 )
 def test_moe_rejects_invalid_auxiliary_weight(value: object) -> None:
-    with pytest.raises(ValidationError, match="aux_loss_weight"):
+    with pytest.raises(
+        expected_exception=ValidationError, match="aux_loss_weight"
+    ):
         MoEConfig.model_validate(
-            {
+            obj={
                 "num_experts": 2,
                 "expert_hidden_dim": 16,
                 "aux_loss_weight": value,
@@ -98,12 +127,14 @@ def test_moe_accepts_positive_capacity_and_zero_auxiliary_weight() -> None:
     assert config.aux_loss_weight == 0.0
 
 
-@pytest.mark.parametrize("field", ["capacity_factor", "aux_loss_weight"])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["capacity_factor", "aux_loss_weight"]
+)
 def test_moe_accepts_integer_numeric_values_for_float_fields(
     field: str,
 ) -> None:
     config = MoEConfig.model_validate(
-        {"num_experts": 2, "expert_hidden_dim": 16, field: 1}
+        obj={"num_experts": 2, "expert_hidden_dim": 16, field: 1}
     )
 
     assert getattr(config, field) == 1.0
@@ -111,9 +142,11 @@ def test_moe_accepts_integer_numeric_values_for_float_fields(
 
 
 def test_moe_rejects_unknown_fields() -> None:
-    with pytest.raises(ValidationError, match="expert_width"):
+    with pytest.raises(
+        expected_exception=ValidationError, match="expert_width"
+    ):
         MoEConfig.model_validate(
-            {
+            obj={
                 "num_experts": 2,
                 "expert_hidden_dim": 16,
                 "expert_width": 16,

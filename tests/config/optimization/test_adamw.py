@@ -14,48 +14,71 @@ def test_adamw_defaults_match_specification() -> None:
     }
 
 
-@pytest.mark.parametrize("value", ["muon", "sgd", "AdamW", True, 1, None])
-def test_adamw_rejects_other_optimizer_names(value: object) -> None:
-    with pytest.raises(ValidationError, match="name"):
-        AdamWConfig.model_validate({"name": value})
-
-
-@pytest.mark.parametrize("field", ["lr", "eps"])
 @pytest.mark.parametrize(
-    "value",
-    [0.0, -0.01, float("nan"), float("inf"), -float("inf"), True, "0.1", None],
+    argnames="value", argvalues=["muon", "sgd", "AdamW", True, 1, None]
+)
+def test_adamw_rejects_other_optimizer_names(value: object) -> None:
+    with pytest.raises(expected_exception=ValidationError, match="name"):
+        AdamWConfig.model_validate(obj={"name": value})
+
+
+@pytest.mark.parametrize(argnames="field", argvalues=["lr", "eps"])
+@pytest.mark.parametrize(
+    argnames="value",
+    argvalues=[
+        0.0,
+        -0.01,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.1",
+        None,
+    ],
 )
 def test_adamw_rejects_invalid_positive_settings(
     field: str, value: object
 ) -> None:
-    with pytest.raises(ValidationError, match=field):
-        AdamWConfig.model_validate({field: value})
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        AdamWConfig.model_validate(obj={field: value})
 
 
 @pytest.mark.parametrize(
-    "value",
-    [-0.01, float("nan"), float("inf"), -float("inf"), True, "0.05", None],
+    argnames="value",
+    argvalues=[
+        -0.01,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.05",
+        None,
+    ],
 )
 def test_adamw_rejects_invalid_weight_decay(value: object) -> None:
-    with pytest.raises(ValidationError, match="weight_decay"):
-        AdamWConfig.model_validate({"weight_decay": value})
+    with pytest.raises(
+        expected_exception=ValidationError, match="weight_decay"
+    ):
+        AdamWConfig.model_validate(obj={"weight_decay": value})
 
 
 def test_adamw_accepts_zero_weight_decay() -> None:
     assert AdamWConfig(weight_decay=0.0).weight_decay == 0.0
 
 
-@pytest.mark.parametrize("field", ["lr", "weight_decay", "eps"])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["lr", "weight_decay", "eps"]
+)
 def test_adamw_accepts_integer_numeric_values(field: str) -> None:
-    config = AdamWConfig.model_validate({field: 1})
+    config = AdamWConfig.model_validate(obj={field: 1})
 
     assert getattr(config, field) == 1.0
     assert isinstance(getattr(config, field), float)
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"),
-    [
+    argnames=("value", "expected"),
+    argvalues=[
         ((0.9, 0.999), (0.9, 0.999)),
         ([0.9, 0.999], (0.9, 0.999)),
         ((0.0, 0.0), (0.0, 0.0)),
@@ -66,17 +89,17 @@ def test_adamw_accepts_integer_numeric_values(field: str) -> None:
 def test_adamw_accepts_and_normalizes_valid_betas(
     value: object, expected: tuple[float, float]
 ) -> None:
-    config = AdamWConfig.model_validate({"betas": value})
+    config = AdamWConfig.model_validate(obj={"betas": value})
 
     assert config.betas == expected
     assert isinstance(config.betas, tuple)
     assert all(isinstance(beta, float) for beta in config.betas)
 
 
-@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize(argnames="index", argvalues=[0, 1])
 @pytest.mark.parametrize(
-    "value",
-    [
+    argnames="value",
+    argvalues=[
         -0.01,
         1.0,
         float("nan"),
@@ -93,13 +116,13 @@ def test_adamw_rejects_invalid_beta_elements(
     betas: list[object] = [0.9, 0.999]
     betas[index] = value
 
-    with pytest.raises(ValidationError, match="betas"):
-        AdamWConfig.model_validate({"betas": betas})
+    with pytest.raises(expected_exception=ValidationError, match="betas"):
+        AdamWConfig.model_validate(obj={"betas": betas})
 
 
 @pytest.mark.parametrize(
-    "value",
-    [
+    argnames="value",
+    argvalues=[
         (),
         (0.9,),
         (0.9, 0.999, 0.5),
@@ -113,13 +136,13 @@ def test_adamw_rejects_invalid_beta_elements(
     ],
 )
 def test_adamw_rejects_invalid_beta_container(value: object) -> None:
-    with pytest.raises(ValidationError, match="betas"):
-        AdamWConfig.model_validate({"betas": value})
+    with pytest.raises(expected_exception=ValidationError, match="betas"):
+        AdamWConfig.model_validate(obj={"betas": value})
 
 
 def test_adamw_rejects_unknown_fields() -> None:
-    with pytest.raises(ValidationError, match="momentum"):
-        AdamWConfig.model_validate({"momentum": 0.95})
+    with pytest.raises(expected_exception=ValidationError, match="momentum"):
+        AdamWConfig.model_validate(obj={"momentum": 0.95})
 
 
 def test_adamw_field_descriptions_are_in_json_schema() -> None:

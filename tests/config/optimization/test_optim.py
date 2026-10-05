@@ -30,29 +30,40 @@ def test_optim_default_optimizer_instances_are_independent() -> None:
     assert first.optimizer is not second.optimizer
 
 
-@pytest.mark.parametrize("field", ["epochs", "accumulate_grad_batches"])
-@pytest.mark.parametrize("value", [0, -1, 1.0, 1.5, True, "200", None])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["epochs", "accumulate_grad_batches"]
+)
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[0, -1, 1.0, 1.5, True, "200", None]
+)
 def test_optim_rejects_invalid_positive_counts(
     field: str, value: object
 ) -> None:
-    with pytest.raises(ValidationError, match=field):
-        OptimConfig.model_validate({field: value})
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        OptimConfig.model_validate(obj={field: value})
 
 
-@pytest.mark.parametrize("value", [-1, 1.0, True, "10", None])
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[-1, 1.0, True, "10", None]
+)
 def test_optim_rejects_invalid_warmup_count(value: object) -> None:
-    with pytest.raises(ValidationError, match="warmup_epochs"):
-        OptimConfig.model_validate({"warmup_epochs": value})
+    with pytest.raises(
+        expected_exception=ValidationError, match="warmup_epochs"
+    ):
+        OptimConfig.model_validate(obj={"warmup_epochs": value})
 
 
-@pytest.mark.parametrize("warmup_epochs", [200, 201])
+@pytest.mark.parametrize(argnames="warmup_epochs", argvalues=[200, 201])
 def test_optim_rejects_warmup_without_decay(warmup_epochs: int) -> None:
-    with pytest.raises(ValidationError, match=r"warmup_epochs.*epochs"):
+    with pytest.raises(
+        expected_exception=ValidationError, match=r"warmup_epochs.*epochs"
+    ):
         OptimConfig(warmup_epochs=warmup_epochs)
 
 
 @pytest.mark.parametrize(
-    ("epochs", "warmup_epochs"), [(1, 0), (2, 1), (200, 0), (200, 199)]
+    argnames=("epochs", "warmup_epochs"),
+    argvalues=[(1, 0), (2, 1), (200, 0), (200, 199)],
 )
 def test_optim_accepts_schedule_boundaries(
     epochs: int, warmup_epochs: int
@@ -64,39 +75,60 @@ def test_optim_accepts_schedule_boundaries(
 
 
 @pytest.mark.parametrize(
-    "value",
-    [-0.01, float("nan"), float("inf"), -float("inf"), True, "0.000001", None],
+    argnames="value",
+    argvalues=[
+        -0.01,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.000001",
+        None,
+    ],
 )
 def test_optim_rejects_invalid_minimum_lr(value: object) -> None:
-    with pytest.raises(ValidationError, match="min_lr"):
-        OptimConfig.model_validate({"min_lr": value})
+    with pytest.raises(expected_exception=ValidationError, match="min_lr"):
+        OptimConfig.model_validate(obj={"min_lr": value})
 
 
 def test_optim_rejects_minimum_lr_above_optimizer_lr() -> None:
-    with pytest.raises(ValidationError, match=r"min_lr.*optimizer.lr"):
+    with pytest.raises(
+        expected_exception=ValidationError, match=r"min_lr.*optimizer.lr"
+    ):
         OptimConfig(
             optimizer=AdamWConfig(lr=1e-5),
             min_lr=2e-5,
         )
 
 
-@pytest.mark.parametrize("min_lr", [0.0, 3e-4])
+@pytest.mark.parametrize(argnames="min_lr", argvalues=[0.0, 3e-4])
 def test_optim_accepts_minimum_lr_boundaries(min_lr: float) -> None:
     assert OptimConfig(min_lr=min_lr).min_lr == min_lr
 
 
 @pytest.mark.parametrize(
-    "value",
-    [0.0, -1.0, float("nan"), float("inf"), -float("inf"), True, "1.0", None],
+    argnames="value",
+    argvalues=[
+        0.0,
+        -1.0,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "1.0",
+        None,
+    ],
 )
 def test_optim_rejects_invalid_gradient_clipping(value: object) -> None:
-    with pytest.raises(ValidationError, match="gradient_clip_val"):
-        OptimConfig.model_validate({"gradient_clip_val": value})
+    with pytest.raises(
+        expected_exception=ValidationError, match="gradient_clip_val"
+    ):
+        OptimConfig.model_validate(obj={"gradient_clip_val": value})
 
 
 @pytest.mark.parametrize(
-    "values",
-    [
+    argnames="values",
+    argvalues=[
         {"lr": 0.0},
         {"betas": [0.9, 1.0]},
         {"name": "muon"},
@@ -106,19 +138,19 @@ def test_optim_rejects_invalid_gradient_clipping(value: object) -> None:
 def test_optim_validates_nested_optimizer(
     values: dict[str, object],
 ) -> None:
-    with pytest.raises(ValidationError, match="optimizer"):
-        OptimConfig.model_validate({"optimizer": values})
+    with pytest.raises(expected_exception=ValidationError, match="optimizer"):
+        OptimConfig.model_validate(obj={"optimizer": values})
 
 
-@pytest.mark.parametrize("value", [None, "adamw", False, 1])
+@pytest.mark.parametrize(argnames="value", argvalues=[None, "adamw", False, 1])
 def test_optim_rejects_invalid_optimizer_type(value: object) -> None:
-    with pytest.raises(ValidationError, match="optimizer"):
-        OptimConfig.model_validate({"optimizer": value})
+    with pytest.raises(expected_exception=ValidationError, match="optimizer"):
+        OptimConfig.model_validate(obj={"optimizer": value})
 
 
 def test_optim_accepts_nested_optimizer_mapping() -> None:
     config = OptimConfig.model_validate(
-        {
+        obj={
             "optimizer": {
                 "name": "adamw",
                 "lr": 0.001,
@@ -132,14 +164,17 @@ def test_optim_accepts_nested_optimizer_mapping() -> None:
     assert config.optimizer.betas == (0.8, 0.99)
 
 
-@pytest.mark.parametrize("field", ["lr", "beta1", "optimizer_name"])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["lr", "beta1", "optimizer_name"]
+)
 def test_optim_rejects_unknown_or_flat_optimizer_fields(field: str) -> None:
-    with pytest.raises(ValidationError, match=field):
-        OptimConfig.model_validate({field: 0.1})
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        OptimConfig.model_validate(obj={field: 0.1})
 
 
 @pytest.mark.parametrize(
-    ("batch_size", "accumulation"), [(128, 1), (64, 2), (32, 4)]
+    argnames=("batch_size", "accumulation"),
+    argvalues=[(128, 1), (64, 2), (32, 4)],
 )
 def test_accumulation_preserves_effective_batch_size(
     batch_size: int, accumulation: int

@@ -33,7 +33,7 @@ def test_small_valid_model() -> None:
         "num_heads": 2,
         "ffn_hidden_dim": 16,
     }
-    config = ModelConfig.model_validate(values)
+    config = ModelConfig.model_validate(obj=values)
 
     for field, value in values.items():
         assert getattr(config, field) == value
@@ -67,8 +67,8 @@ def test_model_accepts_positive_cls_initialization(value: float | int) -> None:
 
 
 @pytest.mark.parametrize(
-    "field",
-    [
+    argnames="field",
+    argvalues=[
         "image_size",
         "patch_size",
         "in_channels",
@@ -79,15 +79,17 @@ def test_model_accepts_positive_cls_initialization(value: float | int) -> None:
         "ffn_hidden_dim",
     ],
 )
-@pytest.mark.parametrize("value", [0, -1, 1.5, True, "8", None])
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[0, -1, 1.5, True, "8", None]
+)
 def test_model_rejects_invalid_dimensions(field: str, value: object) -> None:
-    with pytest.raises(ValidationError, match=field):
-        ModelConfig.model_validate({field: value})
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        ModelConfig.model_validate(obj={field: value})
 
 
 @pytest.mark.parametrize(
-    ("values", "message"),
-    [
+    argnames=("values", "message"),
+    argvalues=[
         ({"image_size": 127}, "image_size.*patch_size"),
         ({"patch_size": 256}, "image_size.*patch_size"),
         ({"num_heads": 7}, "d_model.*num_heads"),
@@ -97,14 +99,16 @@ def test_model_rejects_invalid_dimensions(field: str, value: object) -> None:
 def test_model_rejects_incompatible_dimensions(
     values: dict[str, int], message: str
 ) -> None:
-    with pytest.raises(ValidationError, match=message):
-        ModelConfig.model_validate(values)
+    with pytest.raises(expected_exception=ValidationError, match=message):
+        ModelConfig.model_validate(obj=values)
 
 
-@pytest.mark.parametrize("field", ["dropout", "attention_dropout"])
 @pytest.mark.parametrize(
-    "value",
-    [
+    argnames="field", argvalues=["dropout", "attention_dropout"]
+)
+@pytest.mark.parametrize(
+    argnames="value",
+    argvalues=[
         -0.01,
         1.01,
         float("nan"),
@@ -116,40 +120,42 @@ def test_model_rejects_incompatible_dimensions(
     ],
 )
 def test_model_rejects_invalid_dropout(field: str, value: object) -> None:
-    with pytest.raises(ValidationError, match=field):
-        ModelConfig.model_validate({field: value})
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        ModelConfig.model_validate(obj={field: value})
 
 
-@pytest.mark.parametrize("field", ["dropout", "attention_dropout"])
-@pytest.mark.parametrize("value", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["dropout", "attention_dropout"]
+)
+@pytest.mark.parametrize(argnames="value", argvalues=[0.0, 0.5, 1.0])
 def test_model_accepts_dropout_boundaries(field: str, value: float) -> None:
-    config = ModelConfig.model_validate({field: value})
+    config = ModelConfig.model_validate(obj={field: value})
 
     assert getattr(config, field) == value
 
 
 def test_model_rejects_unknown_fields() -> None:
-    with pytest.raises(ValidationError, match="num_head"):
-        ModelConfig.model_validate({"num_head": 8})
+    with pytest.raises(expected_exception=ValidationError, match="num_head"):
+        ModelConfig.model_validate(obj={"num_head": 8})
 
 
-@pytest.mark.parametrize("value", ["dense", False, 1])
+@pytest.mark.parametrize(argnames="value", argvalues=["dense", False, 1])
 def test_model_rejects_invalid_moe_type(value: object) -> None:
-    with pytest.raises(ValidationError, match="moe"):
-        ModelConfig.model_validate({"moe": value})
+    with pytest.raises(expected_exception=ValidationError, match="moe"):
+        ModelConfig.model_validate(obj={"moe": value})
 
 
 @pytest.mark.parametrize(
-    "values",
-    [
+    argnames="values",
+    argvalues=[
         {"num_experts": 4, "expert_hidden_dim": 0},
         {"num_experts": 4, "expert_hidden_dim": 256, "top_k": 5},
         {"num_experts": 4, "expert_hidden_dim": 256, "expert_width": 256},
     ],
 )
 def test_model_validates_nested_moe(values: dict[str, int]) -> None:
-    with pytest.raises(ValidationError, match="moe"):
-        ModelConfig.model_validate({"moe": values})
+    with pytest.raises(expected_exception=ValidationError, match="moe"):
+        ModelConfig.model_validate(obj={"moe": values})
 
 
 @pytest.mark.parametrize(

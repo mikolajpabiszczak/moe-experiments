@@ -15,40 +15,68 @@ class _ConfigLoader(yaml.SafeLoader):
     def construct_mapping(
         self, node: yaml.Node, deep: bool = False
     ) -> dict[object, object]:
-        """Check mapping keys before delegating to safe YAML construction."""
+        """Check mapping keys before delegating to safe YAML construction.
+
+        Args:
+            node: YAML node to construct as a mapping.
+            deep: Whether to fully construct nested objects immediately.
+
+        Returns:
+            The safely constructed mapping.
+
+        Raises:
+            ConstructorError: If the node is not a mapping or a key is
+                unhashable, duplicated or a YAML merge key.
+        """
         if isinstance(node, yaml.MappingNode):
             keys: set[Hashable] = set()
             for key_node, _ in node.value:
                 if key_node.tag == "tag:yaml.org,2002:merge":
                     raise ConstructorError(
-                        "while constructing a mapping",
-                        node.start_mark,
-                        "YAML merge-key inheritance is not supported",
-                        key_node.start_mark,
+                        context="while constructing a mapping",
+                        context_mark=node.start_mark,
+                        problem="YAML merge-key inheritance is not supported",
+                        problem_mark=key_node.start_mark,
                     )
-                key = self.construct_object(key_node, deep=deep)
+                key = self.construct_object(node=key_node, deep=deep)
                 if not isinstance(key, Hashable):
                     raise ConstructorError(
-                        "while constructing a mapping",
-                        node.start_mark,
-                        "found unhashable key",
-                        key_node.start_mark,
+                        context="while constructing a mapping",
+                        context_mark=node.start_mark,
+                        problem="found unhashable key",
+                        problem_mark=key_node.start_mark,
                     )
                 if key in keys:
                     raise ConstructorError(
-                        "while constructing a mapping",
-                        node.start_mark,
-                        f"found duplicate mapping key {key!r}",
-                        key_node.start_mark,
+                        context="while constructing a mapping",
+                        context_mark=node.start_mark,
+                        problem=f"found duplicate mapping key {key!r}",
+                        problem_mark=key_node.start_mark,
                     )
                 keys.add(key)
-        return super().construct_mapping(node, deep=deep)
+        return super().construct_mapping(node=node, deep=deep)
 
 
 def load_config(path: Path) -> ExperimentConfig:
-    """Read a standalone UTF-8 YAML mapping and validate its run settings."""
+    """Read a standalone UTF-8 YAML mapping and validate its run settings.
+
+    Args:
+        path: Path to the experiment's UTF-8 YAML file.
+
+    Returns:
+        Validated experiment settings, including defaults for omitted fields.
+        Loading does not seed randomness, build models or launch training.
+
+    Raises:
+        OSError: If the file cannot be opened or read.
+        UnicodeDecodeError: If the file is not valid UTF-8.
+        yaml.YAMLError: If YAML parsing or safe construction fails, including
+            duplicate keys and unsupported merge-key inheritance.
+        ValueError: If the document is not a mapping.
+        pydantic.ValidationError: If settings fail schema validation.
+    """
     with path.open(encoding="utf-8") as stream:
-        values = yaml.load(stream, Loader=_ConfigLoader)
+        values = yaml.load(stream=stream, Loader=_ConfigLoader)
     if not isinstance(values, dict):
         raise ValueError(f"Configuration in {path} must be a YAML mapping")
-    return ExperimentConfig.model_validate(values)
+    return ExperimentConfig.model_validate(obj=values)

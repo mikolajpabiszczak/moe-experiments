@@ -6,7 +6,11 @@ from moe_experiments.config.moe import MoEConfig
 
 
 class ModelConfig(BaseModel):
-    """Configure the shared ViT backbone and its dense or sparse FFN."""
+    """Configure the shared ViT backbone and its dense or sparse FFN.
+
+    Field descriptions and constraints are available in the generated
+    JSON Schema returned by `model_json_schema()`.
+    """
 
     model_config = ConfigDict(
         strict=True,
@@ -117,7 +121,15 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_dimensions(self) -> ModelConfig:
-        """Require whole image patches and equally sized attention heads."""
+        """Require whole image patches and equally sized attention heads.
+
+        Returns:
+            This configuration after checking the backbone dimensions.
+
+        Raises:
+            ValueError: If image_size is not divisible by patch_size or
+                d_model is not divisible by num_heads.
+        """
         if self.image_size % self.patch_size != 0:
             raise ValueError(
                 "image_size must be divisible by patch_size "

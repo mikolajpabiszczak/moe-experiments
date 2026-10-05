@@ -53,7 +53,7 @@ optim:
 def test_load_complete_yaml_matches_expected_settings(
     complete_config_path: Path,
 ) -> None:
-    config = load_config(complete_config_path)
+    config = load_config(path=complete_config_path)
 
     assert config.model_dump(mode="json") == {
         "name": "dense",
@@ -98,17 +98,17 @@ def test_complete_yaml_load_preserves_explicit_settings(
     complete_config_path: Path,
 ) -> None:
     with complete_config_path.open(encoding="utf-8") as stream:
-        values = yaml.safe_load(stream)
-    resolved = load_config(complete_config_path).model_dump(mode="json")
+        values = yaml.safe_load(stream=stream)
+    resolved = load_config(path=complete_config_path).model_dump(mode="json")
 
     assert values == resolved
 
 
 def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
     path = tmp_path / "partial.yaml"
-    path.write_text("name: smoke\nseed: 2\n", encoding="utf-8")
+    path.write_text(data="name: smoke\nseed: 2\n", encoding="utf-8")
 
-    config = load_config(path)
+    config = load_config(path=path)
 
     assert config.name == "smoke"
     assert config.seed == 2
@@ -117,13 +117,15 @@ def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
     assert config.optim.optimizer.betas == (0.9, 0.999)
 
 
-@pytest.mark.parametrize("use_moe", [False, True], ids=["dense", "moe"])
+@pytest.mark.parametrize(
+    argnames="use_moe", argvalues=[False, True], ids=["dense", "moe"]
+)
 def test_yaml_round_trip_preserves_resolved_config(
     tmp_path: Path, use_moe: bool, complete_config_path: Path
 ) -> None:
     if use_moe:
         original = ExperimentConfig.model_validate(
-            {
+            obj={
                 "name": "small-moe",
                 "seed": 3,
                 "model": {
@@ -152,12 +154,12 @@ def test_yaml_round_trip_preserves_resolved_config(
             }
         )
     else:
-        original = load_config(complete_config_path)
+        original = load_config(path=complete_config_path)
     resolved = original.model_dump(mode="json")
     path = tmp_path / "resolved.yaml"
-    path.write_text(yaml.safe_dump(resolved), encoding="utf-8")
+    path.write_text(data=yaml.safe_dump(data=resolved), encoding="utf-8")
 
-    restored = load_config(path)
+    restored = load_config(path=path)
 
     assert restored == original
     assert restored.model_dump(mode="json") == resolved
@@ -165,21 +167,22 @@ def test_yaml_round_trip_preserves_resolved_config(
 
 
 @pytest.mark.parametrize(
-    "contents", ["", "# empty\n", "null\n", "[]\n", "- name: dense\n", "42\n"]
+    argnames="contents",
+    argvalues=["", "# empty\n", "null\n", "[]\n", "- name: dense\n", "42\n"],
 )
 def test_load_rejects_non_mapping_documents(
     tmp_path: Path, contents: str
 ) -> None:
     path = tmp_path / "non_mapping.yaml"
-    path.write_text(contents, encoding="utf-8")
+    path.write_text(data=contents, encoding="utf-8")
 
-    with pytest.raises(ValueError, match="mapping"):
-        load_config(path)
+    with pytest.raises(expected_exception=ValueError, match="mapping"):
+        load_config(path=path)
 
 
 @pytest.mark.parametrize(
-    "contents",
-    [
+    argnames="contents",
+    argvalues=[
         "name: dense\nseed: [\n",
         "name: dense\nseed: 1\n---\nname: second\nseed: 2\n",
         "name: dense\nseed: !!python/tuple [1, 2]\n",
@@ -198,15 +201,15 @@ def test_load_rejects_non_mapping_documents(
 )
 def test_load_preserves_yaml_errors(tmp_path: Path, contents: str) -> None:
     path = tmp_path / "invalid.yaml"
-    path.write_text(contents, encoding="utf-8")
+    path.write_text(data=contents, encoding="utf-8")
 
-    with pytest.raises(yaml.YAMLError):
-        load_config(path)
+    with pytest.raises(expected_exception=yaml.YAMLError):
+        load_config(path=path)
 
 
 @pytest.mark.parametrize(
-    "contents",
-    [
+    argnames="contents",
+    argvalues=[
         "name: dense\nseed: 1\nseed: 2\n",
         'name: dense\nseed: 1\n"seed": 2\n',
         "name: dense\nseed: 1\nmodel:\n  d_model: 256\n  d_model: 128\n",
@@ -221,17 +224,19 @@ def test_load_rejects_duplicate_mapping_keys(
     tmp_path: Path, contents: str
 ) -> None:
     path = tmp_path / "duplicate.yaml"
-    path.write_text(contents, encoding="utf-8")
+    path.write_text(data=contents, encoding="utf-8")
 
-    with pytest.raises(ConstructorError, match="duplicate") as error:
-        load_config(path)
+    with pytest.raises(
+        expected_exception=ConstructorError, match="duplicate"
+    ) as error:
+        load_config(path=path)
 
     assert error.value.problem_mark is not None
 
 
 @pytest.mark.parametrize(
-    ("contents", "field"),
-    [
+    argnames=("contents", "field"),
+    argvalues=[
         ("seed: 1\n", "name"),
         ("name: dense\n", "seed"),
         ("name: dense\nseed: true\n", "seed"),
@@ -253,25 +258,25 @@ def test_load_preserves_validation_errors(
     tmp_path: Path, contents: str, field: str
 ) -> None:
     path = tmp_path / "invalid_settings.yaml"
-    path.write_text(contents, encoding="utf-8")
+    path.write_text(data=contents, encoding="utf-8")
 
-    with pytest.raises(ValidationError, match=field):
-        load_config(path)
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        load_config(path=path)
 
 
 def test_load_preserves_missing_file_error(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        load_config(tmp_path / "missing.yaml")
+    with pytest.raises(expected_exception=FileNotFoundError):
+        load_config(path=tmp_path / "missing.yaml")
 
 
 def test_load_preserves_directory_error(tmp_path: Path) -> None:
-    with pytest.raises(IsADirectoryError):
-        load_config(tmp_path)
+    with pytest.raises(expected_exception=IsADirectoryError):
+        load_config(path=tmp_path)
 
 
 def test_load_preserves_utf8_decoding_error(tmp_path: Path) -> None:
     path = tmp_path / "invalid_encoding.yaml"
-    path.write_bytes(b"\xff")
+    path.write_bytes(data=b"\xff")
 
-    with pytest.raises(UnicodeDecodeError):
-        load_config(path)
+    with pytest.raises(expected_exception=UnicodeDecodeError):
+        load_config(path=path)

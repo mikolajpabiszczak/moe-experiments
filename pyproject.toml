@@ -27,6 +27,7 @@ build-backend = "uv_build"
 dev = [
     "beartype>=0.22.9",
     "pytest>=9.1.1",
+    "pytest-cov>=7.1.0",
     "ruff>=0.16.9",
     "ty>=0.0.84",
 ]
@@ -42,7 +43,10 @@ major_version_zero = true
 line-length = 79
 
 [tool.ruff.lint]
+preview = true
+explicit-preview-rules = true
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "RUF", "ANN", "D", "PT"]
+extend-select = ["DOC201", "DOC501", "FBT003"]
 ignore = [
     "F722",  # jaxtyping shape strings such as "B L D" are not Python expressions
     "D100",  # module docstrings not required
@@ -55,7 +59,7 @@ ignore = [
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D"]
+"tests/**" = ["D", "DOC201", "DOC501"]
 
 [tool.ty.rules]
 possibly-unresolved-reference = "error"  # variable may be undefined
@@ -75,6 +79,8 @@ testpaths = ["tests"]
 addopts = [
     "--import-mode=importlib",  # same file name allowed in several folders
     "--jaxtyping-packages=moe_experiments,beartype.beartype",  # shape checks
+    "--cov=moe_experiments",
+    "--cov-report=term-missing",
 ]
 strict = true  # unknown markers and config keys are errors
 filterwarnings = ["error"]  # a new warning fails the run
