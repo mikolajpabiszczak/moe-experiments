@@ -467,3 +467,18 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   resizing or interpolation. `cls_init_std` is finite and positive and is
   listed in the dense recipe. Dense and MoE models will share this embedding
   component and its initialization policy.
+
+### 2026-10-05 · Architecture · Start with the native-size tiny ViT baseline
+- **Context:** S2.5 planning; no experiment runs.
+- **Observation:** The owner chose the historical conversation's early small
+  custom backbone for the initial comparison: 32x32 input, 4x4 patches,
+  65 tokens including CLS, six blocks, width 192, three heads and FFN width
+  768. This supersedes the previous 128x128, width-256 initial recipe.
+- **Evidence / reasoning:** The initial experiment should start smaller.
+  Native input removes upscaling and reduces the token sequence from 257
+  to 65. No throughput or accuracy advantage has been measured.
+- **Consequence:** Defaults, the dense recipe and future data-transform plans
+  use the tiny backbone. Ordinary experts become 768-wide; four matched
+  experts become 192-wide, retaining the 0.25x active-expert-weight ratio.
+  Optimization and split settings remain unchanged. Larger explicit model
+  dimensions remain supported; parameter accounting is verified in S2.6.

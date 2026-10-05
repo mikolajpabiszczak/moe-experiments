@@ -62,9 +62,10 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 - [x] **S2.2** Dense FFN (Linear → GELU → Linear).
 - [x] **S2.3** Pre-norm `TransformerBlock` with a swappable FFN slot.
 - [x] **S2.4** Patch embedding, CLS token, learnable positional embedding.
-- [ ] **S2.5** Full `ViT` (d_model 256, 8 layers, 8 heads, FFN 1024, patch 8,
-  128×128 input).
-- [ ] **S2.6** Parameter counts (≈5–6M total; 4.19M in the FFNs).
+- [x] **S2.5** Complete dense tiny `ViT` (d_model 192, 6 layers, 3 heads,
+  FFN 768, patch 4, native 32×32 input); revise the initial baseline defaults.
+- [ ] **S2.6** Parameter counts (≈2.71M total; 1,769,472 FFN linear weights,
+  excluding biases).
 
 ## Phase 3: Pipeline and data
 
@@ -82,7 +83,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
   - Open: MLflow backend (file store vs SQLite) and its location.
 - [ ] **S3.2** Fixed-seed 45k / 5k train/validation split.
 - [ ] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
-  Resize(128) → Normalize (train); Resize → Normalize (eval).
+  Normalize (train); Normalize (eval), native 32×32 with no resize.
 - [ ] **S3.4** CIFAR-100 `LightningDataModule`.
 
 ## Phase 4: Training (dense baseline)
