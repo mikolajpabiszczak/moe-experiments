@@ -19,6 +19,9 @@ data:
   dataset: cifar100
   crop_padding: 4
   horizontal_flip_prob: 0.5
+  num_workers: 0
+  pin_memory: false
+  train_drop_last: true
   split_seed: 42
   train_size: 45000
   val_size: 5000

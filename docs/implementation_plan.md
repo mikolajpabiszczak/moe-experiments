@@ -111,11 +111,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
   - Verified: reuse, cache repair/refetch, integrity and failure propagation,
     real CIFAR100 loading and CLI behavior; Task path/error checks and data
     regressions pass. No official dataset download ran.
-- [ ] **S3.4b** CIFAR-100 `LightningDataModule`.
-  - Wire the persisted split, transforms and configured loaders. Resolve
-    loader settings, paths, seeding and integration tests at its Plan gate.
-    Train/validation setup excludes the official test set; final evaluation
-    remains a separate S7.3 action.
+- [x] **S3.4b** CIFAR-100 `LightningDataModule`.
+  - Approved: explicit dataset/split paths, verification-only preparation,
+    isolated fit/validate/test setup and persisted partition compatibility.
+  - Configured workers, pinning and training-tail policy; train-only shuffle,
+    independent advancing loader generators and Lightning worker seeding.
+    Main-process augmentation seeding remains the caller's responsibility.
+  - Verified: 248 related regression cases, quality and syntax checks,
+    and six real train/validation smoke batches with a temporary split.
+    No official test images were loaded; final evaluation remains S7.3.
 
 ## Phase 4: Training (dense baseline)
 

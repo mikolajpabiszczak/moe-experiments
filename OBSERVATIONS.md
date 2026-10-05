@@ -720,3 +720,45 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Integrity includes metadata, not just image batches.
   Close expected HTTP-error responses in tests instead of suppressing resource
   warnings. Test servers shut down and join their threads during teardown.
+
+### 2026-10-05 · Data · Isolated Lightning stages and explicit loader policy
+- **Context:** S3.4b implementation; owner's downloaded CIFAR-100 used only
+  for the approved train/validation smoke check.
+- **Observation:** The DataModule verifies preparation without downloading,
+  consumes an explicit persisted split, and isolates fit/validate/test setup.
+  Separate training-pool instances keep augmentation and evaluation transforms
+  independent at a cost of roughly 150 MB duplicated image storage. Default
+  training drops 72 shuffled examples per epoch at batch size 128; validation
+  and test retain all examples in order.
+- **Evidence / reasoning:** Tests check exact subset indices, stage isolation,
+  split/config compatibility, source cardinalities, output shapes/dtypes,
+  sampling, tails, loader lifecycle and real worker reproducibility. The owner
+  approved replacing only the imported dataset constructor with real lazy
+  FakeData, leaving transforms, subsets and loaders real. Tests first produced
+  11 failures and a missing-module collection error. All 248 related regression
+  cases now pass; the DataModule has 100% statement coverage in that run.
+  Lint, formatting, type and source syntax checks pass. Six real batches verify
+  shape/dtype/labels, the 45000/5000 subsets and exact repeated validation.
+  The temporary smoke split was removed; no test images were loaded and no
+  download, training or evaluation metrics ran.
+- **Consequence:** Keep loader policies identical across compared variants.
+  Loader generators are independent and retain state across epochs; workers
+  use Lightning's seeding helper with rank 0. Main-process augmentation still
+  needs caller seeding when workers are zero; whole-run seeding belongs to S7.1.
+  Final official-test evaluation remains S7.3, not part of fit setup.
+
+### 2026-10-05 · Library · Generator seeding and dataset length typing
+- **Context:** S3.4b verification.
+- **Observation:** `torch.Generator.manual_seed` rejects a keyword seed at
+  runtime even though `torch.manual_seed` accepts one. PyTorch's generic
+  `Dataset` annotation also does not promise a length, although these concrete
+  datasets have one.
+- **Evidence / reasoning:** The first implementation run raised TypeError at
+  generator construction; using the required positional argument resolved
+  all affected tests. Type checking flagged the test's `len(loader.dataset)`.
+  The owner approved a `Sized` assertion before that length check and a
+  specific split-error match instead of accepting any ValueError. Existing
+  assertions remain intact; no cast, ignore or warning suppression was added.
+- **Consequence:** Use positional seed arguments for this Generator method,
+  as a required API exception to keyword-call style. Narrow generic dataset
+  types before operations that require a sized interface.

@@ -182,8 +182,54 @@ statistics computed during a run. Validation and official-test evaluation
 use the same deterministic transform. Training randomness is controlled by
 run/worker seeding, not a seed reset inside the transform.
 
-The factories are implemented now; dataset and DataLoader wiring follows
-in S3.4b.
+### Lightning data integration
+
+After preparing the dataset and persisting a split, construct the DataModule
+with both paths explicitly:
+
+```python
+from pathlib import Path
+
+from moe_experiments.data.datamodule import CIFAR100DataModule
+
+data_module = CIFAR100DataModule(
+    config=config,
+    root=Path("data/cifar100"),
+    split_path=Path("data/splits/cifar100.json"),
+)
+data_module.prepare_data()  # verification only; never downloads
+data_module.setup(stage="fit")
+train_loader = data_module.train_dataloader()
+validation_loader = data_module.val_dataloader()
+```
+
+These example paths are caller choices, not DataModule defaults. Invalid or
+missing data/split files fail explicitly; there is no automatic download or
+split generation. Native CIFAR-100 requires model image size 32, three
+channels and 100 classes. The persisted split's seed and sizes must match
+the configuration.
+
+Fit setup loads only the training pool, with separate dataset instances for
+training augmentation and deterministic validation transforms.
+`setup(stage="validate")` prepares validation only. `setup(stage="test")`
+loads the unchanged official test set without reading the training split;
+use it only in the separate final-evaluation stage. Repeated setup reuses
+prepared datasets. Calling a loader before its corresponding setup fails.
+
+All loaders use `data.batch_size`. Training shuffles and defaults to
+`data.train_drop_last=True`; validation/test preserve persisted/source order
+and never drop examples. With the baseline 45,000 training examples and batch
+size 128, each epoch has 351 full batches (44,928 examples), omitting 72
+shuffled examples. Set `train_drop_last=False` to include the final partial
+batch, keeping the same policy across model variants.
+
+`data.num_workers=0` and `data.pin_memory=False` are the defaults; persistent
+workers are disabled. Each loader owns an independent run-seeded generator
+whose state advances rather than resetting each epoch. Workers use
+Lightning's seed initialization at single-device rank 0. The DataModule does
+not seed global RNGs: with zero workers, the caller must seed the main process
+once before iteration to reproduce training augmentation. Whole-run entry-point
+seeding remains S7.1 work.
 
 Task dependencies will declare the DAG explicitly, while `sources` and
 `generates` describe file inputs and outputs for checksum-based freshness

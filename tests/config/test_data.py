@@ -13,6 +13,9 @@ def test_data_defaults_match_specification() -> None:
         "dataset": "cifar100",
         "crop_padding": 4,
         "horizontal_flip_prob": 0.5,
+        "num_workers": 0,
+        "pin_memory": False,
+        "train_drop_last": True,
     }
 
 
@@ -141,3 +144,38 @@ def test_data_rejects_invalid_flip_probability(probability: object) -> None:
 def test_data_rejects_editable_dataset_statistics(field: str) -> None:
     with pytest.raises(expected_exception=ValidationError, match=field):
         DataConfig.model_validate(obj={field: [0.5, 0.5, 0.5]})
+
+
+@pytest.mark.parametrize(argnames="workers", argvalues=[0, 1])
+def test_data_accepts_worker_count(workers: int) -> None:
+    assert DataConfig(num_workers=workers).num_workers == workers
+
+
+@pytest.mark.parametrize(
+    argnames="workers", argvalues=[-1, 1.0, True, "1", None]
+)
+def test_data_rejects_invalid_worker_count(workers: object) -> None:
+    with pytest.raises(
+        expected_exception=ValidationError, match="num_workers"
+    ):
+        DataConfig.model_validate(obj={"num_workers": workers})
+
+
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["pin_memory", "train_drop_last"]
+)
+@pytest.mark.parametrize(argnames="value", argvalues=[False, True])
+def test_data_accepts_loader_boolean(field: str, value: bool) -> None:
+    config = DataConfig.model_validate(obj={field: value})
+    assert getattr(config, field) is value
+
+
+@pytest.mark.parametrize(
+    argnames="field", argvalues=["pin_memory", "train_drop_last"]
+)
+@pytest.mark.parametrize(argnames="value", argvalues=[0, 1, "true", None])
+def test_data_rejects_invalid_loader_boolean(
+    field: str, value: object
+) -> None:
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        DataConfig.model_validate(obj={field: value})

@@ -487,6 +487,52 @@ Approved at S3.4a, separately from Lightning integration at S3.4b:
 - Dataset preparation does not construct split subsets, augment images,
   instantiate training loaders or invoke official-test evaluation.
 
+## Lightning data integration contract
+
+Approved at S3.4b:
+
+- `CIFAR100DataModule(*, config: ExperimentConfig, root: Path,
+  split_path: Path)` receives explicit dataset/split paths. It owns no path
+  defaults, automatic split generation, downloads or model evaluation.
+- `prepare_data()` verifies the existing dataset through the preparation
+  helper. `setup("fit")` prepares training and validation subsets;
+  `setup("validate")` prepares validation only; `setup("test")` prepares
+  official test data only and does not read the training split.
+  Unsupported stages fail explicitly. Loader methods called before their
+  corresponding setup also fail explicitly.
+- Require model image size 32, three channels and 100 classes for native
+  CIFAR-100 integration. Other backbone dimensions remain configurable.
+  Check dataset lengths against the official 50000 training / 10000 test
+  counts and the persisted split seed/lengths against `DataConfig`.
+- Training and validation use independent torchvision training-pool
+  instances with their respective approved transforms and persisted subset
+  indices. This simple approach duplicates roughly 150 MB of image storage
+  rather than mutating one shared dataset's transform. Repeated setup reuses
+  the module's prepared datasets and loaded split.
+- Add `DataConfig.num_workers=0` (nonnegative strict integer),
+  `pin_memory=False` and `train_drop_last=True` (strict booleans).
+  Shuffle training only. All loaders use `data.batch_size`; validation and
+  test preserve order and never drop examples. Reject a configuration that
+  would yield zero training batches when dropping the tail.
+- At the default batch size 128, training drops the last 72 shuffled
+  examples per epoch: 351 full batches, or 44928 examples. The partition
+  still contains all 45000 training examples. Apply this same policy to every
+  model variant. Persistent workers remain disabled.
+- Give each loader an independent generator seeded from the run seed.
+  Preserve generator state across epochs; do not reset it on each loader
+  call. Use Lightning's worker-seeding helper with the single-device rank 0.
+  Do not reset global RNG state in the DataModule. With zero workers,
+  augmentation uses the caller-seeded main-process RNG; whole-run seeding
+  remains the S7.1 entry-point responsibility.
+- Unit tests may replace only the imported torchvision dataset constructor
+  with a factory returning real lazy `torchvision.datasets.FakeData` objects.
+  This approved dependency-boundary double avoids large synthetic CIFAR
+  files; the DataModule, transforms, subsets, samplers and loaders stay real.
+  Tests remain independent of user datasets and editable recipes.
+- An additional smoke check may read a few training/validation batches from
+  the owner's already downloaded dataset using an explicit temporary split.
+  It does not download, train a model or load official test images.
+
 ## Tracking
 
 ### Pipeline and local artifact contract

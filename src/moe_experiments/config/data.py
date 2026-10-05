@@ -83,6 +83,32 @@ class DataConfig(BaseModel):
             "in [0, 1]. Zero disables flipping; one always flips."
         ),
     )
+    num_workers: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Number of DataLoader worker processes; a nonnegative integer. "
+            "Zero loads and augments images in the caller-seeded main "
+            "process. Persistent workers are disabled."
+        ),
+    )
+    pin_memory: bool = Field(
+        default=False,
+        description=(
+            "Whether DataLoaders request pinned host memory; a strict "
+            "boolean. Set explicitly for the chosen hardware rather than "
+            "inferring it from an environment variable or device."
+        ),
+    )
+    train_drop_last: bool = Field(
+        default=True,
+        description=(
+            "Whether training discards its final incomplete batch; a "
+            "strict boolean. Defaults to full-sized training batches "
+            "for every variant. Validation and test never drop examples. "
+            "The DataModule rejects a resulting empty training loader."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_split_sizes(self) -> DataConfig:

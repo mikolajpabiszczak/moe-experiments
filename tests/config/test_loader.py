@@ -32,6 +32,9 @@ data:
   dataset: cifar100
   crop_padding: 4
   horizontal_flip_prob: 0.5
+  num_workers: 0
+  pin_memory: false
+  train_drop_last: true
   split_seed: 42
   train_size: 45000
   val_size: 5000
@@ -80,6 +83,9 @@ def test_load_complete_yaml_matches_expected_settings(
             "dataset": "cifar100",
             "crop_padding": 4,
             "horizontal_flip_prob": 0.5,
+            "num_workers": 0,
+            "pin_memory": False,
+            "train_drop_last": True,
             "split_seed": 42,
             "train_size": 45000,
             "val_size": 5000,
@@ -157,6 +163,9 @@ def test_yaml_round_trip_preserves_resolved_config(
                     "dataset": "cifar100",
                     "crop_padding": 0,
                     "horizontal_flip_prob": 1.0,
+                    "num_workers": 1,
+                    "pin_memory": True,
+                    "train_drop_last": False,
                 },
                 "optim": {
                     "optimizer": {"lr": 0.001, "betas": [0.8, 0.99]},
