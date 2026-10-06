@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from moe_experiments.config.data import DataConfig
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.split import (
     DataSplit,
@@ -18,7 +17,7 @@ from moe_experiments.data.split import (
 
 @pytest.mark.parametrize(argnames="seed", argvalues=[0, 42, 4294967295])
 def test_split_is_complete_disjoint_partition(seed: int) -> None:
-    split = create_split(data=DataConfig(split_seed=seed))
+    split = create_split(train_size=45000, val_size=5000, split_seed=seed)
 
     assert split.split_seed == seed
     assert len(split.train_indices) == 45000
@@ -37,19 +36,30 @@ def test_split_depends_only_on_data_settings() -> None:
     random.seed(a=123)
     state = random.getstate()
 
-    split = create_split(data=first.data)
+    split = create_split(
+        train_size=first.data.train_size,
+        val_size=first.data.val_size,
+        split_seed=first.data.split_seed,
+    )
     assert random.getstate() == state
     random.seed(a=456)
     state = random.getstate()
-    assert create_split(data=second.data) == split
+    assert (
+        create_split(
+            train_size=second.data.train_size,
+            val_size=second.data.val_size,
+            split_seed=second.data.split_seed,
+        )
+        == split
+    )
     assert random.getstate() == state
-    different = create_split(data=DataConfig(split_seed=43))
+    different = create_split(train_size=45000, val_size=5000, split_seed=43)
     assert set(different.val_indices) != set(split.val_indices)
 
 
 def test_split_preserves_shuffled_order_across_size_changes() -> None:
-    baseline = create_split(data=DataConfig())
-    alternative = create_split(data=DataConfig(train_size=1, val_size=49999))
+    baseline = create_split(train_size=45000, val_size=5000, split_seed=42)
+    alternative = create_split(train_size=1, val_size=49999, split_seed=42)
 
     assert len(alternative.train_indices) == 1
     assert len(alternative.val_indices) == 49999
@@ -58,8 +68,28 @@ def test_split_preserves_shuffled_order_across_size_changes() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    argnames=("train_size", "val_size"),
+    argvalues=[
+        (0, 50000),
+        (50000, 0),
+        (-1, 50001),
+        (50001, -1),
+        (45000, 4999),
+        (45000, 5001),
+    ],
+)
+def test_create_split_rejects_invalid_sizes(
+    train_size: int, val_size: int
+) -> None:
+    with pytest.raises(
+        expected_exception=ValueError, match=r"train_size|val_size"
+    ):
+        create_split(train_size=train_size, val_size=val_size, split_seed=42)
+
+
 def test_json_round_trip_preserves_exact_indices(tmp_path: Path) -> None:
-    split = create_split(data=DataConfig())
+    split = create_split(train_size=45000, val_size=5000, split_seed=42)
     path = tmp_path / "nested" / "split.json"
     save_split(split=split, path=path)
 
@@ -172,7 +202,7 @@ def test_load_propagates_file_and_parsing_errors(tmp_path: Path) -> None:
 
 
 def test_save_propagates_filesystem_error(tmp_path: Path) -> None:
-    split = create_split(data=DataConfig())
+    split = create_split(train_size=45000, val_size=5000, split_seed=42)
     with pytest.raises(expected_exception=IsADirectoryError):
         save_split(split=split, path=tmp_path)
 

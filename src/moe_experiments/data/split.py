@@ -8,7 +8,6 @@ import typer
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from moe_experiments.config.data import DataConfig
 from moe_experiments.config.loader import load_config
 
 app: typer.Typer = typer.Typer()
@@ -69,22 +68,37 @@ class DataSplit(BaseModel):
         return self
 
 
-def create_split(*, data: DataConfig) -> DataSplit:
+def create_split(
+    *, train_size: int, val_size: int, split_seed: int
+) -> DataSplit:
     """Shuffle and partition the official training-pool indices.
 
     Args:
-        data: Validated split sizes and fixed split seed.
+        train_size: Positive training partition size.
+        val_size: Positive validation size; both sizes must total 50000.
+        split_seed: Fixed seed in `[0, 4294967295]`, independent of run seed.
 
     Returns:
         The complete training/validation partition in shuffled order.
         No images are loaded and global random state is unchanged.
+
+    Raises:
+        ValueError: If partition sizes are nonpositive or do not total 50000.
+        pydantic.ValidationError: If the resulting split is invalid.
     """
+    if train_size <= 0 or val_size <= 0:
+        raise ValueError("train_size and val_size must both be positive")
+    if train_size + val_size != 50000:
+        raise ValueError(
+            "train_size + val_size must equal 50000 "
+            f"(got {train_size} + {val_size})"
+        )
     indices = list(range(50000))
-    random.Random(x=data.split_seed).shuffle(x=indices)
+    random.Random(x=split_seed).shuffle(x=indices)
     return DataSplit(
-        split_seed=data.split_seed,
-        train_indices=indices[: data.train_size],
-        val_indices=indices[data.train_size :],
+        split_seed=split_seed,
+        train_indices=indices[:train_size],
+        val_indices=indices[train_size:],
     )
 
 
@@ -146,7 +160,11 @@ def write_split(
         pydantic.ValidationError: If experiment settings are invalid.
     """
     experiment = load_config(path=config)
-    split = create_split(data=experiment.data)
+    split = create_split(
+        train_size=experiment.data.train_size,
+        val_size=experiment.data.val_size,
+        split_seed=experiment.data.split_seed,
+    )
     save_split(split=split, path=output)
     logger.info(
         "Saved split to {}: {} training, {} validation, split seed {}",

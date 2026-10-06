@@ -762,3 +762,19 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Use positional seed arguments for this Generator method,
   as a required API exception to keyword-call style. Narrow generic dataset
   types before operations that require a sized interface.
+
+### 2026-10-06 · Implementation · Configuration stays at orchestration boundaries
+- **Context:** Unnumbered maintenance after S3.4b, outside the implementation plan.
+- **Observation:** Transform factories, split generation and the DataModule
+  accepted config objects, unlike the existing model components. The owner
+  approved explicit, required keyword-only inputs for all implementations.
+- **Evidence / reasoning:** Config-taking APIs couple reusable implementation
+  code to recipe structure and hide which settings each component actually
+  needs. CLI/pipeline assembly can extract validated fields without an extra
+  factory layer or compatibility wrappers. The 72 related baseline tests passed
+  before the API migration.
+- **Consequence:** Defaults and strict scalar validation stay in config schemas;
+  components keep operational checks. The DataModule still constructs transforms
+  and checks native dimensions; direct split generation checks positive sizes
+  totaling 50000. Structured artifacts such as `DataSplit` remain domain objects,
+  not config. Existing recipes, CLI commands and experiment behavior are unchanged.

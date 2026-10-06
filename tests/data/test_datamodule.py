@@ -10,7 +10,6 @@ from torchvision.datasets import FakeData
 from torchvision.transforms import v2
 
 from moe_experiments.config.data import DataConfig
-from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.model import ModelConfig
 from moe_experiments.data import datamodule
 from moe_experiments.data.datamodule import CIFAR100DataModule
@@ -75,9 +74,22 @@ def make_module(
             encoding="utf-8",
         )
         return CIFAR100DataModule(
-            config=ExperimentConfig(name="unit-data", seed=seed, data=data),
             root=root if root is not None else tmp_path / "dataset",
             split_path=split,
+            seed=seed,
+            image_size=32,
+            in_channels=3,
+            num_classes=100,
+            dataset=data.dataset,
+            train_size=data.train_size,
+            val_size=data.val_size,
+            split_seed=data.split_seed,
+            crop_padding=data.crop_padding,
+            horizontal_flip_prob=data.horizontal_flip_prob,
+            batch_size=data.batch_size,
+            num_workers=data.num_workers,
+            pin_memory=data.pin_memory,
+            train_drop_last=data.train_drop_last,
         )
 
     return build
@@ -150,11 +162,22 @@ def test_test_stage_needs_no_split_and_preserves_official_order(
     tmp_path: Path, dataset_boundary: DatasetBoundary, device: torch.device
 ) -> None:
     module = CIFAR100DataModule(
-        config=ExperimentConfig(
-            name="test-only", seed=1, data=DataConfig(batch_size=3)
-        ),
         root=tmp_path / "dataset",
         split_path=tmp_path / "absent.json",
+        seed=1,
+        image_size=32,
+        in_channels=3,
+        num_classes=100,
+        dataset="cifar100",
+        train_size=45000,
+        val_size=5000,
+        split_seed=42,
+        crop_padding=4,
+        horizontal_flip_prob=0.5,
+        batch_size=3,
+        num_workers=0,
+        pin_memory=False,
+        train_drop_last=True,
     )
     module.setup(stage="test")
     loader = module.test_dataloader()
@@ -366,16 +389,25 @@ def test_configured_loader_controls_are_used(
 def test_incompatible_model_settings_are_rejected(
     tmp_path: Path, field: str, value: int
 ) -> None:
-    config = ExperimentConfig(
-        name="incompatible",
-        seed=1,
-        model=ModelConfig.model_validate(obj={field: value}),
-    )
+    model = ModelConfig.model_validate(obj={field: value})
     with pytest.raises(expected_exception=ValueError, match=field):
         CIFAR100DataModule(
-            config=config,
             root=tmp_path / "dataset",
             split_path=tmp_path / "split.json",
+            seed=1,
+            image_size=model.image_size,
+            in_channels=model.in_channels,
+            num_classes=model.num_classes,
+            dataset="cifar100",
+            train_size=45000,
+            val_size=5000,
+            split_seed=42,
+            crop_padding=4,
+            horizontal_flip_prob=0.5,
+            batch_size=128,
+            num_workers=0,
+            pin_memory=False,
+            train_drop_last=True,
         )
 
 
