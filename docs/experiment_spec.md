@@ -373,6 +373,26 @@ Approved at S1.3:
   and `yaml.safe_dump`, then reloaded without changing its values. Beta
   sequences become YAML lists and are validated back into tuples.
 
+## Implementation and configuration boundary
+
+Approved in unnumbered maintenance after S3.4b:
+
+- Implementation functions and classes receive explicit, required keyword-only
+  settings, never configuration objects or replacement settings containers.
+  This applies to data, models, training and metrics, not only model constructors.
+- Configuration schemas/loaders and orchestration (CLI commands, pipeline
+  assembly and training entry points) may handle configuration objects.
+  Orchestration extracts and passes the individual validated values.
+- Defaults and strict scalar validation remain in the configuration schemas.
+  Implementations retain operational checks without duplicating configuration
+  validation. Structured domain inputs/results such as `DataSplit` are not
+  configuration objects and remain supported.
+- No config-taking compatibility wrappers or additional factory layer are
+  introduced. Existing CLI paths and recipe fields remain unchanged.
+- The revised interfaces below supersede the original config-taking proposals.
+  The DataModule still constructs transforms internally and checks native model
+  compatibility; this maintenance changes inputs, not its responsibilities.
+
 ## Persisted training split contract
 
 Approved at S3.2:
@@ -392,7 +412,10 @@ Approved at S3.2:
   duplicates and overlap are rejected. Both partitions together must contain
   each official training index exactly once. Their lengths encode the sizes;
   alternate positive sizes totaling 50000 remain supported by `DataConfig`.
-- `create_split(*, data: DataConfig) -> DataSplit` creates the partition;
+- Revised in maintenance:
+  `create_split(*, train_size: int, val_size: int, split_seed: int) -> DataSplit`
+  creates the partition. Direct calls reject nonpositive sizes or a total other
+  than 50000 with a descriptive `ValueError`;
   `save_split(*, split: DataSplit, path: Path) -> None` writes it;
   `load_split(*, path: Path) -> DataSplit` reads and validates it.
   File, decoding, JSON and validation errors propagate without fallback.
@@ -422,18 +445,22 @@ Approved at S3.3:
   A shared dataset-keyed table hardcodes CIFAR-100 RGB mean
   `(0.5071, 0.4867, 0.4408)` and standard deviation
   `(0.2675, 0.2565, 0.2761)`. Both factories select from this table using
-  `data.dataset`. These are approved rounded recipe values, not statistics
+  an explicit `dataset` argument extracted by orchestration from `data.dataset`.
+  These are approved rounded recipe values, not statistics
   computed in this step.
 - Add `DataConfig.crop_padding=4`, a nonnegative strict integer, and
   `horizontal_flip_prob=0.5`, a finite probability in `[0, 1]`.
   Apply the same augmentation settings to every compared model variant.
-- `build_train_transform(*, image_size: int, data: DataConfig) -> v2.Compose`
+- Revised in maintenance: `build_train_transform(*, image_size: int,
+  dataset: Literal["cifar100"], crop_padding: int,
+  horizontal_flip_prob: float) -> v2.Compose`
   uses torchvision v2: convert to an image tensor, randomly crop to the
   explicit image size with configured constant-zero padding, randomly flip
   horizontally, convert uint8 values to float32 in `[0, 1]`, then normalize
   with the selected dataset statistics. The initial CIFAR-100 caller
   supplies `image_size=32` from the baseline model configuration.
-- `build_eval_transform(*, data: DataConfig) -> v2.Compose` converts to an
+- Revised in maintenance:
+  `build_eval_transform(*, dataset: Literal["cifar100"]) -> v2.Compose` converts to an
   image tensor, scales uint8 to float32, and applies the same normalization.
   It preserves spatial size and pixel order, does not augment or consume
   random state, and is shared by validation and final test evaluation.
@@ -487,8 +514,12 @@ Approved at S3.4a, separately from Lightning integration at S3.4b:
 
 Approved at S3.4b:
 
-- `CIFAR100DataModule(*, config: ExperimentConfig, root: Path,
-  split_path: Path)` receives explicit dataset/split paths. It owns no path
+- Revised in maintenance: `CIFAR100DataModule(*, root: Path, split_path: Path,
+  seed: int, image_size: int, in_channels: int, num_classes: int,
+  dataset: Literal["cifar100"], train_size: int, val_size: int, split_seed: int,
+  crop_padding: int, horizontal_flip_prob: float, batch_size: int,
+  num_workers: int, pin_memory: bool, train_drop_last: bool)` receives explicit
+  settings and dataset/split paths, never an experiment config. It owns no path
   defaults, automatic split generation, downloads or model evaluation.
 - `prepare_data()` verifies the existing dataset through the preparation
   helper. `setup("fit")` prepares training and validation subsets;
@@ -499,7 +530,7 @@ Approved at S3.4b:
 - Require model image size 32, three channels and 100 classes for native
   CIFAR-100 integration. Other backbone dimensions remain configurable.
   Check dataset lengths against the official 50000 training / 10000 test
-  counts and the persisted split seed/lengths against `DataConfig`.
+  counts and the persisted split seed/lengths against the supplied settings.
 - Training and validation use independent torchvision training-pool
   instances with their respective approved transforms and persisted subset
   indices. This simple approach duplicates roughly 150 MB of image storage

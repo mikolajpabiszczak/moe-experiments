@@ -1,7 +1,7 @@
+from typing import Literal
+
 import torch
 from torchvision.transforms import v2
-
-from moe_experiments.config.data import DataConfig
 
 _NORMALIZATION: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {
     "cifar100": (
@@ -11,17 +11,25 @@ _NORMALIZATION: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {
 }
 
 
-def _normalization(*, data: DataConfig) -> v2.Normalize:
-    mean, std = _NORMALIZATION[data.dataset]
+def _normalization(*, dataset: Literal["cifar100"]) -> v2.Normalize:
+    mean, std = _NORMALIZATION[dataset]
     return v2.Normalize(mean=mean, std=std)
 
 
-def build_train_transform(*, image_size: int, data: DataConfig) -> v2.Compose:
+def build_train_transform(
+    *,
+    image_size: int,
+    dataset: Literal["cifar100"],
+    crop_padding: int,
+    horizontal_flip_prob: float,
+) -> v2.Compose:
     """Build training augmentation and dataset-specific normalization.
 
     Args:
         image_size: Square crop size; 32 for the native CIFAR-100 baseline.
-        data: Validated dataset, crop padding and horizontal flip settings.
+        dataset: Dataset identifier selecting fixed normalization statistics.
+        crop_padding: Nonnegative constant-zero padding on each image edge.
+        horizontal_flip_prob: Finite horizontal flip probability in `[0, 1]`.
 
     Returns:
         A transform for PIL RGB images or uint8 tensors shaped `(3, H, W)`,
@@ -32,19 +40,19 @@ def build_train_transform(*, image_size: int, data: DataConfig) -> v2.Compose:
     return v2.Compose(
         transforms=[
             v2.ToImage(),
-            v2.RandomCrop(size=image_size, padding=data.crop_padding),
-            v2.RandomHorizontalFlip(p=data.horizontal_flip_prob),
+            v2.RandomCrop(size=image_size, padding=crop_padding),
+            v2.RandomHorizontalFlip(p=horizontal_flip_prob),
             v2.ToDtype(dtype=torch.float32, scale=True),
-            _normalization(data=data),
+            _normalization(dataset=dataset),
         ]
     )
 
 
-def build_eval_transform(*, data: DataConfig) -> v2.Compose:
+def build_eval_transform(*, dataset: Literal["cifar100"]) -> v2.Compose:
     """Build deterministic dataset-specific evaluation normalization.
 
     Args:
-        data: Validated dataset selection; training augmentation is unused.
+        dataset: Dataset identifier selecting fixed normalization statistics.
 
     Returns:
         A transform for PIL RGB images or uint8 tensors shaped `(3, H, W)`,
@@ -56,6 +64,6 @@ def build_eval_transform(*, data: DataConfig) -> v2.Compose:
         transforms=[
             v2.ToImage(),
             v2.ToDtype(dtype=torch.float32, scale=True),
-            _normalization(data=data),
+            _normalization(dataset=dataset),
         ]
     )

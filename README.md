@@ -164,10 +164,19 @@ from moe_experiments.data.transforms import (
 )
 
 train_transform = build_train_transform(
-    image_size=config.model.image_size, data=config.data
+    image_size=config.model.image_size,
+    dataset=config.data.dataset,
+    crop_padding=config.data.crop_padding,
+    horizontal_flip_prob=config.data.horizontal_flip_prob,
 )
-eval_transform = build_eval_transform(data=config.data)
+eval_transform = build_eval_transform(dataset=config.data.dataset)
 ```
+
+Configuration belongs to schemas/loaders and orchestration (CLI commands,
+pipeline assembly and training entry points). Callers extract individual
+validated values, as above; implementations receive required, explicit
+keyword-only settings, never config objects. Recipe defaults and strict scalar
+validation remain in configuration, while components retain operational checks.
 
 Training crops to 32x32 for the baseline after constant-zero padding
 (`data.crop_padding=4`), then flips horizontally with
@@ -193,9 +202,22 @@ from pathlib import Path
 from moe_experiments.data.datamodule import CIFAR100DataModule
 
 data_module = CIFAR100DataModule(
-    config=config,
     root=Path("data/cifar100"),
     split_path=Path("data/splits/cifar100.json"),
+    seed=config.seed,
+    image_size=config.model.image_size,
+    in_channels=config.model.in_channels,
+    num_classes=config.model.num_classes,
+    dataset=config.data.dataset,
+    train_size=config.data.train_size,
+    val_size=config.data.val_size,
+    split_seed=config.data.split_seed,
+    crop_padding=config.data.crop_padding,
+    horizontal_flip_prob=config.data.horizontal_flip_prob,
+    batch_size=config.data.batch_size,
+    num_workers=config.data.num_workers,
+    pin_memory=config.data.pin_memory,
+    train_drop_last=config.data.train_drop_last,
 )
 data_module.prepare_data()  # verification only; never downloads
 data_module.setup(stage="fit")
@@ -207,7 +229,7 @@ These example paths are caller choices, not DataModule defaults. Invalid or
 missing data/split files fail explicitly; there is no automatic download or
 split generation. Native CIFAR-100 requires model image size 32, three
 channels and 100 classes. The persisted split's seed and sizes must match
-the configuration.
+the supplied settings.
 
 Fit setup loads only the training pool, with separate dataset instances for
 training augmentation and deterministic validation transforms.

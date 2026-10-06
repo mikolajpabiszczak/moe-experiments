@@ -3,7 +3,6 @@ import torch
 from torch import Tensor
 from torchvision.transforms import functional as F
 
-from moe_experiments.config.data import DataConfig
 from moe_experiments.data.transforms import (
     build_eval_transform,
     build_train_transform,
@@ -25,11 +24,15 @@ def test_transform_output_shape_dtype_and_device(
     device: torch.device, image: Tensor, training: bool
 ) -> None:
     torch.manual_seed(seed=0)
-    data = DataConfig()
     transform = (
-        build_train_transform(image_size=32, data=data)
+        build_train_transform(
+            image_size=32,
+            dataset="cifar100",
+            crop_padding=4,
+            horizontal_flip_prob=0.5,
+        )
         if training
-        else build_eval_transform(data=data)
+        else build_eval_transform(dataset="cifar100")
     )
     output = transform(image)
 
@@ -46,7 +49,7 @@ def test_eval_matches_manual_cifar100_normalization(
         dtype=torch.uint8,
         device=device,
     )
-    output = build_eval_transform(data=DataConfig(dataset="cifar100"))(image)
+    output = build_eval_transform(dataset="cifar100")(image)
     expected = torch.tensor(
         data=[
             [[(0.0 - 0.5071) / 0.2675, (1.0 - 0.5071) / 0.2675]],
@@ -65,7 +68,7 @@ def test_eval_is_deterministic_and_consumes_no_randomness(
 ) -> None:
     torch.manual_seed(seed=7)
     state = torch.random.get_rng_state().clone()
-    transform = build_eval_transform(data=DataConfig())
+    transform = build_eval_transform(dataset="cifar100")
     first = transform(image)
     second = transform(image)
 
@@ -74,17 +77,25 @@ def test_eval_is_deterministic_and_consumes_no_randomness(
 
 
 def test_disabled_augmentation_matches_eval(image: Tensor) -> None:
-    data = DataConfig(crop_padding=0, horizontal_flip_prob=0.0)
-    train = build_train_transform(image_size=32, data=data)(image)
-    evaluation = build_eval_transform(data=data)(image)
+    train = build_train_transform(
+        image_size=32,
+        dataset="cifar100",
+        crop_padding=0,
+        horizontal_flip_prob=0.0,
+    )(image)
+    evaluation = build_eval_transform(dataset="cifar100")(image)
 
     torch.testing.assert_close(actual=train, expected=evaluation)
 
 
 def test_forced_flip_matches_manual_reversal(image: Tensor) -> None:
-    data = DataConfig(crop_padding=0, horizontal_flip_prob=1.0)
-    train = build_train_transform(image_size=32, data=data)(image)
-    expected = build_eval_transform(data=data)(image.flip(dims=(-1,)))
+    train = build_train_transform(
+        image_size=32,
+        dataset="cifar100",
+        crop_padding=0,
+        horizontal_flip_prob=1.0,
+    )(image)
+    expected = build_eval_transform(dataset="cifar100")(image.flip(dims=(-1,)))
 
     torch.testing.assert_close(actual=train, expected=expected)
 
@@ -103,7 +114,12 @@ def test_train_matches_a_manually_padded_crop_and_flip(
         shape=(3, 1, 1)
     )
     torch.manual_seed(seed=seed)
-    actual = build_train_transform(image_size=32, data=DataConfig())(image)
+    actual = build_train_transform(
+        image_size=32,
+        dataset="cifar100",
+        crop_padding=4,
+        horizontal_flip_prob=0.5,
+    )(image)
     recovered = actual * std + mean
     matched = False
     for row in range(9):
@@ -119,7 +135,12 @@ def test_train_matches_a_manually_padded_crop_and_flip(
 
 
 def test_reseeding_reproduces_training_augmentation(image: Tensor) -> None:
-    transform = build_train_transform(image_size=32, data=DataConfig())
+    transform = build_train_transform(
+        image_size=32,
+        dataset="cifar100",
+        crop_padding=4,
+        horizontal_flip_prob=0.5,
+    )
     torch.manual_seed(seed=17)
     first = transform(image)
     torch.manual_seed(seed=17)
@@ -134,11 +155,15 @@ def test_pil_rgb_input_matches_uint8_tensor(
 ) -> None:
     # PIL is CPU-only; source tensors are created on the selected test device.
     pil = F.to_pil_image(pic=image.cpu(), mode="RGB")
-    data = DataConfig(crop_padding=0, horizontal_flip_prob=0.0)
     transform = (
-        build_train_transform(image_size=32, data=data)
+        build_train_transform(
+            image_size=32,
+            dataset="cifar100",
+            crop_padding=0,
+            horizontal_flip_prob=0.0,
+        )
         if training
-        else build_eval_transform(data=data)
+        else build_eval_transform(dataset="cifar100")
     )
     output = transform(pil)
     expected = transform(image)
