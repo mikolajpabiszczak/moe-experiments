@@ -778,3 +778,25 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   and checks native dimensions; direct split generation checks positive sizes
   totaling 50000. Structured artifacts such as `DataSplit` remain domain objects,
   not config. Existing recipes, CLI commands and experiment behavior are unchanged.
+
+### 2026-10-06 · Implementation · Classification loss before MoE composition
+- **Context:** S4.1, dense training loss.
+- **Observation:** Classification loss consumes raw logits and integer labels
+  and returns scalar batch-mean cross-entropy. The owner approved implementing
+  this alone, without an unused auxiliary-loss parameter or result container.
+- **Evidence / reasoning:** Independent log-sum-exp values, hand-calculated
+  probabilities and the analytical logits gradient define the loss contract.
+  PyTorch provides the numerically stable calculation and autograd.
+- **Consequence:** Compose the MoE auxiliary loss at S6.2, after S5.5 approves
+  per-layer aggregation. Dense loss does not resolve the routing contract.
+
+### 2026-10-06 · Library · Single-dimension jaxtyping strings confuse Ruff
+- **Context:** S4.1 verification, Ruff 0.16.9.
+- **Observation:** Ruff interprets `"B"` inside `Int[Tensor, "B"]` as a
+  Python forward reference, reporting an undefined name and removable quotes.
+  The existing F722 exemption for shape strings does not cover these errors.
+- **Evidence / reasoning:** The lint failure reproduced in an isolated stdin
+  check using `Int64` as well. The owner approved a typed private shape constant
+  rather than line-specific lint exemptions.
+- **Consequence:** Keep the target shape string in a `Final[str]` constant.
+  The runtime shape contract stays unchanged; no check is disabled.

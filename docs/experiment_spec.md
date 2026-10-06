@@ -57,6 +57,25 @@ and do not imply equal wall-clock cost.
   it once on the official test set.
 - Agents run only approved smoke runs; the owner launches full training.
 
+## Classification loss contract
+
+Approved at S4.1:
+
+- `classification_loss(*, logits: Float[Tensor, "B N"],
+  targets: Int[Tensor, "B"]) -> Float[Tensor, ""]` receives raw classification
+  logits and integer class indices, and returns scalar cross-entropy averaged
+  over the batch. Targets are in `[0, N)`; no softmax is applied beforehand.
+- Use PyTorch's numerically stable cross-entropy without class weights or
+  label smoothing. Preserve autograd through logits.
+- Store the target shape string in a typed private constant to avoid Ruff
+  interpreting the single dimension `"B"` as a Python forward reference.
+  This approved notation change preserves the shape contract without lint
+  exemptions.
+- The helper lives in `training/loss.py`. S4.1 implements classification loss
+  only; MoE auxiliary-loss composition remains S6.2, after the per-layer
+  aggregation contract is approved at S5.5. No unused auxiliary-loss argument
+  or speculative result container is introduced.
+
 ## Experiment variants
 
 Ratios below count the two expert/dense linear weight matrices only, ignoring
