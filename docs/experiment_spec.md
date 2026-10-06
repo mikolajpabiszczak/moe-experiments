@@ -76,6 +76,35 @@ Approved at S4.1:
   aggregation contract is approved at S5.5. No unused auxiliary-loss argument
   or speculative result container is introduced.
 
+## Learning-rate schedule contract
+
+Approved at S4.2:
+
+- `build_lr_scheduler(*, optimizer: Optimizer, total_steps: int,
+  warmup_steps: int, min_lr: float) -> LRScheduler` constructs a PyTorch
+  `LambdaLR` using explicit optimizer-update counts, not epochs or minibatches.
+  Require `total_steps > 0` and `0 <= warmup_steps < total_steps`; invalid
+  counts raise `ValueError`. Epoch-to-update conversion belongs to S4.4.
+- The optimizer supplies each parameter group's positive base learning rate
+  `a`; the validated absolute minimum `m` is nonnegative and no greater than
+  any group's base rate. No optimizer settings are changed except scheduled LR.
+- Let `s` be the zero-based index of the upcoming optimizer update, `S` the
+  total updates and `W` the warmup updates. With warmup, updates `s < W`
+  use `a * (s + 1) / W`. The first update is nonzero and the last warmup
+  update reaches the base rate.
+- With warmup, decay updates use
+  `m + (a - m) * (1 + cos(pi * (s - W + 1) / (S - W))) / 2`.
+  The first decay update is below the peak when `m < a`, and the final
+  update uses exactly `m`.
+- Without warmup and with `S > 1`, cosine progress is `s / (S - 1)`:
+  first update at the base rate, last update at the minimum. For `S = 1`,
+  the sole update uses the minimum, prioritizing the final target.
+- Hold the minimum after completion. Call `scheduler.step()` after each
+  optimizer update; scheduler construction prepares the first update's LR.
+- For resumption, reconstruct the optimizer and scheduler using the same
+  base rates and schedule settings, then restore both state dictionaries.
+  The settings remain part of run configuration, not scheduler state.
+
 ## Experiment variants
 
 Ratios below count the two expert/dense linear weight matrices only, ignoring

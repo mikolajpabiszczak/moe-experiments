@@ -800,3 +800,16 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   rather than line-specific lint exemptions.
 - **Consequence:** Keep the target shape string in a `Final[str]` constant.
   The runtime shape contract stays unchanged; no check is disabled.
+
+### 2026-10-06 · Implementation · Schedule the rates used by optimizer updates
+- **Context:** S4.2, linear warmup and cosine decay.
+- **Observation:** The owner approved an optimizer-update clock, positive
+  first warmup rate and a minimum reached on the final update, rather than
+  after training. Without warmup, the first update uses the base rate; a
+  one-update schedule uses the minimum. Completed schedules hold the minimum.
+- **Evidence / reasoning:** Tests use hand-calculated update-rate sequences
+  and analytical AdamW parameter changes, including transition boundaries.
+  State restoration is compared with an uninterrupted schedule.
+- **Consequence:** Call the scheduler after optimizer updates, not after
+  individual accumulated minibatches. Reconstruct its settings before restoring
+  optimizer/scheduler state. Epoch-to-update conversion remains S4.4.

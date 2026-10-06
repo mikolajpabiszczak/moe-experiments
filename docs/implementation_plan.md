@@ -124,7 +124,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 ## Phase 4: Training (dense baseline)
 
 - [x] **S4.1** Loss (cross-entropy; place for the MoE auxiliary loss).
-- [ ] **S4.2** Linear warmup → cosine decay learning-rate schedule.
+- [x] **S4.2** Linear warmup → cosine decay learning-rate schedule.
 - [ ] **S4.3** `LightningModule`: train / validation / test steps, accuracy.
 - [ ] **S4.4** AdamW (lr 3e-4, weight decay 0.05), schedule, gradient clipping
   1.0.
