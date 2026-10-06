@@ -1,3 +1,4 @@
+import math
 from typing import override
 
 import torch
@@ -9,7 +10,7 @@ from moe_experiments.models.router import Top1Router
 
 
 class MoEFFN(nn.Module):
-    """Transform tokens with raw-gated top-1 experts without capacity limits.
+    """Transform tokens with raw-gated top-1 experts and per-expert capacity.
 
     Args:
         d_model: Positive input and output embedding width from validated
@@ -20,6 +21,9 @@ class MoEFFN(nn.Module):
             configuration.
         dropout: Probability in [0, 1] from validated configuration, applied
             by each expert after GELU and after its output linear map.
+        capacity_factor: Positive finite multiplier from validated
+            configuration for capacity ceil(B * L / num_experts * factor).
+            Applied in both training and evaluation.
     """
 
     def __init__(
@@ -29,8 +33,10 @@ class MoEFFN(nn.Module):
         num_experts: int,
         expert_hidden_dim: int,
         dropout: float,
+        capacity_factor: float,
     ) -> None:
         super().__init__()
+        self.capacity_factor = capacity_factor
         self.router = Top1Router(d_model=d_model, num_experts=num_experts)
         self.experts = ExpertBank(
             d_model=d_model,
@@ -49,8 +55,10 @@ class MoEFFN(nn.Module):
 
         Returns:
             Transformed tokens shaped (B, L, D) in original token order.
-            Every token executes one expert without capacity limits or
-            dropping. No normalization, residual or auxiliary loss is added.
+            Each expert retains at most ceil(B * L / num_experts *
+            capacity_factor) tokens, prioritizing highest raw gates and then
+            earliest token positions on exact ties. Overflow returns zero.
+            No normalization, residual or auxiliary loss is added.
 
         Raises:
             ValueError: If the input embedding width differs from d_model.
@@ -60,11 +68,25 @@ class MoEFFN(nn.Module):
         indices = indices.reshape(shape=(-1,))  # (T,)
         gates = gates.reshape(shape=(-1,))  # (T,)
         output = torch.zeros_like(input=tokens)
+        capacity = math.ceil(
+            tokens.shape[0] / len(self.experts) * self.capacity_factor
+        )
 
         for index, expert in enumerate(self.experts):
             positions = (indices == index).nonzero(as_tuple=True)[0]
             if positions.numel() == 0:
                 continue
+            if positions.numel() > capacity:
+                # Stable sorting preserves original positions on equal gates.
+                ranking = torch.argsort(
+                    input=gates.index_select(dim=0, index=positions),
+                    dim=0,
+                    descending=True,
+                    stable=True,
+                )
+                positions = positions.index_select(
+                    dim=0, index=ranking[:capacity]
+                )
 
             selected = tokens.index_select(
                 dim=0, index=positions
@@ -76,7 +98,7 @@ class MoEFFN(nn.Module):
             weights = gates.index_select(dim=0, index=positions).unsqueeze(
                 dim=-1
             )  # (selected_tokens, 1)
-            # Each original position receives exactly one gated expert output.
+            # Only retained positions receive outputs; overflow stays zero.
             output = output.index_add(
                 dim=0, index=positions, source=weights * transformed
             )

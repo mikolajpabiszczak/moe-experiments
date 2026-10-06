@@ -169,9 +169,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     identical-expert formula, selective expert gradients, analytical task-loss
     router gradients, token order, uncapped routing and dropout; 100% MoE
     statement coverage and 160 model regression cases on CPU.
-- [ ] **S5.4** Capacity factor, token dropping and overflow handling.
-  - Open: what a dropped token outputs (zero FFN output, i.e. residual only,
-    or something else).
+- [x] **S5.4** Capacity factor, token dropping and overflow handling.
+  - Approved: capacity ceil(T / E * capacity_factor) in training and
+    evaluation; highest raw gates retained, ties by original token position.
+    Overflow produces zero FFN output without expert execution or
+    renormalization. Future rerouting needs a separately approved contract.
+  - Verified: 43 MoE cases on CPU and MPS, exact capacity/rounding, confidence
+    and tie selection, capped output/backward reference, dropped-token
+    gradients and residual preservation; 100% MoE statement coverage and
+    223 model/config regression cases on CPU.
 - [ ] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
   - Test router gradients from the auxiliary loss separately from task loss.
 

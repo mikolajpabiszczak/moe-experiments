@@ -47,8 +47,10 @@ class MoEConfig(BaseModel):
             "Positive finite multiplier for per-expert token capacity. "
             "For top-1 routing, capacity is "
             "ceil(T / num_experts * capacity_factor), where T is the "
-            "batch's total token count. Applied when capacity handling "
-            "is enabled."
+            "batch's total token count. Applied in training and evaluation. "
+            "Overloaded experts retain the highest selected probabilities, "
+            "breaking ties by original token position; overflow tokens "
+            "produce zero FFN output."
         ),
     )
     aux_loss_weight: float = Field(

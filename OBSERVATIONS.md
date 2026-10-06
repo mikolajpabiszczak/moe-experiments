@@ -1157,3 +1157,18 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   test comment. Expected values and assertions remained unchanged.
 - **Consequence:** Use floating-point 0/1 indicators in the derivative formula.
   All 160 model cases pass on CPU, and all 25 MoE cases pass on MPS.
+
+### 2026-10-06 · Architecture · Confidence-ranked capacity with zero overflow
+- **Context:** S5.4 Plan gate.
+- **Observation:** The owner approved highest-gate retention per expert,
+  earliest flattened-position tie breaking and zero FFN output for overflow.
+  Capacity applies in training and evaluation. Future rerouting is desired.
+- **Evidence / reasoning:** Confidence ranking prioritizes stronger router
+  assignments rather than earlier tokens except on exact ties. Zero output
+  skips only the expert transformation, not the surrounding residual or token.
+  Rerouting would change preferred-expert selection and require new allocation
+  and gate-weighting decisions.
+- **Consequence:** Retain at most `ceil(T / E * capacity_factor)` tokens per
+  expert without gate renormalization. Existing no-dropping tests explicitly
+  use factor E, giving capacity T. Rerouting remains separately approved
+  future work; auxiliary-loss treatment of overflow remains S5.5.

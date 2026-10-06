@@ -11,8 +11,8 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration, top-1 routing, independent experts and uncapped MoE FFN
-dispatch exist; capacity handling and MoE model integration are not implemented.
+check. MoE configuration, top-1 routing, independent experts and capacity-limited
+MoE FFN dispatch exist; MoE model integration is not implemented.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -537,16 +537,31 @@ routing or combination logic. Registration, device movement, train/eval
 propagation and state dictionaries use standard PyTorch module behavior.
 
 `MoEFFN(*, d_model: int, num_experts: int, expert_hidden_dim: int,
-dropout: float)` registers `router: Top1Router` and `experts: ExpertBank`.
+dropout: float, capacity_factor: float)` registers `router: Top1Router` and
+`experts: ExpertBank`.
 `forward(x=...)` maps already-normalized `(B, L, D)` tokens to a single tensor
 of the same shape. Flatten `T = B * L` tokens, gather each expert's selected
 tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
 selected probabilities and scatter back into original token order. Skip
-experts with no assignments. Every token executes exactly one expert, without
-capacity limits or dropping. Noncontiguous inputs are supported. Width errors
+experts with no assignments. Noncontiguous inputs are supported. Width errors
 propagate from the router. The module adds no normalization, residual,
 auxiliary loss, metrics or retained routing state. Expert dropout follows the
 existing FFN contract.
+
+For top-1 routing, each expert retains at most
+`C = ceil(T / E * capacity_factor)` tokens, with default factor 1.25. This rule
+applies in both training and evaluation. For overloaded experts, keep the
+highest raw selected probabilities; exact ties favor the earliest flattened
+batch/token positions. Ranking is discrete and has no gradient. Retained
+tokens keep their original raw gates without renormalization. Overflow tokens
+are not executed by an expert and return exactly zero FFN output, leaving the
+surrounding Transformer residual unchanged. They contribute no task-loss
+gradient through this FFN. A factor at least E gives capacity at least T and
+preserves no-dropping behavior. Positive factors below one remain valid.
+
+The owner intends to implement overflow rerouting in a future, separately
+approved step. Fallback selection, allocation order, gate weighting and
+exhausted-capacity behavior remain undecided; no rerouting occurs initially.
 
 Initially, routing has no added noise in training or evaluation. The owner
 intends to implement noisy routing in a future, separately approved step;
@@ -554,8 +569,6 @@ its distribution, magnitude and train/evaluation policy remain undecided.
 
 Additional decisions remain open at their Plan gates:
 
-- S5.4: overflow selection policy and dropped-token output. Top-1 capacity factor
-  is 1.25, with `C = ceil(T / E * 1.25)`, `T = B * L`.
 - S5.5: capacity interaction with load statistics and per-layer loss aggregation.
   Per-layer balance formula: `E * sum_i(f_i * P_i)`, where `f_i` is routed-token
   fraction and `P_i` mean softmax probability for expert i; both are 1/E at balance.
