@@ -9,6 +9,7 @@ import pytest
 import torch
 from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Callback, Trainer
+from lightning.pytorch.loggers import Logger
 from torch import Tensor
 from torch.utils.data import DataLoader, TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
@@ -84,6 +85,8 @@ def make_trainer(
     accumulate_grad_batches: int = 1,
     gradient_clip_val: float = 1.0,
     callbacks: list[Callback] | None = None,
+    logger: Logger | bool = False,
+    log_every_n_steps: int | None = None,
 ) -> Trainer:
     with warnings.catch_warnings(record=True) as caught:
         if device.type == "cpu":
@@ -102,7 +105,8 @@ def make_trainer(
             gradient_clip_algorithm="norm",
             callbacks=callbacks,
             num_sanity_val_steps=0,
-            logger=False,
+            logger=logger,
+            log_every_n_steps=log_every_n_steps,
             enable_checkpointing=False,
             enable_progress_bar=False,
             enable_model_summary=False,

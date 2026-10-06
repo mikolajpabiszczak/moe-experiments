@@ -924,3 +924,56 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Direct inference after Trainer teardown must align model
   and input devices explicitly. The 20-update limit and 50% loss-drop criterion
   remain unchanged.
+
+### 2026-10-06 · Implementation · Native MLflow logging with explicit storage
+- **Context:** S4.5, dense training tracking; test runs use temporary local
+  SQLite databases and artifact directories, not experiment results.
+- **Observation:** The owner approved Lightning's native MLflow logger,
+  synchronous metric writes, explicit artifact-location checks and a complete
+  JSON configuration artifact. Read-only git commands record HEAD and dirty
+  state, including untracked non-ignored files. Native LearningRateMonitor
+  sampling follows Trainer cadence rather than promising one record per update.
+- **Evidence / reasoning:** Nine tracking cases pass on CPU and MPS. A real
+  two-epoch fit compares retrieved loss/accuracy with independent per-example
+  log-sum-exp and argmax references, including unequal batches and accumulation.
+  LR history agrees with rates observed before optimizer updates. Successful
+  fits finish their runs; a real model-input error marks its run failed.
+  The 63-case training suite passes on CPU. A focused retrieval check preserves
+  a 416-character configuration value and verifies relative paths, spaces and
+  canonical macOS symlink resolution.
+- **Consequence:** Full configuration is retrieved by run ID and
+  `config/resolved.json`, not reconstructed from flattened parameter strings.
+  Experiments cannot silently reuse another artifact location. CLI wiring and
+  checkpoint artifacts remain later steps; no official test data is used.
+
+### 2026-10-06 · Library · Native JSON alias for checked tracking payloads
+- **Context:** S4.5 public payload typing and test collection.
+- **Observation:** Pydantic's JsonValue is a typing_extensions.TypeAliasType.
+  Beartype 0.22.9 fails while decorating this alias on Python 3.14, asserting
+  that it is not a native PEP 695 alias. A native recursive alias covering the
+  same JSON primitives, lists and dictionaries works with the runtime hook.
+  Ty also flags MLflow's conditional MlflowClient re-export as possibly absent.
+- **Evidence / reasoning:** The first run failed on the missing tracking
+  module. After implementation, collection failed inside beartype before any
+  tests ran. A focused runtime probe confirmed the native alias works; tests
+  then collected. Importing MlflowClient from its defining public module
+  resolves the type diagnostic without ignores.
+- **Consequence:** The owner approved the native JsonValue alias in the
+  tracking module. Runtime checking remains enabled and no dependency or
+  suppression is introduced. Trainer logging cadence is passed through its
+  constructor, not assigned as an undeclared attribute.
+
+### 2026-10-06 · Library · MLflow SQLite initialization uses deprecated noload
+- **Context:** S4.5 real SQLite integration; MLflow 3.16.1, SQLAlchemy 2.1.1.
+- **Observation:** MLflow's SqlMCPAccessEndpoint relationship uses
+  `lazy="noload"`. SQLAlchemy emits SADeprecationWarning while MLflow initializes
+  its models through `sql_trace_metrics_utils`; warnings-as-errors interrupts
+  mapper initialization and causes subsequent initialization errors.
+- **Evidence / reasoning:** Six tracking cases failed and three invalid-input
+  cases passed. A temporary SQLite probe identified the exact warning text,
+  category and MLflow source. The owner approved a tracking-test-only capture
+  that asserts all three, after which all nine cases pass on both devices.
+- **Consequence:** No production warning suppression, global filter or
+  dependency change. Unrelated warnings still fail. Revisit the narrow
+  compatibility allowance when MLflow removes the deprecated relationship
+  strategy.

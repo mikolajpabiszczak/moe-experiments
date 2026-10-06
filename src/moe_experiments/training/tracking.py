@@ -1,0 +1,116 @@
+import subprocess
+from pathlib import Path
+
+from lightning.pytorch.loggers import MLFlowLogger
+from mlflow.tracking.client import MlflowClient
+
+type JsonValue = (
+    str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
+)
+
+
+def _git_output(*, repository_path: Path, arguments: list[str]) -> str:
+    return subprocess.run(
+        args=[
+            "git",
+            "--no-pager",
+            "-C",
+            str(object=repository_path),
+            *arguments,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def build_mlflow_logger(
+    *,
+    database_path: Path,
+    artifact_root: Path,
+    experiment_name: str,
+    run_name: str,
+    repository_path: Path,
+    resolved_config: dict[str, JsonValue],
+) -> MLFlowLogger:
+    """Start a local MLflow run with resolved configuration and git provenance.
+
+    Args:
+        database_path: Explicit SQLite metadata file. Relative paths resolve
+            against the caller's working directory; parents are created.
+        artifact_root: Explicit local experiment artifact directory, resolved
+            against the caller's working directory and created as needed.
+        experiment_name: Named experiment to create or reuse with the same
+            artifact location.
+        run_name: Descriptive label for a new run, not a path selector.
+        repository_path: Repository directory for read-only commit and status
+            queries. Untracked non-ignored files count as dirty.
+        resolved_config: Complete JSON-compatible configuration payload to
+            preserve as the run's `config/resolved.json` artifact.
+
+    Returns:
+        Lightning's native logger for the new run, with synchronous metric
+        writes and automatic checkpoint artifact logging disabled.
+
+    Raises:
+        ValueError: If an existing experiment uses another artifact location.
+        IsADirectoryError: If database_path points to a directory.
+        OSError: If storage paths cannot be created or git cannot be executed.
+        subprocess.CalledProcessError: If git cannot resolve the repository,
+            its HEAD commit or its status.
+        MlflowException: If MLflow rejects experiment, run or artifact writes.
+    """
+    commit = _git_output(
+        repository_path=repository_path, arguments=["rev-parse", "HEAD"]
+    )
+    dirty = bool(
+        _git_output(
+            repository_path=repository_path,
+            arguments=["status", "--porcelain=v1", "--untracked-files=all"],
+        )
+    )
+    database_path = database_path.resolve()
+    artifact_root = artifact_root.resolve()
+    if database_path.is_dir():
+        raise IsADirectoryError(
+            f"Database path is a directory: {database_path}"
+        )
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    tracking_uri = f"sqlite:///{database_path}"
+    artifact_uri = artifact_root.as_uri()
+    client = MlflowClient(tracking_uri=tracking_uri)
+    experiment = client.get_experiment_by_name(name=experiment_name)
+    if experiment is None:
+        experiment_id = client.create_experiment(
+            name=experiment_name, artifact_location=artifact_uri
+        )
+    else:
+        if experiment.artifact_location != artifact_uri:
+            raise ValueError(
+                f"Experiment {experiment_name!r} artifact location "
+                f"{experiment.artifact_location!r} does not match "
+                f"{artifact_uri!r}"
+            )
+        experiment_id = experiment.experiment_id
+    run = client.create_run(
+        experiment_id=experiment_id,
+        run_name=run_name,
+        tags={
+            "git_commit": commit,
+            "git_dirty": "true" if dirty else "false",
+        },
+    )
+    client.log_dict(
+        run_id=run.info.run_id,
+        dictionary=resolved_config,
+        artifact_file="config/resolved.json",
+    )
+    return MLFlowLogger(
+        experiment_name=experiment_name,
+        tracking_uri=tracking_uri,
+        artifact_location=artifact_uri,
+        run_id=run.info.run_id,
+        synchronous=True,
+        log_model=False,
+    )

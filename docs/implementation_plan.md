@@ -128,7 +128,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 - [x] **S4.3** `LightningModule`: train / validation / test steps, accuracy.
 - [x] **S4.4** AdamW (lr 3e-4, weight decay 0.05), schedule, gradient clipping
   1.0.
-- [ ] **S4.5** MLflow logging (config, git commit, dirty-tree flag, metrics).
+- [x] **S4.5** MLflow logging (config, git commit, dirty-tree flag, metrics).
 - [ ] **S4.6** Training entry point (typer CLI with `--config`).
 - [ ] **S4.7** Smoke run on a tiny subset: trains, logs, saves a checkpoint.
 

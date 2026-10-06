@@ -66,6 +66,63 @@ artifact proxy.
 Train and evaluation targets will be added alongside their stage
 implementations; there is no runnable training pipeline yet.
 
+### Dense training tracking
+
+The training tracking helper starts a new MLflow run with explicit local
+storage and read-only git provenance:
+
+```python
+from pathlib import Path
+
+from lightning.pytorch.callbacks import LearningRateMonitor
+
+from moe_experiments.training.tracking import build_mlflow_logger
+
+tracking_logger = build_mlflow_logger(
+    database_path=Path("mlflow/mlflow.db"),
+    artifact_root=Path("mlflow/artifacts"),
+    experiment_name="cifar100-comparison",
+    run_name=config.name,
+    repository_path=Path("."),
+    resolved_config=config.model_dump(mode="json"),
+)
+lr_monitor = LearningRateMonitor(logging_interval="step")
+```
+
+These paths and labels are caller choices, not Python defaults. Relative
+paths resolve from the caller's working directory. Reusing an experiment
+requires its artifact location to match; a mismatch raises rather than silently
+sending files to an older location. Each helper call creates a distinct run.
+
+Pass `tracking_logger` as the Trainer's `logger` and include `lr_monitor` in
+its callbacks. Lightning writes the existing epoch loss/accuracy metrics and
+finalizes successful or failed training runs. LR sampling follows the Trainer's
+logging cadence; it is not guaranteed to produce exactly one record per
+optimizer update. Metric writes are synchronous. Automatic checkpoint artifact
+logging is disabled until checkpoint-stage integration.
+
+The full resolved configuration is stored as `config/resolved.json`, not
+flattened or truncated parameter strings. Tags `git_commit` and `git_dirty`
+record HEAD and whether staged, unstaged or untracked non-ignored changes
+existed when the helper was called. Missing git provenance and storage/tracking
+errors propagate; no placeholder commit or fallback store is used.
+
+Retrieve configuration through MLflow rather than its internal folder layout:
+
+```python
+client = tracking_logger.experiment
+run_id = tracking_logger.run_id
+if run_id is None:
+    raise RuntimeError("MLflow run was not initialized")
+downloaded_path = client.download_artifacts(
+    run_id=run_id,
+    path="config/resolved.json",
+)
+```
+
+Training CLI and Task wiring remain for S4.6; this helper does not construct a
+model, load data, train or evaluate the official test set.
+
 ### Download and verify the official dataset
 
 The following command downloads the official CIFAR-100 archive, containing

@@ -688,6 +688,50 @@ Approved at S3.4b:
 
 ## Tracking
 
+### Dense training logging contract
+
+Approved at S4.5:
+
+- `build_mlflow_logger(*, database_path: Path, artifact_root: Path,
+  experiment_name: str, run_name: str, repository_path: Path,
+  resolved_config: dict[str, JsonValue]) -> MLFlowLogger` constructs Lightning's
+  native MLflow logger. The JSON dictionary is the resolved configuration
+  artifact payload, not a settings container used to construct training code.
+- `JsonValue` is a native recursive Python alias for JSON primitives, lists
+  and string-keyed dictionaries. The owner approved it after beartype failed
+  to decorate the equivalent Pydantic alias on Python 3.14; no runtime-checking
+  exemption is introduced.
+- Resolve explicitly supplied storage paths against the caller's working
+  directory before building an SQLite tracking URI and local artifact URI.
+  Create storage parents as needed; no storage paths are inferred from names
+  or environment variables.
+- Create or reuse the named experiment with its explicit artifact location.
+  Reject a different artifact location on an existing experiment rather than
+  silently sending artifacts elsewhere. Every helper call starts a new run.
+- Log the full JSON payload as `config/resolved.json`, preserving nested
+  values, lists and nulls. Do not replace it with flattened, stringified or
+  truncated hyperparameters.
+- Record `git_commit` and lowercase `git_dirty` (`true` or `false`) run tags
+  from read-only git commands against the explicit repository path. Dirty
+  includes staged, unstaged and untracked non-ignored files. Missing repository
+  or commit information fails explicitly, without placeholder provenance.
+- Enable synchronous metric writes and leave automatic checkpoint artifact
+  logging disabled. Lightning forwards the module's existing epoch metrics
+  and finalizes successful/failed training runs through its native logger.
+- Use the native `LearningRateMonitor(logging_interval="step")` when assembling
+  the Trainer. LR sampling follows Trainer logging cadence, not a guarantee
+  of exactly one artifact-store metric record per optimizer update.
+- Tests use real local SQLite/artifact storage, tiny ViTs and tensor datasets.
+  Compare config retrieval, git provenance and independently computed metrics;
+  do not manufacture repository commits or introduce tracking doubles.
+- Approved compatibility allowance: tracking tests capture only SQLAlchemy's
+  exact `noload` strategy deprecation from MLflow's `sql_trace_metrics_utils`
+  initialization, asserting its text, category and source. Production behavior
+  and global warning policy remain unchanged; revisit when MLflow removes
+  this deprecated relationship strategy.
+- CLI/Task wiring remains S4.6. Checkpoint artifacts, MoE metrics and official
+  test evaluation remain in their corresponding later steps.
+
 ### Pipeline and local artifact contract
 
 Approved at S3.1:

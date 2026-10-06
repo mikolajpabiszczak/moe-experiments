@@ -1,0 +1,407 @@
+import json
+import math
+import re
+import subprocess
+import warnings
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Literal, override
+
+import pytest
+import torch
+from lightning.pytorch import Callback, LightningModule, Trainer
+from lightning.pytorch.callbacks import LearningRateMonitor
+from lightning.pytorch.loggers import MLFlowLogger
+from mlflow.tracking.client import MlflowClient
+from torch import Tensor
+from torch.optim import Optimizer
+from torch.utils.data import DataLoader, TensorDataset
+
+from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.training.module import ClassificationModule
+from moe_experiments.training.tracking import JsonValue, build_mlflow_logger
+from tests.training.conftest import (
+    loader_advisory,
+    make_loader,
+    make_trainer,
+)
+
+_REPOSITORY_PATH: Path = Path(__file__).resolve().parents[2]
+_SQLALCHEMY_DEPRECATION: str = (
+    "The ``noload`` loader strategy is deprecated and will be removed "
+    "in a future release.  This option produces incorrect results by "
+    "returning ``None`` for related items. (deprecated since: 2.1) "
+    "(This warning originated from the `configure_mappers()` process, "
+    "which was invoked automatically in response to a user-initiated "
+    "operation.)"
+)
+
+
+@pytest.fixture(autouse=True)
+def capture_sqlalchemy_deprecation() -> Iterator[None]:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filterwarnings(
+            action="always",
+            message=f"{re.escape(pattern=_SQLALCHEMY_DEPRECATION)}$",
+            category=DeprecationWarning,
+            module=r"mlflow\.store\.tracking\.utils\.sql_trace_metrics_utils$",
+        )
+        yield
+    for warning in caught:
+        assert warning.category.__module__ == "sqlalchemy.exc"
+        assert warning.category.__name__ == "SADeprecationWarning"
+        assert str(warning.message) == _SQLALCHEMY_DEPRECATION
+        assert warning.filename.endswith(
+            "/mlflow/store/tracking/utils/sql_trace_metrics_utils.py"
+        )
+
+
+@pytest.fixture
+def resolved_config() -> dict[str, JsonValue]:
+    return ExperimentConfig(name="tracking-test", seed=3).model_dump(
+        mode="json"
+    )
+
+
+def make_logger(
+    *,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    run_name: str = "dense-seed-3",
+) -> MLFlowLogger:
+    return build_mlflow_logger(
+        database_path=tmp_path / "metadata" / "mlflow.db",
+        artifact_root=tmp_path / "artifact files",
+        experiment_name="dense-comparison",
+        run_name=run_name,
+        repository_path=_REPOSITORY_PATH,
+        resolved_config=resolved_config,
+    )
+
+
+def get_run_id(*, logger: MLFlowLogger) -> str:
+    run_id = logger.run_id
+    assert isinstance(run_id, str)
+    return run_id
+
+
+class TrackingReference(Callback):
+    def __init__(self) -> None:
+        self.rates: list[float] = []
+        self.expected: dict[str, list[tuple[float, float]]] = {
+            "train": [],
+            "val": [],
+        }
+        self._samples: dict[str, list[tuple[float, int]]] = {
+            "train": [],
+            "val": [],
+        }
+
+    def _record(
+        self,
+        *,
+        module: LightningModule,
+        batch: Sequence[Tensor],
+        stage: Literal["train", "val"],
+    ) -> None:
+        assert isinstance(module, ClassificationModule)
+        images, targets = batch
+        with torch.no_grad():
+            rows = module(x=images).cpu().tolist()
+        for row, target in zip(rows, targets.cpu().tolist(), strict=True):
+            largest = max(row)
+            loss = (
+                largest
+                + math.log(sum(math.exp(value - largest) for value in row))
+                - row[target]
+            )
+            correct = int(max(range(len(row)), key=row.__getitem__) == target)
+            self._samples[stage].append((loss, correct))
+
+    def _finish_epoch(self, *, stage: Literal["train", "val"]) -> None:
+        samples = self._samples[stage]
+        count = len(samples)
+        self.expected[stage].append(
+            (
+                math.fsum(loss for loss, _ in samples) / count,
+                sum(correct for _, correct in samples) / count,
+            )
+        )
+        self._samples[stage] = []
+
+    @override
+    def on_train_batch_start(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Sequence[Tensor],
+        batch_idx: int,
+    ) -> None:
+        self._record(module=pl_module, batch=batch, stage="train")
+
+    @override
+    def on_validation_batch_start(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Sequence[Tensor],
+        batch_idx: int,
+        dataloader_idx: int = 0,
+    ) -> None:
+        self._record(module=pl_module, batch=batch, stage="val")
+
+    @override
+    def on_before_optimizer_step(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        optimizer: Optimizer,
+    ) -> None:
+        self.rates.append(float(optimizer.param_groups[0]["lr"]))
+
+    @override
+    def on_train_epoch_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
+        self._finish_epoch(stage="train")
+
+    @override
+    def on_validation_epoch_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
+        self._finish_epoch(stage="val")
+
+
+def test_config_artifact_and_explicit_storage(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    run_id = get_run_id(logger=logger)
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
+    )
+    run = client.get_run(run_id=run_id)
+    experiment = client.get_experiment(experiment_id=run.info.experiment_id)
+    assert (
+        experiment.artifact_location == (tmp_path / "artifact files").as_uri()
+    )
+    assert run.data.tags["mlflow.runName"] == "dense-seed-3"
+    assert run.info.status == "RUNNING"
+    assert (tmp_path / "metadata" / "mlflow.db").is_file()
+
+    destination = tmp_path / "retrieved"
+    destination.mkdir()
+    downloaded = client.download_artifacts(
+        run_id=run_id,
+        path="config/resolved.json",
+        dst_path=str(object=destination),
+    )
+    assert Path(downloaded).is_relative_to(destination)
+    assert json.loads(s=Path(downloaded).read_text(encoding="utf-8")) == (
+        resolved_config
+    )
+    logger.finalize(status="success")
+    assert client.get_run(run_id=run_id).info.status == "FINISHED"
+
+
+def test_git_provenance_matches_read_only_git(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    commit = subprocess.check_output(
+        args=[
+            "git",
+            "-C",
+            str(object=_REPOSITORY_PATH),
+            "rev-parse",
+            "HEAD",
+        ],
+        text=True,
+    ).strip()
+    status = subprocess.check_output(
+        args=[
+            "git",
+            "-C",
+            str(object=_REPOSITORY_PATH),
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+        ],
+        text=True,
+    )
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    run_id = get_run_id(logger=logger)
+    tags = logger.experiment.get_run(run_id=run_id).data.tags
+    assert tags["git_commit"] == commit
+    assert tags["git_dirty"] == ("true" if status else "false")
+    logger.finalize(status="success")
+
+
+def test_reuses_experiment_but_creates_distinct_runs(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    first = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    first_run = first.experiment.get_run(run_id=get_run_id(logger=first))
+    first.finalize(status="success")
+    second = make_logger(
+        tmp_path=tmp_path,
+        resolved_config=resolved_config,
+        run_name="dense-seed-4",
+    )
+    second_run = second.experiment.get_run(run_id=get_run_id(logger=second))
+    assert first_run.info.experiment_id == second_run.info.experiment_id
+    assert first_run.info.run_id != second_run.info.run_id
+    assert second_run.data.tags["mlflow.runName"] == "dense-seed-4"
+    second.finalize(status="success")
+
+
+def test_rejects_existing_experiment_artifact_mismatch(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    experiment_id = logger.experiment_id
+    assert isinstance(experiment_id, str)
+    logger.finalize(status="success")
+
+    with pytest.raises(ValueError, match="artifact location"):
+        build_mlflow_logger(
+            database_path=tmp_path / "metadata" / "mlflow.db",
+            artifact_root=tmp_path / "different-artifacts",
+            experiment_name="dense-comparison",
+            run_name="must-not-start",
+            repository_path=_REPOSITORY_PATH,
+            resolved_config=resolved_config,
+        )
+    assert (
+        len(logger.experiment.search_runs(experiment_ids=[experiment_id])) == 1
+    )
+
+
+def test_rejects_non_repository_without_placeholder_provenance(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        build_mlflow_logger(
+            database_path=tmp_path / "mlflow.db",
+            artifact_root=tmp_path / "artifacts",
+            experiment_name="dense-comparison",
+            run_name="must-not-start",
+            repository_path=tmp_path,
+            resolved_config=resolved_config,
+        )
+
+
+@pytest.mark.parametrize(
+    argnames="blocked_path", argvalues=["database", "artifacts"]
+)
+def test_invalid_storage_fails_explicitly(
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    blocked_path: str,
+) -> None:
+    database = tmp_path / "mlflow.db"
+    artifacts = tmp_path / "artifacts"
+    if blocked_path == "database":
+        database.mkdir()
+    else:
+        artifacts.write_text(data="not a directory", encoding="utf-8")
+    with pytest.raises(
+        IsADirectoryError if blocked_path == "database" else FileExistsError
+    ):
+        build_mlflow_logger(
+            database_path=database,
+            artifact_root=artifacts,
+            experiment_name="dense-comparison",
+            run_name="must-not-start",
+            repository_path=_REPOSITORY_PATH,
+            resolved_config=resolved_config,
+        )
+
+
+def test_fit_logs_reference_metrics_and_actual_learning_rates(
+    module: ClassificationModule,
+    device: torch.device,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+) -> None:
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    run_id = get_run_id(logger=logger)
+    reference = TrackingReference()
+    trainer = make_trainer(
+        device=device,
+        tmp_path=tmp_path,
+        epochs=2,
+        accumulate_grad_batches=2,
+        callbacks=[
+            reference,
+            LearningRateMonitor(logging_interval="step"),
+        ],
+        logger=logger,
+        log_every_n_steps=1,
+    )
+    loader = make_loader(device=device, labels=[0, 0, 0, 1, 2, 1, 2])
+    with loader_advisory(stage="train"):
+        trainer.fit(
+            model=module, train_dataloaders=loader, val_dataloaders=loader
+        )
+
+    client = logger.experiment
+    for stage in ("train", "val"):
+        for index, name in enumerate(iterable=("loss", "accuracy")):
+            history = client.get_metric_history(
+                run_id=run_id, key=f"{stage}_{name}"
+            )
+            assert len(history) == 2
+            torch.testing.assert_close(
+                actual=torch.tensor(
+                    data=[record.value for record in history], device=device
+                ),
+                expected=torch.tensor(
+                    data=[
+                        values[index] for values in reference.expected[stage]
+                    ],
+                    device=device,
+                ),
+            )
+            assert history[0].step < history[1].step
+    rates = client.get_metric_history(run_id=run_id, key="lr-AdamW")
+    assert rates
+    assert len(reference.rates) == trainer.global_step == 4
+    for record in rates:
+        assert record.value == pytest.approx(reference.rates[record.step])
+    assert client.get_run(run_id=run_id).info.status == "FINISHED"
+    assert not client.get_metric_history(run_id=run_id, key="test_accuracy")
+    assert {
+        artifact.path for artifact in client.list_artifacts(run_id=run_id)
+    } == {"config"}
+
+
+def test_training_error_marks_run_failed(
+    module: ClassificationModule,
+    device: torch.device,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+) -> None:
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    run_id = get_run_id(logger=logger)
+    trainer = make_trainer(
+        device=device,
+        tmp_path=tmp_path,
+        epochs=2,
+        logger=logger,
+        log_every_n_steps=1,
+    )
+    loader = DataLoader(
+        dataset=TensorDataset(
+            torch.zeros(size=(3, 1, 4, 4), device=device),
+            torch.zeros(size=(3,), dtype=torch.long, device=device),
+        ),
+        batch_size=3,
+    )
+    with (
+        loader_advisory(stage="train"),
+        pytest.raises(ValueError, match="Expected channels 3, got 1"),
+    ):
+        trainer.fit(
+            model=module, train_dataloaders=loader, val_dataloaders=loader
+        )
+    assert logger.experiment.get_run(run_id=run_id).info.status == "FAILED"
