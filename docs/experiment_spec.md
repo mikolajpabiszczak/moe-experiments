@@ -391,6 +391,10 @@ dictionaries through a native recursive alias.
   mismatches rather than silently using older storage. Each call starts a new run.
 - Preserve the full nested config as `config/resolved.json`, not flattened,
   stringified or truncated parameter strings.
+- If configuration upload or logger construction fails after run creation,
+  terminate the run as `FAILED` and re-raise the original exception. If
+  termination also fails, report that cleanup error through Loguru without
+  replacing the initialization exception.
 - Read-only git commands record `git_commit` and lowercase `git_dirty`
   (`true`/`false`); staged, unstaged and untracked non-ignored files count.
   Missing repository/HEAD or storage/tracking errors propagate without fallback.
@@ -454,6 +458,9 @@ The following narrow dependency-boundary permissions remain approved:
 - Separately approved data-loading smoke checks may read a few train/validation
   batches from already downloaded owner data and an explicit temporary split;
   they do not download, train or load official-test images.
+- Tracking initialization regression tests may inject failures only at
+  configuration upload, logger construction and run termination. SQLite storage,
+  experiment/run creation and status retrieval remain real.
 
 Compatibility allowances do not weaken the global warnings-as-errors policy:
 

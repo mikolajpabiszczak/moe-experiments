@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 from lightning.pytorch.loggers import MLFlowLogger
+from loguru import logger
 from mlflow.tracking.client import MlflowClient
 
 type JsonValue = (
@@ -34,6 +35,9 @@ def build_mlflow_logger(
     resolved_config: dict[str, JsonValue],
 ) -> MLFlowLogger:
     """Start a local MLflow run with resolved configuration and git provenance.
+
+    Initialization errors after run creation mark the run failed. If cleanup
+    also fails, log that error without replacing the original exception.
 
     Args:
         database_path: Explicit SQLite metadata file. Relative paths resolve
@@ -101,16 +105,28 @@ def build_mlflow_logger(
             "git_dirty": "true" if dirty else "false",
         },
     )
-    client.log_dict(
-        run_id=run.info.run_id,
-        dictionary=resolved_config,
-        artifact_file="config/resolved.json",
-    )
-    return MLFlowLogger(
-        experiment_name=experiment_name,
-        tracking_uri=tracking_uri,
-        artifact_location=artifact_uri,
-        run_id=run.info.run_id,
-        synchronous=True,
-        log_model=False,
-    )
+    try:
+        client.log_dict(
+            run_id=run.info.run_id,
+            dictionary=resolved_config,
+            artifact_file="config/resolved.json",
+        )
+        return MLFlowLogger(
+            experiment_name=experiment_name,
+            tracking_uri=tracking_uri,
+            artifact_location=artifact_uri,
+            run_id=run.info.run_id,
+            synchronous=True,
+            log_model=False,
+        )
+    except Exception:
+        try:
+            client.set_terminated(run_id=run.info.run_id, status="FAILED")
+        except Exception as cleanup_error:
+            logger.exception(
+                "Failed to terminate MLflow run {} after initialization "
+                "error: {}",
+                run.info.run_id,
+                cleanup_error,
+            )
+        raise

@@ -1091,3 +1091,19 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Keep implemented contracts in present tense and record history
   here without duplicating it in onboarding or the specification. Documentation
   cleanup does not change behavior, resolve future choices or advance plan steps.
+
+### 2026-10-06 · Error · Finalize runs when tracking initialization fails
+- **Context:** Unnumbered maintenance addressing PR #6 tracking feedback.
+- **Observation:** Configuration upload and native logger construction occur
+  after MLflow creates a run but before Lightning owns its finalization.
+  Exceptions in that interval left the persisted run marked `RUNNING`.
+- **Evidence / reasoning:** Four regression cases using real temporary SQLite
+  storage first failed: upload/constructor failures retained `RUNNING`, and
+  injected termination failures produced no cleanup error report. The owner
+  approved failure injection only at these three dependency boundaries.
+  After the fix, all 18 tracking and entry-point cases pass on CPU, with
+  100% statement coverage of the tracking module.
+- **Consequence:** Protect post-creation initialization, terminate failed runs
+  as `FAILED` and re-raise the original exception. If termination itself fails,
+  log that failure with the run ID without masking the initialization error.
+  Successful initialization and Lightning fit finalization remain unchanged.

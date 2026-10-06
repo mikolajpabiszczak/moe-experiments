@@ -4,6 +4,7 @@ import re
 import subprocess
 import warnings
 from collections.abc import Iterator, Sequence
+from io import StringIO
 from pathlib import Path
 from typing import Literal, override
 
@@ -12,12 +13,14 @@ import torch
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.loggers import MLFlowLogger
+from loguru import logger as loguru_logger
 from mlflow.tracking.client import MlflowClient
 from torch import Tensor
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.training import tracking
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import JsonValue, build_mlflow_logger
 from tests.training.conftest import (
@@ -170,6 +173,69 @@ class TrackingReference(Callback):
         self, trainer: Trainer, pl_module: LightningModule
     ) -> None:
         self._finish_epoch(stage="val")
+
+
+@pytest.mark.parametrize(
+    argnames="failure_point", argvalues=["upload", "logger"]
+)
+@pytest.mark.parametrize(argnames="cleanup_fails", argvalues=[False, True])
+def test_initialization_error_finalizes_run_and_preserves_exception(
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+    cleanup_fails: bool,
+) -> None:
+    # Initialization used to leave runs RUNNING before a logger owned them.
+    original_error = ValueError("initialization failed")
+
+    def fail_initialization(*args: object, **kwargs: object) -> None:
+        raise original_error
+
+    if failure_point == "upload":
+        monkeypatch.setattr(
+            target=MlflowClient, name="log_dict", value=fail_initialization
+        )
+    else:
+        monkeypatch.setattr(
+            target=tracking, name="MLFlowLogger", value=fail_initialization
+        )
+    if cleanup_fails:
+
+        def fail_termination(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("termination unavailable")
+
+        monkeypatch.setattr(
+            target=MlflowClient, name="set_terminated", value=fail_termination
+        )
+
+    output = StringIO()
+    handler = loguru_logger.add(sink=output, format="{level} {message}")
+    try:
+        with pytest.raises(
+            expected_exception=ValueError, match="initialization failed"
+        ) as caught:
+            make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    finally:
+        loguru_logger.remove(handler_id=handler)
+    assert caught.value is original_error
+
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="dense-comparison")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+    if cleanup_fails:
+        assert run.info.status == "RUNNING"
+        assert "ERROR" in output.getvalue()
+        assert run.info.run_id in output.getvalue()
+        assert "termination unavailable" in output.getvalue()
+    else:
+        assert run.info.status == "FAILED"
+        assert run.info.end_time is not None
 
 
 def test_config_artifact_and_explicit_storage(
