@@ -22,6 +22,12 @@ config = load_config(path=Path("configs/dense.yaml"))
 ```
 
 Each experiment requires a descriptive `name` and an integer run `seed`.
+The independent `data.split_seed` defaults to 42 and must stay identical
+across compared runs; changing the run seed does not change the partition.
+`data.dataset` currently accepts only `cifar100`. It selects hardcoded
+dataset-specific normalization; mean and standard deviation are not editable
+recipe fields. Other datasets will be selectable only when their data support
+and normalization constants are implemented together.
 Omitted model, data or optimization settings use the validated schema defaults.
 Optimizer parameters are nested under `optim.optimizer`.
 
@@ -35,6 +41,218 @@ To serialize resolved settings, pass `config.model_dump(mode="json")` to
 construct a model, download data or launch training. Pipeline paths and other
 settings deferred to later phases are not part of these recipes yet.
 
+## Pipeline and artifacts
+
+The approved pipeline approach is [Task](https://taskfile.dev/) + MLflow.
+The root [Taskfile](Taskfile.yml) provides working verification and local
+tracking targets:
+
+```bash
+task                          # list targets; never starts training
+task check                    # lint, format verification and type checks
+task test -- tests/config/test_data.py --device=cpu
+task tracking:ui               # MLflow at http://127.0.0.1:5000
+task tracking:ui PORT=5001     # explicit port override
+```
+
+The UI runs in the foreground; stop it with Ctrl-C. It creates SQLite
+metadata at `mlflow/mlflow.db` and separate artifact files under
+`mlflow/artifacts/`, relative to the repository root rather than your shell's
+working directory. To override storage, pass `TRACKING_DIR` as an absolute
+local directory on the Task command line. The target rejects relative paths.
+It uses one server worker and direct local artifact access, without an
+artifact proxy.
+
+Train and evaluation targets will be added alongside their stage
+implementations; there is no runnable training pipeline yet.
+
+### Download and verify the official dataset
+
+The following command downloads the official CIFAR-100 archive, containing
+both the training pool and the official test set. Run it yourself when ready
+to download, with explicit recipe and dataset-root paths:
+
+```bash
+task data:download CONFIG=configs/dense.yaml ROOT=data/cifar100
+```
+
+Relative Task paths resolve from the repository root. The stage declares the
+recipe, implementation and toolchain inputs plus the extracted training,
+test and metadata files as outputs. It checks their official torchvision
+checksums before treating existing data as complete; file existence alone
+does not suffice.
+
+Valid extracted files are reused without downloading or extracting again.
+Missing/corrupt files are repaired from a valid cached archive when available;
+an absent/corrupt archive is fetched again. All extracted files, including
+metadata, are verified afterward. No images are loaded or evaluated by
+preparation.
+
+The direct CLI also supports verification without downloading:
+
+```bash
+uv run python -m moe_experiments.data.download download \
+  --config configs/dense.yaml --root data/cifar100
+uv run python -m moe_experiments.data.download verify \
+  --config configs/dense.yaml --root data/cifar100
+```
+
+Direct CLI paths resolve from your shell's working directory. Verification
+fails if data is missing or corrupt and does not fetch or repair anything.
+There are no production URL/checksum overrides. Official test-set evaluation
+remains a separate S7.3 action, not part of dataset preparation.
+
+### Persist the training/validation split
+
+The split stage needs no downloaded images. From the repository root, provide
+both the recipe and output path explicitly:
+
+```bash
+task data:split CONFIG=configs/dense.yaml OUTPUT=data/splits/cifar100.json
+```
+
+Task resolves relative paths from the repository root. It declares the
+recipe, implementation and toolchain inputs and skips unchanged work using
+checksums; changed inputs or a deleted output trigger rebuilding. Use
+`task --force data:split CONFIG=... OUTPUT=...` to regenerate explicitly.
+
+The equivalent direct command resolves relative paths from your current
+working directory:
+
+```bash
+uv run python -m moe_experiments.data.split \
+  --config configs/dense.yaml --output data/splits/cifar100.json
+```
+
+The stage creates output parent directories and replaces the explicitly
+supplied file when it executes. JSON stores `split_seed`, `train_indices` and
+`val_indices`, preserving their shuffled order. A private
+`random.Random(data.split_seed)` shuffles all 50,000 training indices; the
+default partition is 45,000 training and 5,000 validation examples. It is
+not stratified and does not change global random state. Keep the persisted
+indices when preserving experiments; regeneration depends on the recorded
+Python/toolchain.
+
+Load a persisted split through its validated public interface:
+
+```python
+from pathlib import Path
+
+from moe_experiments.data.split import load_split
+
+split = load_split(path=Path("data/splits/cifar100.json"))
+```
+
+Loading rejects invalid index types and bounds, incomplete coverage,
+duplicates, overlap, empty partitions, invalid seeds and unknown fields.
+File, decoding and validation errors propagate without defaults.
+
+The official 10,000-example CIFAR-100 test set is not split or used here.
+Its download is included in the dataset preparation command above; final
+evaluation remains a separate S7.3 action using the best-validation
+checkpoint.
+
+### Image transforms
+
+The transform factories use torchvision v2 and accept PIL RGB images or
+channel-first uint8 image tensors:
+
+```python
+from moe_experiments.data.transforms import (
+    build_eval_transform,
+    build_train_transform,
+)
+
+train_transform = build_train_transform(
+    image_size=config.model.image_size, data=config.data
+)
+eval_transform = build_eval_transform(data=config.data)
+```
+
+Training crops to 32x32 for the baseline after constant-zero padding
+(`data.crop_padding=4`), then flips horizontally with
+`data.horizontal_flip_prob=0.5`. Evaluation applies neither augmentation.
+Both paths convert pixels to float32, scale uint8 values to `[0, 1]`, and
+normalize each RGB channel. Neither path resizes images.
+
+For CIFAR-100, the shared dataset table uses mean
+`(0.5071, 0.4867, 0.4408)` and standard deviation
+`(0.2675, 0.2565, 0.2761)`. These are approved fixed recipe values, not
+statistics computed during a run. Validation and official-test evaluation
+use the same deterministic transform. Training randomness is controlled by
+run/worker seeding, not a seed reset inside the transform.
+
+### Lightning data integration
+
+After preparing the dataset and persisting a split, construct the DataModule
+with both paths explicitly:
+
+```python
+from pathlib import Path
+
+from moe_experiments.data.datamodule import CIFAR100DataModule
+
+data_module = CIFAR100DataModule(
+    config=config,
+    root=Path("data/cifar100"),
+    split_path=Path("data/splits/cifar100.json"),
+)
+data_module.prepare_data()  # verification only; never downloads
+data_module.setup(stage="fit")
+train_loader = data_module.train_dataloader()
+validation_loader = data_module.val_dataloader()
+```
+
+These example paths are caller choices, not DataModule defaults. Invalid or
+missing data/split files fail explicitly; there is no automatic download or
+split generation. Native CIFAR-100 requires model image size 32, three
+channels and 100 classes. The persisted split's seed and sizes must match
+the configuration.
+
+Fit setup loads only the training pool, with separate dataset instances for
+training augmentation and deterministic validation transforms.
+`setup(stage="validate")` prepares validation only. `setup(stage="test")`
+loads the unchanged official test set without reading the training split;
+use it only in the separate final-evaluation stage. Repeated setup reuses
+prepared datasets. Calling a loader before its corresponding setup fails.
+
+All loaders use `data.batch_size`. Training shuffles and defaults to
+`data.train_drop_last=True`; validation/test preserve persisted/source order
+and never drop examples. With the baseline 45,000 training examples and batch
+size 128, each epoch has 351 full batches (44,928 examples), omitting 72
+shuffled examples. Set `train_drop_last=False` to include the final partial
+batch, keeping the same policy across model variants.
+
+`data.num_workers=0` and `data.pin_memory=False` are the defaults; persistent
+workers are disabled. Each loader owns an independent run-seeded generator
+whose state advances rather than resetting each epoch. Workers use
+Lightning's seed initialization at single-device rank 0. The DataModule does
+not seed global RNGs: with zero workers, the caller must seed the main process
+once before iteration to reproduce training augmentation. Whole-run entry-point
+seeding remains S7.1 work.
+
+Task dependencies will declare the DAG explicitly, while `sources` and
+`generates` describe file inputs and outputs for checksum-based freshness
+checks. Stage paths come from the pipeline definition or validated config,
+not inferred experiment names or environment overrides. Ordinary training
+will not automatically invoke official-test evaluation.
+
+Local run artifacts belong in gitignored top-level directories:
+
+- `data/`: downloaded data and persisted train/validation splits.
+- `models/`: local checkpoint outputs.
+- `mlflow/`: SQLite run metadata and separate MLflow artifact files.
+
+The tracking target configures its locations explicitly; experiment-stage
+path fields remain deferred to their implementation steps.
+SQLite stores metadata, not checkpoint bytes. Logged artifacts are retrieved
+through MLflow by run ID and artifact path; its internal directory layout is
+not a pipeline interface. Local storage is not an off-machine backup:
+preserve both the database and artifact files.
+
+See the [pipeline contract](docs/experiment_spec.md#pipeline-and-local-artifact-contract)
+for the approved requirements and remaining stage-specific decisions.
+
 ## Developer setup
 
 ### Tools to install yourself
@@ -46,6 +264,9 @@ These are not project dependencies.
 | [uv](https://docs.astral.sh/uv/) | Python, dependencies, running everything | see the uv documentation |
 | [pre-commit](https://pre-commit.com/) | git hooks: lint, format, type check, secret scan | `uv tool install pre-commit` |
 | [commitizen](https://commitizen-tools.github.io/commitizen/) | [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) messages (`cz commit`), version bumps | `uv tool install commitizen` |
+
+[Task](https://taskfile.dev/) is also an external developer tool, not a Python
+dependency; see its [installation instructions](https://taskfile.dev/docs/installation).
 
 ### Installed by `uv sync`
 

@@ -70,22 +70,56 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 3: Pipeline and data
 
-- [ ] **S3.1** Choose the pipeline and artifact-tracking approach, with tiny
-  prototypes of the main candidates.
-  - Goals: an experiment is a DAG of stages (download, split, train,
-    evaluate); explicit inputs and outputs; no magic file names; outputs
-    tracked and retrievable.
-  - Options: (1) Snakemake + MLflow artifacts; (2) Taskfile + MLflow (**owner
-    leans towards this**); (3) DataLad (+ Snakemake), which makes its own
-    commits; (4) Kedro + kedro-mlflow. DVC rejected: moved to lakeFS in
-    Nov 2025, last release in Mar 2026.
-  - Owner preference: run artifacts in gitignored top-level directories next
-    to `src/` (e.g. `data/`, `models/`).
-  - Open: MLflow backend (file store vs SQLite) and its location.
-- [ ] **S3.2** Fixed-seed 45k / 5k train/validation split.
-- [ ] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
+- [x] **S3.1** Taskfile orchestration and SQLite-backed MLflow artifacts.
+  - Approved: the owner selected Taskfile without comparing other tools.
+    The root Taskfile provides default listing, quality checks, pytest
+    argument forwarding and a working local MLflow UI target.
+  - SQLite metadata defaults to `mlflow/mlflow.db`, with separate local
+    artifacts under `mlflow/artifacts/`; storage and port overrides are
+    explicit. Run artifacts live in gitignored `data/`, `models/` and
+    `mlflow/` directories.
+  - Verified: tiny pipeline dependency/freshness/failure checks, production
+    Taskfile tests, live tracking health/UI and exact artifact retrieval.
+  - Download, split, train and evaluate tasks are added alongside their
+    implementations, with explicit dependencies, inputs and outputs.
+    Ordinary training does not automatically evaluate the official test set.
+- [x] **S3.2** Fixed-seed 45k / 5k train/validation split.
+  - Approved: `data.split_seed=42`, independent of the run seed; private
+    standard-library shuffle, no stratification. Persist ordered indices
+    and seed as strictly validated JSON covering the full training pool.
+  - Production `data:split` task requires explicit `CONFIG` and `OUTPUT`
+    paths, declares checksum inputs/output and needs no downloaded images.
+  - Verified: partition, reproducibility, validation, JSON round-trip,
+    real CLI/Task integration and dense-recipe smoke checks.
+- [x] **S3.3** Transforms: RandomCrop(32, padding 4) → horizontal flip →
   Normalize (train); Normalize (eval), native 32×32 with no resize.
-- [ ] **S3.4** CIFAR-100 `LightningDataModule`.
+  - Approved: torchvision v2 factories, uint8-to-float32 scaling and
+    shared dataset-keyed hardcoded normalization. `data.dataset` initially
+    accepts only `cifar100`; mean/std are not editable recipe fields.
+  - Configurable crop padding and flip probability default to 4 and 0.5.
+    Factories do not reset seeds; loader integration follows in S3.4.
+  - Verified: manual normalization and spatial references, shape/dtype,
+    evaluation determinism, seeded augmentation, PIL inputs and config
+    validation, with split and pipeline regression checks.
+- [x] **S3.4a** Official CIFAR-100 download and verification.
+  - Approved split of S3.4: dataset preparation and Lightning integration
+    are separate steps, reviews and commits.
+  - Explicit-root download task using torchvision's archive and checksums;
+    verify training, test and metadata files. Downloading is not evaluation.
+  - Approved offline tests use real tiny CIFAR-format files served locally,
+    with test-only URL/checksum metadata overrides, not fake download code.
+  - Verified: reuse, cache repair/refetch, integrity and failure propagation,
+    real CIFAR100 loading and CLI behavior; Task path/error checks and data
+    regressions pass. No official dataset download ran.
+- [x] **S3.4b** CIFAR-100 `LightningDataModule`.
+  - Approved: explicit dataset/split paths, verification-only preparation,
+    isolated fit/validate/test setup and persisted partition compatibility.
+  - Configured workers, pinning and training-tail policy; train-only shuffle,
+    independent advancing loader generators and Lightning worker seeding.
+    Main-process augmentation seeding remains the caller's responsibility.
+  - Verified: 248 related regression cases, quality and syntax checks,
+    and six real train/validation smoke batches with a temporary split.
+    No official test images were loaded; final evaluation remains S7.3.
 
 ## Phase 4: Training (dense baseline)
 

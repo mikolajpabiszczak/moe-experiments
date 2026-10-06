@@ -29,6 +29,13 @@ model:
   cls_init_std: 0.02
   moe: null
 data:
+  dataset: cifar100
+  crop_padding: 4
+  horizontal_flip_prob: 0.5
+  num_workers: 0
+  pin_memory: false
+  train_drop_last: true
+  split_seed: 42
   train_size: 45000
   val_size: 5000
   batch_size: 128
@@ -73,6 +80,13 @@ def test_load_complete_yaml_matches_expected_settings(
             "moe": None,
         },
         "data": {
+            "dataset": "cifar100",
+            "crop_padding": 4,
+            "horizontal_flip_prob": 0.5,
+            "num_workers": 0,
+            "pin_memory": False,
+            "train_drop_last": True,
+            "split_seed": 42,
             "train_size": 45000,
             "val_size": 5000,
             "batch_size": 128,
@@ -114,6 +128,7 @@ def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
     assert config.seed == 2
     assert config.model.d_model == 192
     assert config.data.batch_size == 128
+    assert config.data.split_seed == 42
     assert config.optim.optimizer.betas == (0.9, 0.999)
 
 
@@ -143,7 +158,15 @@ def test_yaml_round_trip_preserves_resolved_config(
                         "aux_loss_weight": 0.02,
                     },
                 },
-                "data": {"batch_size": 16},
+                "data": {
+                    "batch_size": 16,
+                    "dataset": "cifar100",
+                    "crop_padding": 0,
+                    "horizontal_flip_prob": 1.0,
+                    "num_workers": 1,
+                    "pin_memory": True,
+                    "train_drop_last": False,
+                },
                 "optim": {
                     "optimizer": {"lr": 0.001, "betas": [0.8, 0.99]},
                     "epochs": 2,

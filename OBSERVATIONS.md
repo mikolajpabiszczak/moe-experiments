@@ -555,3 +555,210 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   the same total linear weight count because `4 * 192 = 768`.
 - **Consequence:** Correct the plan note without changing step statuses and
   link the historical S1.1 observation to its existing S2.5 supersession.
+
+### 2026-10-05 · Implementation · Taskfile and SQLite-backed MLflow
+- **Context:** S3.1; download-free session-workspace prototype, no experiment
+  runs or training.
+- **Observation:** The owner selected Taskfile directly rather than comparing
+  other pipeline tools, then approved SQLite metadata with separate local
+  MLflow artifacts. Local artifacts use gitignored `data/`, `models/` and
+  `mlflow/` directories; concrete stage paths remain explicit inputs.
+- **Evidence / reasoning:** Task 3.52.0 was already installed. A real
+  copy-to-digest pipeline passed dependency-ordering, unchanged-rerun,
+  changed-input, missing-output and upstream-failure checks. MLflow 3.16.1
+  retrieved exact artifact bytes through a reopened SQLite client after the
+  original output file was deleted. Seven prototype cases passed.
+  [MLflow backend documentation](https://mlflow.org/docs/latest/self-hosting/architecture/backend-store/)
+  recommends database metadata and describes the file backend as legacy.
+- **Consequence:** Declare Taskfile dependencies, `sources` and `generates`
+  explicitly; checksum freshness is not output versioning. Add production
+  tasks alongside their actual stage implementations. Keep official-test
+  evaluation separate from ordinary training. Local MLflow is not a remote
+  backup; preserve the database and artifact files together.
+
+### 2026-10-05 · Library · MLflow SQLite prototype and strict checks
+- **Context:** S3.1 prototype verification; MLflow 3.16.1, SQLAlchemy 2.1.1.
+- **Observation:** SQLite initialization triggered SQLAlchemy's
+  `SADeprecationWarning` about MLflow's deprecated `noload` loader strategy.
+  The project treats warnings as errors. ty also flagged `MlflowClient`
+  imported from `mlflow.tracking` as potentially missing.
+- **Evidence / reasoning:** The initial SQLite test failed on the warning.
+  The owner approved a warning filter matching that specific message and
+  category in the scratch test only. Runtime inspection confirmed the client
+  is conditionally re-exported by `mlflow.tracking`; importing its definition
+  from `mlflow.tracking.client` passed ty without casts or type ignores.
+- **Consequence:** Production warning policy and dependency versions remain
+  unchanged. Revisit this compatibility warning when production tracking is
+  implemented; the scratch allowance is not approval for a production
+  suppression. Six pipeline checks failed before the stage implementation;
+  the SQLite check exercises existing library behavior rather than new
+  production tracking code.
+
+### 2026-10-05 · Implementation · Ship the production Taskfile in S3.1
+- **Context:** S3.1 review feedback and approved scope revision.
+- **Observation:** The owner expected a production Taskfile in the worktree,
+  not only documentation and a session-only prototype. The approved revised
+  scope adds a root Taskfile with default listing, non-mutating quality
+  checks, pytest argument forwarding and a real local MLflow UI target.
+- **Evidence / reasoning:** All five new Taskfile tests failed before the
+  root file existed, then passed; the combined targeted run passed 33 cases.
+  `task check` passed lint, format verification and type checks. The actual
+  `tracking:ui` target used disposable SQLite storage and an explicitly
+  selected port; its health endpoint returned OK and the UI returned HTTP
+  200. A real run logged and retrieved identical artifact bytes through that
+  server using its configured local artifact root. The process was stopped
+  and its port no longer accepted connections.
+- **Consequence:** Root tasks are committed, not placeholders or session-only
+  deliverables. Download, split, train and evaluation targets still arrive
+  with their implementations. The default target lists tasks without
+  starting training. Tracking runs on localhost with one worker, direct local
+  artifact access, an absolute storage-directory override and an explicit
+  port override. No warning filter was added to repository tests; the
+  previously approved allowance remains confined to the scratch prototype.
+
+### 2026-10-05 · Data · Persist a run-independent training partition
+- **Context:** S3.2; index-only tests and a dense-recipe smoke invocation,
+  no dataset downloads, model training or official-test evaluation.
+- **Observation:** The owner approved split seed 42, stored separately from
+  the run seed, with a private standard-library `random.Random` shuffle of
+  all 50000 training indices. The default partition has 45000 training and
+  5000 validation entries. Readable JSON persists the seed and ordered index
+  lists; loading validates strict types, bounds and a complete disjoint pool.
+- **Evidence / reasoning:** Tests check coverage, uniqueness and disjointness
+  over three split seeds, independence from run seed and global random state,
+  alternate valid sizes, exact JSON round-trip order and invalid artifacts.
+  Real CLI and Task tests verify explicit paths, recipe changes, unchanged
+  reruns, missing-output rebuilding and error propagation. All 148 targeted
+  cases passed, as did lint, format verification and type checking. A smoke
+  run using the dense recipe verified the complete default partition.
+- **Consequence:** Preserve the split artifact and record the Python/toolchain
+  for regeneration; do not recompute splits from the run seed. The split is
+  random, not class-stratified. Generating indices needs no images. Official
+  dataset downloading, including the untouched 10000-example test set, is
+  wired in S3.4; final evaluation remains a separate S7.3 action.
+
+### 2026-10-05 · Implementation · Root-only data ignores and Task freshness
+- **Context:** S3.2; approved ignore-rule amendment.
+- **Observation:** The existing unanchored `data/` ignore matched not only
+  downloaded datasets but also the new source and test data packages.
+  It hid them from Git status and default Ruff discovery. Checksum-based
+  Task execution also creates a root `.task/` cache.
+- **Evidence / reasoning:** `git check-ignore --no-index -v` showed all three
+  data directories matched the old rule. After changing it to `/data/`,
+  top-level dataset output remains ignored while source/tests are visible.
+  The approved `/.task/` rule excludes the pipeline cache. Default quality
+  checks now include the data code; all checks pass.
+- **Consequence:** In a root `.gitignore`, a leading slash anchors to the
+  repository root, not the filesystem root. The split task declares its
+  recipe, implementation and toolchain sources and explicit output. Its
+  Task cache is disposable; the JSON split is the persisted data contract.
+
+### 2026-10-05 · Data · Dataset-keyed normalization and native-size augmentation
+- **Context:** S3.3 planning and implementation; no dataset downloads or
+  experiment runs.
+- **Observation:** The owner approved CIFAR-100 RGB mean
+  `(0.5071, 0.4867, 0.4408)` and standard deviation
+  `(0.2675, 0.2565, 0.2761)`, but requested dataset-specific hardcoded values
+  rather than editable recipe fields. `data.dataset` initially supports only
+  `cifar100`; both transform factories select from one shared dataset table.
+  Crop padding and horizontal flip probability remain configurable, with
+  defaults 4 and 0.5.
+- **Evidence / reasoning:** Torchvision v2 composes image conversion, padded
+  crop, flip, scaled float32 conversion and normalization. Tests compare
+  normalization with hand-computed pixel values, forced flipping with manual
+  reversal, and seeded training outputs with enumerated manually padded crops
+  and flips. They also check shape, dtype/device, deterministic evaluation
+  without RNG consumption, disabled-augmentation equivalence, reseeding and
+  real in-memory PIL images. No resize or per-image seed reset is introduced.
+  The pre-implementation run had 12 failures and a missing-transform-module
+  collection error. The final targeted run passed 186 cases, including all
+  split regressions; lint, formatting, type and syntax checks passed.
+- **Consequence:** Add another dataset's normalization, loader and
+  configuration constraints together; unsupported names must fail rather than
+  borrow CIFAR-100 statistics. Preserve code version alongside configuration
+  because normalization constants belong to the dataset implementation.
+  Augmentation settings stay identical across compared variants. Validation
+  and final test evaluation share normalization-only transforms; loader and
+  worker-seeding integration remain for S3.4/S7.1.
+
+### 2026-10-05 · Data · Official preparation before Lightning integration
+- **Context:** S3.4a, the approved first half of S3.4; no official dataset
+  download, training or evaluation.
+- **Observation:** The owner approved separate dataset-preparation and
+  LightningDataModule steps. Preparation uses explicit recipe/root paths and
+  torchvision's official CIFAR-100 archive metadata. Verification includes
+  training, test and metadata files, without loading images or downloading.
+  The Task target checks integrity before treating existing data as complete.
+- **Evidence / reasoning:** Tiny real CIFAR-format archives served over
+  localhost exercise torchvision downloading, extraction and checksum checks.
+  Approved test-only URL/checksum overrides let real CIFAR100 instances load
+  four synthetic training and two test images. Checks cover reuse without
+  fetch/rewrite, repair from cache, corrupted-cache refetch, missing/corrupt
+  archives, filesystem failures, post-extraction verification and CLI/Task
+  path/error behavior. No fake downloader or dataset implementation is used.
+  The pre-implementation run had four failures and a missing-module
+  collection error; final verification passed 203 targeted cases, plus lint,
+  formatting, type and syntax checks.
+- **Consequence:** The owner can download both official datasets explicitly;
+  downloading is not test evaluation. Training/validation loader integration
+  follows in S3.4b, and official-test evaluation stays separate in S7.3.
+  No network override is added to production configuration.
+
+### 2026-10-05 · Library · Metadata repair and expected HTTP-error cleanup
+- **Context:** S3.4a implementation and offline tests.
+- **Observation:** CIFAR100.download's early return checks training/test
+  files but not metadata. Metadata-only corruption can therefore survive its
+  shortcut. An expected urllib HTTPError in an offline failure test also
+  retained an open response and triggered delayed ResourceWarnings under the
+  project's warnings-as-errors policy.
+- **Evidence / reasoning:** Installed torchvision source showed the shortcut;
+  real fixture tests corrupt each extracted file independently and require
+  repair. Preparation checks all three files before reuse, uses the public
+  download/extraction utility to repair, then verifies the results. The owner
+  approved explicitly closing the caught 404 response after checking its
+  status code. All assertions remain intact; no warning filter is added.
+- **Consequence:** Integrity includes metadata, not just image batches.
+  Close expected HTTP-error responses in tests instead of suppressing resource
+  warnings. Test servers shut down and join their threads during teardown.
+
+### 2026-10-05 · Data · Isolated Lightning stages and explicit loader policy
+- **Context:** S3.4b implementation; owner's downloaded CIFAR-100 used only
+  for the approved train/validation smoke check.
+- **Observation:** The DataModule verifies preparation without downloading,
+  consumes an explicit persisted split, and isolates fit/validate/test setup.
+  Separate training-pool instances keep augmentation and evaluation transforms
+  independent at a cost of roughly 150 MB duplicated image storage. Default
+  training drops 72 shuffled examples per epoch at batch size 128; validation
+  and test retain all examples in order.
+- **Evidence / reasoning:** Tests check exact subset indices, stage isolation,
+  split/config compatibility, source cardinalities, output shapes/dtypes,
+  sampling, tails, loader lifecycle and real worker reproducibility. The owner
+  approved replacing only the imported dataset constructor with real lazy
+  FakeData, leaving transforms, subsets and loaders real. Tests first produced
+  11 failures and a missing-module collection error. All 248 related regression
+  cases now pass; the DataModule has 100% statement coverage in that run.
+  Lint, formatting, type and source syntax checks pass. Six real batches verify
+  shape/dtype/labels, the 45000/5000 subsets and exact repeated validation.
+  The temporary smoke split was removed; no test images were loaded and no
+  download, training or evaluation metrics ran.
+- **Consequence:** Keep loader policies identical across compared variants.
+  Loader generators are independent and retain state across epochs; workers
+  use Lightning's seeding helper with rank 0. Main-process augmentation still
+  needs caller seeding when workers are zero; whole-run seeding belongs to S7.1.
+  Final official-test evaluation remains S7.3, not part of fit setup.
+
+### 2026-10-05 · Library · Generator seeding and dataset length typing
+- **Context:** S3.4b verification.
+- **Observation:** `torch.Generator.manual_seed` rejects a keyword seed at
+  runtime even though `torch.manual_seed` accepts one. PyTorch's generic
+  `Dataset` annotation also does not promise a length, although these concrete
+  datasets have one.
+- **Evidence / reasoning:** The first implementation run raised TypeError at
+  generator construction; using the required positional argument resolved
+  all affected tests. Type checking flagged the test's `len(loader.dataset)`.
+  The owner approved a `Sized` assertion before that length check and a
+  specific split-error match instead of accepting any ValueError. Existing
+  assertions remain intact; no cast, ignore or warning suppression was added.
+- **Consequence:** Use positional seed arguments for this Generator method,
+  as a required API exception to keyword-call style. Narrow generic dataset
+  types before operations that require a sized interface.

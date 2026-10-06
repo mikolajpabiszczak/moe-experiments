@@ -101,9 +101,6 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S3.1-S3.4: pipeline/artifact conventions and MLflow backend, split seed and
-  normalization values. Stages declare explicit input/output paths; run
-  artifacts live in gitignored top-level directories.
 - S5.1: router noise.
 - S5.4: overflow selection policy and dropped-token output. Top-1 capacity
   factor is 1.25, with `C = ceil(T / E * 1.25)` and `T = B * L`.
@@ -376,7 +373,214 @@ Approved at S1.3:
   and `yaml.safe_dump`, then reloaded without changing its values. Beta
   sequences become YAML lists and are validated back into tuples.
 
+## Persisted training split contract
+
+Approved at S3.2:
+
+- Add `DataConfig.split_seed=42`, a strictly validated integer in
+  `[0, 4294967295]`, independent of `ExperimentConfig.seed`. Every compared
+  run uses the same split seed and sizes.
+- Uniformly shuffle training indices `0..49999` with a private standard-
+  library `random.Random(split_seed)` instance. The first `train_size`
+  indices form training; the rest form validation. Do not stratify or change
+  global random state. Record the Python/toolchain version for regeneration;
+  the persisted index order is authoritative.
+- `DataSplit` stores required `split_seed`, `train_indices` and `val_indices`.
+  JSON is UTF-8, with readable indentation and a final newline. Preserve
+  index order. Unknown fields, invalid seeds, non-integer indices (including
+  booleans), indices outside `[0, 49999]`, empty partitions, missing indices,
+  duplicates and overlap are rejected. Both partitions together must contain
+  each official training index exactly once. Their lengths encode the sizes;
+  alternate positive sizes totaling 50000 remain supported by `DataConfig`.
+- `create_split(*, data: DataConfig) -> DataSplit` creates the partition;
+  `save_split(*, split: DataSplit, path: Path) -> None` writes it;
+  `load_split(*, path: Path) -> DataSplit` reads and validates it.
+  File, decoding, JSON and validation errors propagate without fallback.
+- The Typer module command accepts required `--config` and `--output` paths.
+  The production task is `task data:split CONFIG=<recipe> OUTPUT=<path>`.
+  Both paths are explicit; Task resolves relative paths from the repository
+  root, while the direct CLI uses the caller's working directory.
+  Create output parent directories as needed. An explicit invocation can
+  replace the supplied output; Task uses checksum freshness and declares
+  recipe, implementation and toolchain inputs plus the generated JSON.
+- This stage generates indices only and needs no downloaded images.
+  Official dataset downloading is wired in S3.4: torchvision's archive
+  includes both the 50000-example training pool and the untouched official
+  10000-example test set. Downloading is not evaluation. Train/validation
+  setup does not use test examples; final checkpoint evaluation remains a
+  separate S7.3 stage.
+
+## Image transform contract
+
+Approved at S3.3:
+
+- Add `DataConfig.dataset="cifar100"`, initially the only supported name.
+  Reject unsupported names rather than falling back to another dataset.
+  When another dataset is implemented, add its normalization constants,
+  loader and dataset-specific configuration constraints together.
+- Normalization is dataset-specific, not an editable experiment setting.
+  A shared dataset-keyed table hardcodes CIFAR-100 RGB mean
+  `(0.5071, 0.4867, 0.4408)` and standard deviation
+  `(0.2675, 0.2565, 0.2761)`. Both factories select from this table using
+  `data.dataset`. These are approved rounded recipe values, not statistics
+  computed in this step.
+- Add `DataConfig.crop_padding=4`, a nonnegative strict integer, and
+  `horizontal_flip_prob=0.5`, a finite probability in `[0, 1]`.
+  Apply the same augmentation settings to every compared model variant.
+- `build_train_transform(*, image_size: int, data: DataConfig) -> v2.Compose`
+  uses torchvision v2: convert to an image tensor, randomly crop to the
+  explicit image size with configured constant-zero padding, randomly flip
+  horizontally, convert uint8 values to float32 in `[0, 1]`, then normalize
+  with the selected dataset statistics. The initial CIFAR-100 caller
+  supplies `image_size=32` from the baseline model configuration.
+- `build_eval_transform(*, data: DataConfig) -> v2.Compose` converts to an
+  image tensor, scales uint8 to float32, and applies the same normalization.
+  It preserves spatial size and pixel order, does not augment or consume
+  random state, and is shared by validation and final test evaluation.
+- Both factories accept PIL RGB images and uint8 channel-first image tensors
+  through torchvision. Initial CIFAR-100 outputs are float32 `(3, 32, 32)`.
+  Neither path resizes images. Do not reset random seeds in the factories
+  or for each image; run and worker seeding are wired with data loading
+  and S7.1.
+- Tests use explicit temporary recipes and tiny in-memory images, never
+  downloaded data or user-editable recipes. Check shape, manual
+  normalization and scaling, deterministic evaluation, forced flips,
+  valid padded-crop/flip outputs across seeds, seeded reproducibility,
+  disabled-augmentation equivalence and the real PIL input path.
+
+## Official dataset preparation contract
+
+Approved at S3.4a, separately from Lightning integration at S3.4b:
+
+- `download_cifar100(*, root: Path) -> None` downloads/extracts the official
+  torchvision CIFAR-100 archive at an explicit root and verifies the result.
+  It prepares both training and official test files without evaluating either.
+- `verify_cifar100(*, root: Path) -> None` checks official checksums for
+  training, test and metadata files. Missing or corrupt files raise a
+  descriptive error. Verification never downloads, extracts or loads images.
+- Derive the archive URL, checksum and layout from torchvision's CIFAR-100
+  metadata. Use its public download/extraction and integrity utilities.
+  Reuse valid extracted files without fetching or extracting again. Repair
+  invalid extracted files from a valid cached archive where possible, or
+  refetch an absent/corrupt archive. Verify every extracted output afterward.
+- Check metadata as well as training/test files before reusing a dataset.
+  Torchvision's normal dataset download shortcut checks training/test
+  integrity but not metadata; metadata-only corruption must not bypass repair.
+- The Typer module CLI has `download` and `verify` actions, both requiring
+  `--config` and `--root`. Validate the recipe's supported dataset before
+  touching downloaded data. No production URL or checksum overrides.
+- `task data:download CONFIG=<recipe> ROOT=<dataset-directory>` declares its
+  recipe/implementation/toolchain inputs and the torchvision training, test
+  and metadata files as outputs. Verify integrity before treating the stage
+  as complete; file existence or Task freshness alone is insufficient.
+  Relative Task paths resolve from the repository root; direct CLI paths
+  resolve from the caller's working directory.
+- Use tiny synthetic CIFAR-format archives served over localhost in tests.
+  Test-only URL/checksum metadata overrides are approved; downloading,
+  extraction, checksum verification and dataset loading use real torchvision
+  implementations. Agents do not download the official dataset without
+  separate permission.
+- Dataset preparation does not construct split subsets, augment images,
+  instantiate training loaders or invoke official-test evaluation.
+
+## Lightning data integration contract
+
+Approved at S3.4b:
+
+- `CIFAR100DataModule(*, config: ExperimentConfig, root: Path,
+  split_path: Path)` receives explicit dataset/split paths. It owns no path
+  defaults, automatic split generation, downloads or model evaluation.
+- `prepare_data()` verifies the existing dataset through the preparation
+  helper. `setup("fit")` prepares training and validation subsets;
+  `setup("validate")` prepares validation only; `setup("test")` prepares
+  official test data only and does not read the training split.
+  Unsupported stages fail explicitly. Loader methods called before their
+  corresponding setup also fail explicitly.
+- Require model image size 32, three channels and 100 classes for native
+  CIFAR-100 integration. Other backbone dimensions remain configurable.
+  Check dataset lengths against the official 50000 training / 10000 test
+  counts and the persisted split seed/lengths against `DataConfig`.
+- Training and validation use independent torchvision training-pool
+  instances with their respective approved transforms and persisted subset
+  indices. This simple approach duplicates roughly 150 MB of image storage
+  rather than mutating one shared dataset's transform. Repeated setup reuses
+  the module's prepared datasets and loaded split.
+- Add `DataConfig.num_workers=0` (nonnegative strict integer),
+  `pin_memory=False` and `train_drop_last=True` (strict booleans).
+  Shuffle training only. All loaders use `data.batch_size`; validation and
+  test preserve order and never drop examples. Reject a configuration that
+  would yield zero training batches when dropping the tail.
+- At the default batch size 128, training drops the last 72 shuffled
+  examples per epoch: 351 full batches, or 44928 examples. The partition
+  still contains all 45000 training examples. Apply this same policy to every
+  model variant. Persistent workers remain disabled.
+- Give each loader an independent generator seeded from the run seed.
+  Preserve generator state across epochs; do not reset it on each loader
+  call. Use Lightning's worker-seeding helper with the single-device rank 0.
+  Do not reset global RNG state in the DataModule. With zero workers,
+  augmentation uses the caller-seeded main-process RNG; whole-run seeding
+  remains the S7.1 entry-point responsibility.
+- Unit tests may replace only the imported torchvision dataset constructor
+  with a factory returning real lazy `torchvision.datasets.FakeData` objects.
+  This approved dependency-boundary double avoids large synthetic CIFAR
+  files; the DataModule, transforms, subsets, samplers and loaders stay real.
+  Tests remain independent of user datasets and editable recipes.
+- An additional smoke check may read a few training/validation batches from
+  the owner's already downloaded dataset using an explicit temporary split.
+  It does not download, train a model or load official test images.
+
 ## Tracking
+
+### Pipeline and local artifact contract
+
+Approved at S3.1:
+
+- Use Taskfile for stage orchestration and MLflow for run metadata and
+  retrievable artifacts. The owner selected Taskfile; comparison prototypes
+  of other pipeline tools are no longer required.
+- Declare stage dependencies explicitly. Taskfile does not infer the DAG
+  from file inputs and outputs. Declare each task's input files in `sources`
+  and output files in `generates`, using checksum-based freshness checks.
+  Include implementation files and configuration in the relevant sources.
+  Sibling dependencies may run concurrently; express required ordering as
+  dependency edges rather than relying on their list order. Freshness checks
+  do not replace run provenance or MLflow artifact tracking.
+- Download, split, train and evaluate are separate stages. Implement actual
+  tasks alongside their stage code, not as successful placeholder commands.
+  The normal training target must not invoke official-test evaluation.
+- Ship a root `Taskfile.yml` in S3.1. Its default target lists available
+  tasks; `check` runs non-mutating lint, format and type checks; `test`
+  forwards arguments after `--` to pytest; `tracking:ui` starts local MLflow.
+  The tracking target uses localhost, one server worker, SQLite metadata
+  and direct local artifact access rather than an artifact proxy.
+- `tracking:ui` accepts explicit Task command-line overrides `TRACKING_DIR`
+  (an absolute local directory) and `PORT` (a valid MLflow server port).
+  Defaults are the repository's `mlflow/` directory and port 5000.
+  The directory contains `mlflow.db` and a separate `artifacts/` directory.
+  These paths are declared in the Taskfile, not guessed by Python code.
+- Every stage receives explicit input and output paths from the pipeline
+  definition or validated configuration. A descriptive experiment name
+  must not implicitly select paths or behavior. Do not use environment
+  variables to override experiment settings.
+- Use SQLite for MLflow metadata, with a separately configured local
+  artifact store. The default project-relative metadata location is
+  `mlflow/mlflow.db`; explicitly configure its tracking URI rather than
+  relying on MLflow's current-directory default.
+- Use gitignored top-level `data/` for downloaded data and split artifacts,
+  `models/` for local checkpoints, and `mlflow/` for metadata and MLflow
+  artifact storage. These are location conventions, not paths for code to
+  invent. Concrete stage paths, path-resolution rules and validated config
+  fields are approved when the stage first needs them.
+- Register an explicit artifact location when creating an MLflow
+  experiment. Retrieve logged outputs by run ID and artifact path through
+  MLflow, without depending on its internal storage layout.
+- Local checkpoint paths and MLflow artifact paths serve different roles:
+  the former are stage outputs; the latter provide run-linked retrieval.
+  Log the selected checkpoint and evaluation outputs when their stages
+  exist. Data and splits can be rebuilt from their explicit inputs and
+  configuration; decide their persisted formats in S3.2-S3.4.
+- Local MLflow storage is not an off-machine backup. Preserve both the
+  SQLite database and the artifact files when backing up experiment runs.
 
 Log to MLflow the full resolved config, git commit and dirty-tree flag,
 classification metrics, and per-layer `expert_fraction`, `mean_router_prob`,
