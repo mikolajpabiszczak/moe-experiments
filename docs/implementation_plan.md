@@ -160,12 +160,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
   - Verified: 16 expert-bank cases on CPU and MPS, independent parameters,
     reference outputs, gradient isolation, state round-trip and dropout;
     100% bank statement coverage and 135 model regression cases on CPU.
-- [ ] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
-  capacity limit yet). Tests first: identical experts satisfy the approved
-  gating formula; only selected experts receive task-loss gradients; router
-  task-loss gradients match the approved contract; token order is preserved;
-  agreement with a per-token loop reference. If router training relies on the
-  auxiliary loss, its positive-gradient test belongs in S5.5.
+- [x] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
+  capacity limit yet).
+  - Approved: tensor-only FFN interface; gather selected tokens per nonempty
+    expert, multiply outputs by raw gates and scatter to original positions.
+    No normalization, residual, auxiliary loss or retained routing state.
+  - Verified: 25 MoE cases on CPU and MPS, per-token output/backward reference,
+    identical-expert formula, selective expert gradients, analytical task-loss
+    router gradients, token order, uncapped routing and dropout; 100% MoE
+    statement coverage and 160 model regression cases on CPU.
 - [ ] **S5.4** Capacity factor, token dropping and overflow handling.
   - Open: what a dropped token outputs (zero FFN output, i.e. residual only,
     or something else).

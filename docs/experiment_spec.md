@@ -11,8 +11,8 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration, the top-1 router and the independent expert bank exist;
-expert dispatch and MoE model integration are not implemented.
+check. MoE configuration, top-1 routing, independent experts and uncapped MoE FFN
+dispatch exist; capacity handling and MoE model integration are not implemented.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -535,6 +535,18 @@ standard `ModuleList` indexing applies. Experts preserve `(B, L, D)` and
 propagate their embedding-width errors. The bank has no separate `forward`,
 routing or combination logic. Registration, device movement, train/eval
 propagation and state dictionaries use standard PyTorch module behavior.
+
+`MoEFFN(*, d_model: int, num_experts: int, expert_hidden_dim: int,
+dropout: float)` registers `router: Top1Router` and `experts: ExpertBank`.
+`forward(x=...)` maps already-normalized `(B, L, D)` tokens to a single tensor
+of the same shape. Flatten `T = B * L` tokens, gather each expert's selected
+tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
+selected probabilities and scatter back into original token order. Skip
+experts with no assignments. Every token executes exactly one expert, without
+capacity limits or dropping. Noncontiguous inputs are supported. Width errors
+propagate from the router. The module adds no normalization, residual,
+auxiliary loss, metrics or retained routing state. Expert dropout follows the
+existing FFN contract.
 
 Initially, routing has no added noise in training or evaluation. The owner
 intends to implement noisy routing in a future, separately approved step;

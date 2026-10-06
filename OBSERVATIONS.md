@@ -1133,3 +1133,27 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Call experts as `bank[expert_index](x=...)`. Expert width
   comes from `expert_hidden_dim`; parameters are neither copied nor reseeded
   internally. Token dispatch and combination remain S5.3.
+
+### 2026-10-06 · Implementation · Gather and scatter uncapped top-1 tokens
+- **Context:** S5.3 Plan gate.
+- **Observation:** The owner approved grouping flattened batch tokens by
+  selected expert, executing only nonempty expert groups, applying raw gates
+  and restoring original token positions.
+- **Evidence / reasoning:** An expert-level loop avoids per-token execution
+  while preserving the existing FFN interface by adding a singleton batch
+  dimension to each group. A per-token reference and analytical router
+  derivatives independently specify the output and backward contracts.
+- **Consequence:** Every token is processed once, with no capacity limit.
+  Unused experts receive no task-loss gradients; router gradients flow
+  through the selected gate. Capacity handling remains S5.4.
+
+### 2026-10-06 · Library · Analytical derivatives need numeric indicators
+- **Context:** S5.3 analytical task-loss router-gradient test.
+- **Observation:** PyTorch rejects subtraction involving a boolean tensor,
+  even when the other operand is floating-point.
+- **Evidence / reasoning:** The first model test run passed 159 cases but
+  failed on the boolean selection mask in `delta_ej - p_j`. The owner approved
+  converting the mask to the probabilities' dtype and requested an explanatory
+  test comment. Expected values and assertions remained unchanged.
+- **Consequence:** Use floating-point 0/1 indicators in the derivative formula.
+  All 160 model cases pass on CPU, and all 25 MoE cases pass on MPS.
