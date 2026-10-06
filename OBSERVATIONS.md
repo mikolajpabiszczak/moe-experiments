@@ -1107,3 +1107,17 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   as `FAILED` and re-raise the original exception. If termination itself fails,
   log that failure with the run ID without masking the initialization error.
   Successful initialization and Lightning fit finalization remain unchanged.
+
+### 2026-10-06 · Architecture · Raw top-1 gates, initially without router noise
+- **Context:** S5.1 Plan gate.
+- **Observation:** The owner approved raw selected softmax probabilities as
+  top-1 gates, no router noise initially, and future noisy-routing work.
+- **Evidence / reasoning:** Weighting the selected expert output by its
+  probability gives task loss a differentiable path to the router without
+  differentiating discrete selection. Normalizing the sole selected gate to
+  one would remove that path and require another router-training source.
+  Starting without noise keeps the initial routing contract deterministic.
+- **Consequence:** Identical experts produce `p_selected * DenseFFN(x)`, not
+  exact dense equivalence. Task-loss and auxiliary-loss gradients need separate
+  tests. Noisy routing requires a later approved distribution, magnitude and
+  train/evaluation policy; it is not implemented in S5.1.

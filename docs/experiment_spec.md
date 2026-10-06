@@ -11,7 +11,8 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration exists, but routing/model integration is not implemented.
+check. MoE configuration and the top-1 router exist; expert dispatch and MoE model
+integration are not implemented.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -510,23 +511,27 @@ Use a linear router with softmax probabilities and top-k selection on normalized
 FFN input. Begin with top-1 gather/scatter dispatch without capacity limits,
 then add capacity handling. Preserve token order.
 
-**Top-1 weighting and router gradient source remain unresolved.** Decide together
-at the S5.1 Plan gate before routing implementation or test approval.
-For selected expert `e = argmax(p)`:
+**Approved top-1 contract:** for selected expert `e = argmax(p)`, use the raw
+softmax gate: `p_e * E_e(x)`. With identical experts and no dropping, output is
+`p_e * DenseFFN(x)`, not exact dense equivalence. Task-loss router gradients flow
+through `p_e`, not discrete selection. Test task/auxiliary gradients separately,
+avoiding degenerate zero-gradient inputs.
 
-| Alternative | Output | Identical experts, no dropping | Router task-loss gradient |
-| --- | --- | --- | --- |
-| Raw softmax gate | `p_e * E_e(x)` | `p_e * DenseFFN(x)` | Through `p_e`, not discrete selection |
-| Normalize selected gate to 1 | `E_e(x)` | `DenseFFN(x)` | None through gate or selection |
+`Top1Router(*, d_model: int, num_experts: int)` receives already-normalized
+`(B, L, D)` tokens. Its biased linear projection uses PyTorch's default
+initialization. `forward(x=...)` returns a tuple of full softmax probabilities
+`(B, L, E)`, int64 selected expert indices `(B, L)` and raw selected probabilities
+`(B, L)`. Exact ties select the lowest expert index. An incompatible embedding
+width raises `ValueError`. The router owns no normalization, expert execution,
+capacity handling, auxiliary loss or retained per-forward state; the FFN still
+returns a single `(B, L, D)` tensor.
 
-Normalized top-1 needs another router-training source, such as auxiliary loss.
-Do not require both exact dense equivalence and nonzero task-loss router gradients
-under these alternatives. Test task/auxiliary gradients separately, avoiding
-degenerate zero-gradient inputs.
+Initially, routing has no added noise in training or evaluation. The owner
+intends to implement noisy routing in a future, separately approved step;
+its distribution, magnitude and train/evaluation policy remain undecided.
 
 Additional decisions remain open at their Plan gates:
 
-- S5.1: router noise.
 - S5.4: overflow selection policy and dropped-token output. Top-1 capacity factor
   is 1.25, with `C = ceil(T / E * 1.25)`, `T = B * L`.
 - S5.5: capacity interaction with load statistics and per-layer loss aggregation.

@@ -146,11 +146,13 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 5: MoE components
 
-- [ ] **S5.1** Top-1 router (softmax gating).
-  - Open: output gate weighting, identical-expert expected output, router
-    gradient source, and router noise. Resolve the contract in
-    [experiment_spec.md](experiment_spec.md) at this Plan gate before
-    implementing routing or approving its tests.
+- [x] **S5.1** Top-1 router (softmax gating).
+  - Approved: raw selected softmax gates; identical experts yield
+    `p_selected * DenseFFN(x)`. Task-loss router gradients flow through the
+    selected probability, not discrete selection. No router noise initially;
+    future noisy routing needs a separately approved contract.
+  - Verified: 14 router cases on CPU and MPS, analytical gate gradients,
+    100% router statement coverage and 119 model regression cases on CPU.
 - [ ] **S5.2** Expert bank (N independent FFNs).
 - [ ] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
   capacity limit yet). Tests first: identical experts satisfy the approved
