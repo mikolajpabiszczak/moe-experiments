@@ -1008,3 +1008,43 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   the values and validation assertions unchanged; the selected suite then passed.
 - **Consequence:** Give distinct IDs to differently typed inputs that stringify
   identically, rather than dropping a case or relaxing strict pytest settings.
+
+### 2026-10-06 · Implementation · Dense CLI with protected final checkpoints
+- **Context:** S4.6b, training orchestration and Task wiring.
+- **Observation:** The owner approved explicit CLI stage paths, YAML-only
+  numerical settings, seeding before device-local model initialization and
+  native final-epoch checkpoint saving within fit. Existing outputs and
+  symlinks are rejected before tracking starts. Task training verifies data
+  without downloading and depends on explicit split generation.
+- **Evidence / reasoning:** Tests first failed on the missing entry-point
+  module. Offline CLI integration uses the approved real tiny CIFAR-format
+  verification files and lazy FakeData constructor boundary, leaving the
+  DataModule, model, optimizer, Trainer, tracking and checkpoint code real.
+  Two epochs with three training batches and accumulation two produce four
+  updates; observed post-update gradient norms stay below 0.010001 for the
+  configured 0.01 threshold. Initial weights match the seeded reference,
+  parameters change, and the final checkpoint reloads with matching logits.
+  Retrieved config and train/validation/LR metrics match the run contract;
+  no official-test dataset is constructed. All 81 training/pipeline regression
+  cases pass on CPU; all five entry-point cases pass on MPS. Quality checks,
+  module help and focused output/device preflight probes also pass.
+- **Consequence:** A final checkpoint is not a best-validation checkpoint.
+  Failed runs may retain a completed epoch's output, so retries require a new
+  path. Task checksums never bypass overwrite protection. Checkpoint uploads,
+  successful real-data Task freshness and final evaluation remain later work.
+
+### 2026-10-06 · Library · Warning collectors need one owner per integration scope
+- **Context:** S4.6b CLI integration test harness.
+- **Observation:** Nested warnings.catch_warnings collectors route all recorded
+  warnings to the innermost collector, even when an outer scope configured
+  the filter. The existing loader advisory collector therefore captured the
+  separately approved SQLAlchemy warning and rejected its category.
+- **Evidence / reasoning:** Training and checkpoint saving completed, but the
+  test failed while leaving its warning context. The owner approved combining
+  the existing exact warning permissions and assertions in the CLI handler;
+  no additional warning category or global filter was allowed.
+- **Consequence:** Compose integration warning handling in a single collector.
+  The owner also approved the directly related Task-listing expectation update,
+  an unambiguous checkpoint test variable, and earlier post-teardown device
+  alignment for MPS comparisons. Inputs and learning/reload assertions remain
+  unchanged.

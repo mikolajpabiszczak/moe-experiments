@@ -136,7 +136,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     and optional positive per-epoch train/validation batch limits.
   - Defaults use CPU and all batches. Stage paths remain explicit CLI/Task
     inputs rather than recipe fields.
-- [ ] **S4.6b** Training entry point (typer CLI with `--config`) and Task wiring.
+- [x] **S4.6b** Training entry point (typer CLI with `--config`) and Task wiring.
   - Seed from the run config before model construction; S7.1 retains
     deterministic-execution checks and multi-seed comparison work.
   - Open: explicit path options, checkpoint overwrite policy, pipeline

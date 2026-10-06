@@ -74,6 +74,59 @@ tasks:
         uv run python -m moe_experiments.data.split
         --config "{{.CONFIG}}" --output "{{.OUTPUT}}"
 
+  data:verify:
+    desc: Verify prepared CIFAR-100 without downloading
+    requires:
+      vars: [CONFIG, ROOT]
+    preconditions:
+      - sh: 'test -f "{{.CONFIG}}"'
+        msg: CONFIG must point to an existing experiment YAML file
+    cmds:
+      - >-
+        uv run python -m moe_experiments.data.download verify
+        --config "{{.CONFIG}}" --root "{{.ROOT}}"
+
+  train:
+    desc: Fit a dense model with explicit inputs and a new final checkpoint
+    requires:
+      vars: [CONFIG, ROOT, SPLIT, CHECKPOINT, EXPERIMENT]
+    preconditions:
+      - sh: 'test -f "{{.CONFIG}}"'
+        msg: CONFIG must point to an existing experiment YAML file
+      - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
+        msg: TRACKING_DIR must be an absolute local directory
+    deps:
+      - task: data:verify
+        vars:
+          CONFIG: '{{.CONFIG}}'
+          ROOT: '{{.ROOT}}'
+      - task: data:split
+        vars:
+          CONFIG: '{{.CONFIG}}'
+          OUTPUT: '{{.SPLIT}}'
+    method: checksum
+    sources:
+      - '{{.CONFIG}}'
+      - '{{.SPLIT}}'
+      - '{{.ROOT}}/cifar-100-python/train'
+      - '{{.ROOT}}/cifar-100-python/test'
+      - '{{.ROOT}}/cifar-100-python/meta'
+      - src/moe_experiments/**/*.py
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+      - Taskfile.yml
+    generates:
+      - '{{.CHECKPOINT}}'
+    cmds:
+      - >-
+        uv run python -m moe_experiments.training.entrypoint
+        --config "{{.CONFIG}}" --root "{{.ROOT}}" --split "{{.SPLIT}}"
+        --checkpoint "{{.CHECKPOINT}}"
+        --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
+        --artifact-root "{{.TRACKING_DIR}}/artifacts"
+        --experiment-name "{{.EXPERIMENT}}" --repository "{{.TASKFILE_DIR}}"
+
   tracking:ui:
     desc: Start local SQLite-backed MLflow with separate artifact storage
     preconditions:

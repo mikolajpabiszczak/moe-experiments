@@ -538,6 +538,42 @@ Approved at S4.6a, the configuration half of the approved S4.6 split:
   previously approved move of basic run seeding before model construction.
   S7.1 retains deterministic-execution checks and multi-seed comparisons.
 
+## Dense entry-point contract
+
+Approved at S4.6b:
+
+- The Typer module `training.entrypoint` requires `--config`, `--root`,
+  `--split`, `--checkpoint`, `--tracking-database`, `--artifact-root`,
+  `--experiment-name` and `--repository`. Direct CLI paths resolve from the
+  caller's working directory; Task paths resolve from the repository root.
+- Consume numerical settings only from YAML. Reject MoE recipes until their
+  integration exists. Verify prepared data and the persisted split without
+  downloading or generating a split in the Python training command.
+- Check the explicitly selected device and output safety before creating an
+  MLflow run. Reject existing checkpoint paths, including symlinks; require
+  a `.ckpt` filename without metric-template braces. No overwrite or resume.
+- Seed from the run configuration before model initialization and iteration.
+  Construct components with explicit settings, never configuration objects.
+- Run single-device fit with configured epochs, precision, clipping,
+  accumulation, batch caps and logging cadence. Use native LR monitoring and
+  an unmonitored native checkpoint callback that saves each completed epoch
+  to the explicit path, leaving the final epoch's full checkpoint on success.
+  No version-suffixed output names or automatic checkpoint artifact uploads.
+- Native checkpoint saving occurs within fit, before successful run
+  finalization. Training never evaluates or loads official-test images.
+  Best-validation checkpoint selection remains S7.2.
+- Task `train` declares its sources and checkpoint output, depends on
+  verification-only `data:verify` and the existing split-generation task,
+  and uses checksum freshness. No training dependency downloads data.
+  Changed inputs cannot bypass checkpoint overwrite protection.
+- Offline CLI tests may reuse tiny real CIFAR-format files and checksum
+  metadata overrides for verification, plus the approved lazy FakeData
+  constructor boundary for official dataset cardinalities. Training, tracking
+  and checkpoint implementations remain real. Existing exact third-party
+  warning allowances are reused; no new global warning policy.
+- Task dry-run and failure checks are offline. Successful production-Task
+  execution/freshness with the prepared real dataset is verified in S4.7.
+
 ## Implementation and configuration boundary
 
 Approved in unnumbered maintenance after S3.4b:

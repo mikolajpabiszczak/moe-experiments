@@ -78,8 +78,69 @@ local directory on the Task command line. The target rejects relative paths.
 It uses one server worker and direct local artifact access, without an
 artifact proxy.
 
-Train and evaluation targets will be added alongside their stage
-implementations; there is no runnable training pipeline yet.
+The dense training target is available. Official-test evaluation remains a
+separate later stage; ordinary training never invokes it.
+
+### Dense training entry point
+
+The following is an **owner-launched full-training example**: the dense recipe
+defaults to 200 epochs and all batches. Agents do not run this command. A smoke
+run must use a separate explicitly bounded recipe with short epochs/warmup,
+small batch size and positive runtime batch limits; the real-data smoke
+verification follows in S4.7.
+
+```bash
+task train \
+  CONFIG=configs/dense.yaml ROOT=data/cifar100 \
+  SPLIT=data/splits/cifar100.json \
+  CHECKPOINT=models/dense-seed1/final.ckpt \
+  EXPERIMENT=cifar100-comparison
+```
+
+Task first verifies the prepared dataset without downloading and creates or
+refreshes the explicit split through `data:split`. Those prerequisites are
+independent. Configuration, split, dataset files, source code and toolchain are
+declared inputs; the checkpoint is the declared output. Checksums skip unchanged
+successful work. Changed inputs or `task --force` never bypass output protection:
+if retraining is needed, choose a new checkpoint path.
+
+The equivalent direct CLI requires an existing split and resolves paths from
+your shell's working directory:
+
+```bash
+uv run python -m moe_experiments.training.entrypoint \
+  --config configs/dense.yaml --root data/cifar100 \
+  --split data/splits/cifar100.json \
+  --checkpoint models/dense-seed1/final.ckpt \
+  --tracking-database mlflow/mlflow.db \
+  --artifact-root mlflow/artifacts \
+  --experiment-name cifar100-comparison --repository .
+```
+
+There are no numerical CLI overrides, automatic device fallbacks, downloads
+or split generation in this command. It seeds before model initialization and
+uses the configured single device, float32 precision, epochs, batch limits,
+accumulation, gradient-norm clipping and LR logging cadence. MoE recipes fail
+explicitly until integration is implemented.
+
+Existing checkpoint paths and symlinks are rejected before tracking starts.
+Checkpoint names must end in `.ckpt` and must not contain metric-template
+braces. A native unmonitored callback saves each completed epoch to that path;
+on success the file contains the **final epoch**, not the best validation
+checkpoint. It includes model, optimizer and scheduler state. A failed run can
+leave its last completed epoch's checkpoint; use a new path when retrying.
+Loguru reports the output and MLflow run ID. No checkpoint bytes are
+automatically uploaded to MLflow yet.
+
+Only fit setup is used: verification checks archive files, but no official-test
+dataset is constructed or evaluated. Best-validation selection remains S7.2,
+and single final test evaluation remains S7.3.
+
+To verify preparation independently:
+
+```bash
+task data:verify CONFIG=configs/dense.yaml ROOT=data/cifar100
+```
 
 ### Dense training tracking
 
