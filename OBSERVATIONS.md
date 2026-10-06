@@ -813,3 +813,74 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Call the scheduler after optimizer updates, not after
   individual accumulated minibatches. Reconstruct its settings before restoring
   optimizer/scheduler state. Epoch-to-update conversion remains S4.4.
+
+### 2026-10-06 · Implementation · Classification metrics weight examples
+- **Context:** S4.3, classification LightningModule.
+- **Observation:** The owner approved epoch-only loss and fractional top-1
+  accuracy, with explicit batch sizes for Lightning's mean reduction. A batch
+  of three correct predictions followed by two incorrect predictions must
+  produce 3/5 accuracy, not the unweighted batch mean 1/2.
+- **Evidence / reasoning:** A real ViT with constant classifier logits makes
+  independent loss/accuracy expectations simple. Real Trainer validation/test
+  loops check unequal batches, repeated aggregate resets and separate stages.
+- **Consequence:** Keep returned training loss differentiable; Lightning can
+  detach logged values independently. Optimizer integration remains S4.4.
+
+### 2026-10-06 · Library · Explicit warnings in tiny Lightning step tests
+- **Context:** S4.3 tests, before optimizer integration.
+- **Observation:** Lightning supports direct step calls but warns when logging
+  without an attached Trainer. Tiny zero-worker loaders may also trigger a
+  performance advisory on machines with spare CPU capacity.
+- **Evidence / reasoning:** Installed Lightning implementations show both
+  warning paths. The owner approved asserting the missing-Trainer warning and
+  narrowly capturing only the optional low-worker-count advisory.
+- **Consequence:** No Trainer, optimizer or logging doubles are needed.
+  Integration tests retain errors for unrelated warnings; the advisory handling
+  does not apply to production code.
+  Initial integration checks also encountered Lightning's unused-GPU advisory
+  when the default CPU fixture was selected on the MPS-capable machine. The owner
+  approved narrowly capturing that advisory only for explicit CPU selection,
+  preserving both the chosen device and the warnings-as-errors policy.
+
+### 2026-10-06 · Library · Lightning uses PyTorch's deprecated LeafSpec
+- **Context:** S4.3 real Trainer validation/test integration.
+- **Observation:** Lightning's CombinedLoader calls its pytree helper, which
+  constructs `torch.utils._pytree.LeafSpec`. PyTorch emits a FutureWarning
+  recommending `TreeSpec.is_leaf()`; warnings-as-errors block the evaluation
+  loop before it reaches the classification step.
+- **Evidence / reasoning:** All three real-loop tests failed at that third-party
+  call while 58 related cases passed. The owner approved capturing this exact
+  deprecation only from the Lightning/PyTorch pytree utilities in test contexts,
+  checking its text, category and source, rather than changing dependencies.
+- **Consequence:** No production suppression or global warning exemption.
+  Revisit the narrow test allowance when Lightning adopts the current API.
+
+### 2026-10-06 · Implementation · Log TorchMetrics objects for accuracy lifecycle
+- **Context:** S4.3 review revision, approved after investigating metric resets.
+- **Observation:** The original batch-size-weighted tensor accuracy was correct:
+  real evaluation tests verified 3/5 accuracy and independent repeated runs.
+  The owner approved independent registered TorchMetrics accuracy objects for
+  train, validation and test, logging the objects so Lightning computes and
+  resets their state. Loss remains a batch-size-weighted tensor mean.
+- **Evidence / reasoning:** A hand-calculated example gives 0.6 with micro
+  accuracy but 1/3 with TorchMetrics' default macro averaging. Explicit micro
+  averaging preserves global top-1 accuracy. New tests first failed six cases
+  on missing metric objects, then check accumulation, stage isolation and empty
+  state after real evaluation loops.
+- **Consequence:** Declare TorchMetrics directly, set micro averaging and top-1,
+  and let Lightning manage resets without manual epoch hooks. The owner approved
+  inferring classes from logits: explicit num_classes=1 is rejected by
+  TorchMetrics, while inference preserves the existing one-class ViT contract.
+  Multi-epoch fit lifecycle tests remain S4.4.
+
+### 2026-10-06 · Library · ty misreads dynamically wrapped TorchMetrics methods
+- **Context:** S4.3 TorchMetrics revision, type verification.
+- **Observation:** TorchMetrics replaces instance update/compute methods with
+  wrapped callables during construction. Ty infers a union including unbound
+  base methods, reporting false missing-self errors at six call sites.
+- **Evidence / reasoning:** Runtime inspection reports update(preds, target)
+  and compute() signatures, without self. All 64 related tests pass. The owner
+  approved six line-specific missing-argument exceptions rather than changing
+  runtime calls, adding typing wrappers or weakening annotations.
+- **Consequence:** Keep the normal TorchMetrics API and all other type rules.
+  Revisit these explicit exceptions when dependency method typing is corrected.

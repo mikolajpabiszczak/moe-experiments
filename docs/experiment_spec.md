@@ -105,6 +105,51 @@ Approved at S4.2:
   base rates and schedule settings, then restore both state dictionaries.
   The settings remain part of run configuration, not scheduler state.
 
+## Classification LightningModule contract
+
+Approved at S4.3:
+
+- `ClassificationModule(*, model: ViT)` wraps an explicitly constructed ViT,
+  never a configuration object. `forward(x: Float[Tensor, "B C IH IW"])
+  -> Float[Tensor, "B N"]` returns the model's raw logits.
+- `training_step`, `validation_step` and `test_step` take a batch sequence
+  containing floating-point images `(B, C, IH, IW)` and int64 labels `(B,)`,
+  plus Lightning's batch index. Default-collated lists and tuples are supported.
+  Forward and loss annotations check the tensor shapes in tests.
+- All steps return scalar mean classification loss, without detaching the
+  returned tensor. Training preserves gradients into the model.
+- Top-1 accuracy is a fraction in `[0, 1]`. Log epoch-only `train_loss`,
+  `train_accuracy`, `val_loss`, `val_accuracy`, `test_loss` and `test_accuracy`.
+  Pass explicit batch sizes to Lightning's mean reduction for loss so every
+  example has equal weight. Lightning resets epoch aggregates.
+- Revised after S4.3 review: use three independent registered TorchMetrics
+  `MulticlassAccuracy` objects named `train_accuracy`, `val_accuracy` and
+  `test_accuracy`. Set `average="micro"` and `top_k=1` explicitly, update
+  each object with logits and labels, and log the object itself. Lightning
+  computes and resets logged metric objects; do not add manual epoch resets.
+- Approved class-count inference omits `num_classes` in micro mode, using the
+  logits' class dimension and preserving valid one-class ViTs. The public
+  constructor remains unchanged. Declare TorchMetrics as a direct dependency.
+- Use one private step helper. No optimizer construction or MoE integration
+  is introduced; optimized fit integration and multi-epoch training lifecycle
+  tests remain S4.4.
+- Direct step tests assert Lightning's expected missing-Trainer logging
+  warning. Real validation/test loops use tiny tensor datasets, not official
+  test examples or doubles. Approved integration-test warning handling captures
+  only the low-worker-count advisory, optionally absent on single-core machines,
+  and the unused-GPU advisory when CPU is explicitly selected. Unrelated warnings
+  remain errors; the device fixture is never overridden to avoid an advisory.
+- An approved compatibility allowance captures the exact `LeafSpec`
+  deprecation `FutureWarning` from Lightning/PyTorch pytree utilities during
+  integration tests. Its text, category and source are checked; no global
+  warning policy or production dependency is changed. Revisit this allowance
+  when the dependencies stop using the deprecated API.
+- Approved TorchMetrics/ty typing allowance: six line-specific
+  `# ty: ignore[missing-argument]` annotations cover verified false missing-self
+  diagnostics on dynamically wrapped `update`/`compute` instance methods.
+  Runtime signature checks and behavior tests verify these calls. No other
+  type rules are suppressed; revisit when the method typing is corrected.
+
 ## Experiment variants
 
 Ratios below count the two expert/dense linear weight matrices only, ignoring
