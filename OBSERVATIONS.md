@@ -884,3 +884,43 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   runtime calls, adding typing wrappers or weakening annotations.
 - **Consequence:** Keep the normal TorchMetrics API and all other type rules.
   Revisit these explicit exceptions when dependency method typing is corrected.
+
+### 2026-10-06 · Implementation · Native AdamW optimization and norm clipping
+- **Context:** S4.4, dense Lightning optimization integration.
+- **Observation:** The owner approved one AdamW group covering all model
+  parameters, without bias/normalization exclusions. The module receives
+  explicit optimizer and warmup settings. Native Trainer settings own global
+  norm clipping and gradient accumulation; no custom optimizer or clipping
+  hooks are introduced.
+- **Evidence / reasoning:** Tests observe real optimizer hooks and Lightning
+  callbacks to check actual update rates and gradients before/after clipping,
+  fixed-batch learning and accuracy state across training epochs. Tests first
+  failed all six cases because the constructor lacked the new settings.
+- **Consequence:** Keep production Trainer argument wiring in S4.6. Defaults
+  remain in configuration, not component constructors; all variants use the
+  same optimizer, schedule and clipping policy.
+
+### 2026-10-06 · Implementation · Accumulation tails count as optimizer updates
+- **Context:** S4.4 optimizer-update accounting.
+- **Observation:** Lightning flushes an incomplete accumulation group at each
+  epoch end. Three full batches accumulated in groups of two yield two updates.
+  The owner approved retaining this policy and describing the batch-size
+  product as nominal; the final update can have fewer contributing batches.
+- **Evidence / reasoning:** Installed estimated_stepping_batches computes
+  ceil(actual_batches / accumulation) per epoch. Integration tests compare
+  the actual six rates across three epochs with a hand-calculated sequence.
+- **Consequence:** Derive warmup counts from actual Trainer batches, including
+  limits, not dataset size. Preserve the same tail policy for every variant.
+
+### 2026-10-06 · Library · Trainer teardown moves the module to CPU
+- **Context:** S4.4 post-training learning check on MPS.
+- **Observation:** The single-device strategy tears down by moving the
+  LightningModule to CPU. Direct post-fit inference with tensors still on MPS
+  therefore fails with an input/weight device mismatch.
+- **Evidence / reasoning:** Twenty of 21 MPS integration cases passed; the
+  learning check failed on its final forward call, not its loss assertion.
+  Installed Strategy.teardown explicitly calls lightning_module.cpu().
+  The owner approved moving the module back to the selected test device.
+- **Consequence:** Direct inference after Trainer teardown must align model
+  and input devices explicitly. The 20-update limit and 50% loss-drop criterion
+  remain unchanged.

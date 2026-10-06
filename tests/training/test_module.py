@@ -1,51 +1,20 @@
 import math
-import re
-import warnings
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
 import pytest
 import torch
-from lightning.fabric.utilities.warnings import PossibleUserWarning
-from lightning.pytorch import Trainer
-from torch import Tensor
-from torch.utils.data import DataLoader, TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
 
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
-
-
-@pytest.fixture
-def module(device: torch.device) -> ClassificationModule:
-    torch.manual_seed(seed=0)
-    with device:
-        model = ViT(
-            image_size=4,
-            patch_size=2,
-            in_channels=3,
-            num_classes=3,
-            d_model=8,
-            num_layers=1,
-            num_heads=2,
-            ffn_hidden_dim=16,
-            dropout=0.0,
-            attention_dropout=0.0,
-            cls_init_std=0.02,
-        )
-        return ClassificationModule(model=model)
-
-
-def set_constant_logits(
-    *, module: ClassificationModule, device: torch.device
-) -> None:
-    with torch.no_grad():
-        module.model.head.weight.zero_()
-        module.model.head.bias.copy_(
-            other=torch.tensor(data=[2.0, 0.0, -1.0], device=device)
-        )
+from tests.training.conftest import (
+    assert_accuracy_reset,
+    loader_advisory,
+    make_loader,
+    make_trainer,
+    set_constant_logits,
+)
 
 
 def expected_loss(*, labels: list[int]) -> float:
@@ -53,86 +22,6 @@ def expected_loss(*, labels: list[int]) -> float:
     return log_partition - sum(
         [2.0, 0.0, -1.0][label] for label in labels
     ) / len(labels)
-
-
-def assert_accuracy_reset(*, metric: MulticlassAccuracy) -> None:
-    assert metric.update_count == 0
-    for state in metric.metric_state.values():
-        assert isinstance(state, Tensor)
-        assert torch.count_nonzero(input=state) == 0
-
-
-def make_loader(
-    *, device: torch.device, labels: list[int]
-) -> DataLoader[tuple[Tensor, ...]]:
-    torch.manual_seed(seed=1)
-    images = torch.randn(size=(len(labels), 3, 4, 4), device=device)
-    targets = torch.tensor(data=labels, device=device)
-    return DataLoader(
-        dataset=TensorDataset(images, targets),
-        batch_size=3,
-        shuffle=False,
-        num_workers=0,
-    )
-
-
-def make_trainer(*, device: torch.device, tmp_path: Path) -> Trainer:
-    with warnings.catch_warnings(record=True) as caught:
-        if device.type == "cpu":
-            warnings.filterwarnings(
-                action="always",
-                message=r"GPU available but not used\.",
-                category=PossibleUserWarning,
-            )
-        trainer = Trainer(
-            accelerator="gpu" if device.type == "cuda" else device.type,
-            devices=1,
-            default_root_dir=tmp_path,
-            logger=False,
-            enable_checkpointing=False,
-            enable_progress_bar=False,
-            enable_model_summary=False,
-        )
-    for warning in caught:
-        assert device.type == "cpu"
-        assert issubclass(warning.category, PossibleUserWarning)
-        assert str(warning.message).startswith("GPU available but not used.")
-    return trainer
-
-
-@contextmanager
-def loader_advisory(*, stage: Literal["val", "test"]) -> Iterator[None]:
-    message = f"The '{stage}_dataloader' does not have many workers"
-    deprecation = (
-        "`isinstance(treespec, LeafSpec)` is deprecated, use "
-        "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
-    )
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.filterwarnings(
-            action="always", message=message, category=PossibleUserWarning
-        )
-        warnings.filterwarnings(
-            action="always",
-            message=re.escape(deprecation),
-            category=FutureWarning,
-            module=(
-                r"(lightning\.pytorch\.utilities\._pytree"
-                r"|torch\.utils\._pytree)$"
-            ),
-        )
-        yield
-    for warning in caught:
-        if issubclass(warning.category, FutureWarning):
-            assert str(warning.message) == deprecation
-            assert warning.filename.endswith(
-                (
-                    "/lightning/pytorch/utilities/_pytree.py",
-                    "/torch/utils/_pytree.py",
-                )
-            )
-        else:
-            assert issubclass(warning.category, PossibleUserWarning)
-            assert str(warning.message).startswith(message)
 
 
 @pytest.mark.parametrize(argnames="batch_size", argvalues=[1, 3])
@@ -236,7 +125,15 @@ def test_one_class_model_retains_supported_accuracy(
             attention_dropout=0.0,
             cls_init_std=0.02,
         )
-        module = ClassificationModule(model=model)
+        module = ClassificationModule(
+            model=model,
+            lr=0.03,
+            weight_decay=0.05,
+            betas=(0.9, 0.999),
+            eps=1e-8,
+            warmup_epochs=1,
+            min_lr=0.003,
+        )
     images = torch.randn(size=(2, 3, 4, 4), device=device)
     targets = torch.zeros(size=(2,), dtype=torch.int64, device=device)
 

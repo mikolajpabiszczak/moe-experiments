@@ -150,6 +150,37 @@ Approved at S4.3:
   Runtime signature checks and behavior tests verify these calls. No other
   type rules are suppressed; revisit when the method typing is corrected.
 
+## AdamW and automatic optimization contract
+
+Approved at S4.4:
+
+- Extend `ClassificationModule` with required keyword-only `lr: float`,
+  `weight_decay: float`, `betas: tuple[float, float]`, `eps: float`,
+  `warmup_epochs: int` and `min_lr: float`, alongside `model: ViT`.
+  Orchestration extracts validated fields; the module receives no config.
+- `configure_optimizers()` returns Lightning's `OptimizerLRSchedulerConfig`,
+  constructing one AdamW parameter group covering all model parameters,
+  including biases and normalization parameters, without exclusions.
+- Derive total updates from `Trainer.estimated_stepping_batches` and require
+  a finite positive integer count and finite positive training-batch count.
+  Updates per epoch are `ceil(num_training_batches / accumulate_grad_batches)`;
+  warmup updates are this count multiplied by the supplied warmup epochs.
+  Use the actual Trainer batch count, including batch limits, not dataset size.
+  The S4.2 scheduler validates that a decay phase remains.
+- Return the schedule with `interval="step"` and `frequency=1` so Lightning's
+  automatic optimization advances it after optimizer updates. No custom
+  optimizer-step, accumulation or clipping hooks are introduced.
+- Native Trainer settings control configured gradient accumulation and global
+  gradient-norm clipping at `optim.gradient_clip_val`. Real fit tests verify
+  these controls in S4.4; production entry-point argument wiring remains S4.6.
+- Keep Lightning's native end-of-epoch flush for incomplete accumulation
+  groups. The batch-size product is nominal: a final incomplete group has fewer
+  contributing batches. Preserve loader and accumulation policies across all
+  compared variants; do not silently discard additional data.
+- Integration tests observe real callbacks and optimizer hooks, check actual
+  rates and gradient norms, require at least a 50% fixed-batch loss reduction
+  within 20 updates, and verify metric resets across two training epochs.
+
 ## Experiment variants
 
 Ratios below count the two expert/dense linear weight matrices only, ignoring
@@ -427,10 +458,12 @@ Approved at S1.2:
   performed. Boolean and string elements are rejected.
 - Epochs and accumulation count are positive integers;
   `0 <= warmup_epochs < epochs` leaves a nonempty cosine-decay phase.
-- Effective batch size is
+- Nominal effective batch size is
   `data.batch_size * optim.accumulate_grad_batches` on the single device;
   defaults yield 128. Smaller per-step batches can preserve this with
-  accumulation. The same recipe must be used across compared variants.
+  accumulation for complete groups. S4.4 approved native end-of-epoch flushing:
+  a final incomplete group can be smaller. The same recipe and tail policy
+  must be used across compared variants.
 - Split seed, normalization, artifact paths and data-loader settings remain
   deferred to Phase 3. This step does not construct optimizers or run training.
 
