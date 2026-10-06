@@ -28,8 +28,22 @@ across compared runs; changing the run seed does not change the partition.
 dataset-specific normalization; mean and standard deviation are not editable
 recipe fields. Other datasets will be selectable only when their data support
 and normalization constants are implemented together.
-Omitted model, data or optimization settings use the validated schema defaults.
+Omitted model, data, optimization or runtime settings use the validated
+schema defaults.
 Optimizer parameters are nested under `optim.optimizer`.
+
+`runtime.device` explicitly selects `cpu` (default), `mps` or `cuda`; there
+is no automatic choice or fallback. Loading configuration does not check device
+availability. Initial `runtime.precision` accepts only `32-true` (float32).
+`runtime.log_every_n_steps` defaults to 50 and controls native Trainer logging
+cadence; classification loss/accuracy remain epoch metrics.
+
+`runtime.limit_train_batches` and `runtime.limit_val_batches` default to
+`null` (all batches). A positive integer caps batches **per epoch**, not the
+dataset partition or total optimizer updates. Fractions and zero are rejected.
+For a bounded smoke run, also set epochs and warmup explicitly under `optim`;
+batch limits never silently shorten either. Keep execution settings and
+optimization budgets identical across compared variants.
 
 The loader rejects unknown fields, invalid values, duplicate YAML keys and
 merge-key inheritance. File, decoding, YAML and validation errors propagate;
@@ -38,8 +52,9 @@ for YAML floats, such as `0.0003`: PyYAML treats `3e-4` as a string.
 
 To serialize resolved settings, pass `config.model_dump(mode="json")` to
 `yaml.safe_dump`; reloading preserves their values. Loading does not seed,
-construct a model, download data or launch training. Pipeline paths and other
-settings deferred to later phases are not part of these recipes yet.
+construct a model, download data or launch training. Stage input/output paths
+remain explicit CLI/Task inputs, not recipe fields. Runtime settings are defined
+at S4.6a; the training entry point will wire them in S4.6b.
 
 ## Pipeline and artifacts
 
@@ -307,8 +322,9 @@ workers are disabled. Each loader owns an independent run-seeded generator
 whose state advances rather than resetting each epoch. Workers use
 Lightning's seed initialization at single-device rank 0. The DataModule does
 not seed global RNGs: with zero workers, the caller must seed the main process
-once before iteration to reproduce training augmentation. Whole-run entry-point
-seeding remains S7.1 work.
+once before iteration to reproduce training augmentation. Basic run seeding
+will be wired in the S4.6b entry point; deterministic-execution checks and
+multi-seed comparisons remain S7.1 work.
 
 Task dependencies will declare the DAG explicitly, while `sources` and
 `generates` describe file inputs and outputs for checksum-based freshness

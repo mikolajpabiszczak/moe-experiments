@@ -977,3 +977,34 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   dependency change. Unrelated warnings still fail. Revisit the narrow
   compatibility allowance when MLflow removes the deprecated relationship
   strategy.
+
+### 2026-10-06 · Implementation · YAML execution controls before CLI assembly
+- **Context:** S4.6a, the approved configuration half of the S4.6 split.
+- **Observation:** The owner approved separate configuration and entry-point
+  steps. Runtime settings explicitly select CPU/MPS/CUDA, keep float32 precision,
+  define logging cadence and optionally cap training/validation batches per
+  epoch. Defaults use CPU, cadence 50 and all batches. Paths stay explicit
+  CLI/Task inputs; there is no automatic device choice or hidden smoke override.
+- **Evidence / reasoning:** Tests first failed to import the missing runtime
+  schema. The 58 new runtime cases check defaults, strict types, boundaries,
+  rejected settings and JSON Schema descriptions/constraints. Composition and
+  loader tests preserve old model/data/optimizer expectations, add independent
+  runtime defaults and round-trip both default and nondefault settings.
+  All 505 selected configuration and existing local-tracking regression cases
+  pass, with 100% statement coverage of configuration code. Lint, formatting
+  and type checks pass. No downloaded data or experiment training is used.
+- **Consequence:** A loaded recipe now includes runtime settings in its resolved
+  configuration, while old partial recipes still load. Device availability,
+  basic seeding and Trainer wiring remain S4.6b. Batch caps do not adjust epochs,
+  warmup or the persisted split; compared variants keep the same budget.
+
+### 2026-10-06 · Library · Strict pytest IDs distinguish strings from integers
+- **Context:** S4.6a invalid-precision parametrization.
+- **Observation:** String `"32"` and integer `32` produce the same default
+  pytest parameter ID. The project's strict parametrization-ID checking rejects
+  that collision at collection.
+- **Evidence / reasoning:** After the runtime schema was added, collection
+  stopped on the two IDs. The owner approved explicit descriptive IDs, leaving
+  the values and validation assertions unchanged; the selected suite then passed.
+- **Consequence:** Give distinct IDs to differently typed inputs that stringify
+  identically, rather than dropping a case or relaxing strict pytest settings.

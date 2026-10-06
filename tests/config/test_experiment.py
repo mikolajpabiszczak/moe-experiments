@@ -15,6 +15,11 @@ def test_experiment_composes_default_schemas() -> None:
     assert config.optim.optimizer.name == "adamw"
     assert config.optim.optimizer.lr == 0.0003
     assert config.optim.epochs == 200
+    assert config.runtime.device == "cpu"
+    assert config.runtime.precision == "32-true"
+    assert config.runtime.log_every_n_steps == 50
+    assert config.runtime.limit_train_batches is None
+    assert config.runtime.limit_val_batches is None
 
 
 def test_experiment_nested_defaults_are_independent() -> None:
@@ -25,6 +30,7 @@ def test_experiment_nested_defaults_are_independent() -> None:
     assert first.data is not second.data
     assert first.optim is not second.optim
     assert first.optim.optimizer is not second.optim.optimizer
+    assert first.runtime is not second.runtime
 
 
 @pytest.mark.parametrize(argnames="field", argvalues=["name", "seed"])
@@ -72,6 +78,9 @@ def test_experiment_rejects_invalid_seed(value: object) -> None:
         ("model", {"unknown": 1}),
         ("data", {"unknown": 1}),
         ("optim", {"unknown": 1}),
+        ("runtime", {"device": "auto"}),
+        ("runtime", {"limit_train_batches": 0}),
+        ("runtime", {"unknown": 1}),
     ],
 )
 def test_experiment_validates_nested_settings(
@@ -84,7 +93,7 @@ def test_experiment_validates_nested_settings(
 
 
 @pytest.mark.parametrize(
-    argnames="field", argvalues=["model", "data", "optim"]
+    argnames="field", argvalues=["model", "data", "optim", "runtime"]
 )
 @pytest.mark.parametrize(
     argnames="value", argvalues=[None, "defaults", [], False]

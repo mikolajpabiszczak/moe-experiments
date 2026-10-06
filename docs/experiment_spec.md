@@ -474,13 +474,16 @@ Approved at S1.3:
 - `ExperimentConfig` requires a `name` containing non-whitespace text and an
   explicit integer `seed` in `[0, 4294967295]`, Lightning's supported range.
   The name is a descriptive label, not a file path or a behavior selector.
-  This step stores the seed; actual seeding belongs to S7.1.
-- `model`, `data` and `optim` compose the approved schemas and default to
-  independent instances of each. Partial YAML may use schema defaults;
-  unknown fields and inappropriate types are rejected at every level.
+  This step stores the seed; basic entry-point seeding moves to S4.6b.
+  Deterministic-execution checks and multi-seed comparisons remain S7.1.
+- `model`, `data`, `optim` and (added at S4.6a) `runtime` compose the approved
+  schemas and default to independent instances of each. Partial YAML may
+  use schema defaults; unknown fields and inappropriate types are rejected
+  at every level.
 - Tracked experiment YAML lives in the top-level `configs/` directory.
   `configs/dense.yaml` explicitly lists all currently approved settings and
-  uses run seed 1. Pipeline and artifact paths remain undecided.
+  uses run seed 1. Stage paths remain explicit CLI/Task inputs; training path
+  options are approved in S4.6b.
 - Experiment recipes are user-editable inputs, not test fixtures. Loader
   tests define their own YAML and write it under pytest's `tmp_path`;
   changing experiment recipes must not affect test results.
@@ -498,6 +501,42 @@ Approved at S1.3:
 - Resolved configuration can be serialized with `model_dump(mode="json")`
   and `yaml.safe_dump`, then reloaded without changing its values. Beta
   sequences become YAML lists and are validated back into tuples.
+
+## Single-device runtime configuration contract
+
+Approved at S4.6a, the configuration half of the approved S4.6 split:
+
+- `RuntimeConfig` lives in `config/runtime.py` and is composed as
+  `ExperimentConfig.runtime` with independent default instances. Omitting
+  runtime settings preserves loading of existing partial recipes; resolved
+  configuration includes the new runtime section.
+- `device` accepts only `cpu`, `mps` or `cuda`, defaulting to `cpu`. There is
+  no automatic hardware choice or device fallback. Actual availability is
+  checked during execution, not recipe loading.
+- `precision` defaults to and accepts only `32-true`: float32 execution
+  for the initial baseline. Mixed precision is not introduced in this step.
+- `log_every_n_steps=50` is a strict positive integer controlling the native
+  Trainer logging cadence. Classification loss/accuracy remain epoch metrics;
+  LR monitoring follows this cadence.
+- `limit_train_batches=None` and `limit_val_batches=None` mean all batches.
+  Otherwise each is a strict positive integer batch cap applied per epoch,
+  not a fraction, dataset partition size or total optimizer-update limit.
+  Zero is rejected: neither training nor validation is disabled.
+- All fields are described in Pydantic's JSON Schema. Unknown settings and
+  inappropriate types are rejected, and defaults are validated, following
+  the existing strict schema policy. Counts reject booleans, strings and
+  floats, including nonfinite floats.
+- Epochs and warmup remain in `OptimConfig`. Runtime limits never silently
+  shorten warmup, adjust epochs or change the persisted split. Keep execution
+  settings and optimization budgets identical across compared variants.
+- Numerical execution settings belong in YAML. Dataset, split, checkpoint,
+  tracking and repository paths remain explicit CLI/Task inputs, following
+  the existing stage-path contract; exact options and resolution rules are
+  approved in S4.6b.
+- This step defines configuration only: no device initialization, seeding,
+  model construction or training. The S4.6b entry point implements the
+  previously approved move of basic run seeding before model construction.
+  S7.1 retains deterministic-execution checks and multi-seed comparisons.
 
 ## Implementation and configuration boundary
 
@@ -594,7 +633,7 @@ Approved at S3.3:
   through torchvision. Initial CIFAR-100 outputs are float32 `(3, 32, 32)`.
   Neither path resizes images. Do not reset random seeds in the factories
   or for each image; run and worker seeding are wired with data loading
-  and S7.1.
+  and the S4.6b entry point.
 - Tests use explicit temporary recipes and tiny in-memory images, never
   downloaded data or user-editable recipes. Check shape, manual
   normalization and scaling, deterministic evaluation, forced flips,
@@ -675,8 +714,9 @@ Approved at S3.4b:
   Preserve generator state across epochs; do not reset it on each loader
   call. Use Lightning's worker-seeding helper with the single-device rank 0.
   Do not reset global RNG state in the DataModule. With zero workers,
-  augmentation uses the caller-seeded main-process RNG; whole-run seeding
-  remains the S7.1 entry-point responsibility.
+  augmentation uses the caller-seeded main-process RNG; basic whole-run seeding
+  belongs to the S4.6b entry point. S7.1 retains deterministic-execution checks
+  and multi-seed comparison work.
 - Unit tests may replace only the imported torchvision dataset constructor
   with a factory returning real lazy `torchvision.datasets.FakeData` objects.
   This approved dependency-boundary double avoids large synthetic CIFAR

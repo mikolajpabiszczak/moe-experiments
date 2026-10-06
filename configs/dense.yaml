@@ -39,3 +39,10 @@ optim:
   min_lr: 0.000001
   gradient_clip_val: 1.0
   accumulate_grad_batches: 1
+
+runtime:
+  device: cpu
+  precision: 32-true
+  log_every_n_steps: 50
+  limit_train_batches: null
+  limit_val_batches: null

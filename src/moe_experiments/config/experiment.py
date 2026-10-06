@@ -3,6 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from moe_experiments.config.data import DataConfig
 from moe_experiments.config.model import ModelConfig
 from moe_experiments.config.optimization.optim import OptimConfig
+from moe_experiments.config.runtime import RuntimeConfig
 
 
 class ExperimentConfig(BaseModel):
@@ -57,5 +58,13 @@ class ExperimentConfig(BaseModel):
             "Typed optimizer recipe, learning-rate schedule and "
             "training controls; omission uses the approved AdamW "
             "and training defaults."
+        ),
+    )
+    runtime: RuntimeConfig = Field(
+        default_factory=RuntimeConfig,
+        description=(
+            "Single-device execution, float32 precision, logging cadence "
+            "and optional per-epoch batch limits; omission uses CPU and "
+            "all training/validation batches."
         ),
     )
