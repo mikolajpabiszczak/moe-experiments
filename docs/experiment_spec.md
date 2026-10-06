@@ -101,10 +101,6 @@ zero-gradient cases.
 
 Additional decisions remain open at their implementation Plan gates:
 
-- S3.4: data-loader settings. Pipeline and
-  local storage are approved at S3.1; the persisted split contract is
-  approved at S3.2. Stages declare explicit input/output paths; run artifacts
-  live in gitignored top-level directories.
 - S5.1: router noise.
 - S5.4: overflow selection policy and dropped-token output. Top-1 capacity
   factor is 1.25, with `C = ceil(T / E * 1.25)` and `T = B * L`.
