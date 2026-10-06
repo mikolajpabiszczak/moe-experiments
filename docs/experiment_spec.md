@@ -11,7 +11,10 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration exists, but routing/model integration is not implemented.
+check. MoE configuration, top-1 routing, independent experts and capacity-limited
+MoE FFN dispatch exist; MoE model integration is not implemented.
+The stateless per-layer load-balancing loss exists; training-loss composition
+remains S6.2.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -281,8 +284,8 @@ automatic split generation or evaluation.
 `classification_loss(*, logits: Float[Tensor, "B N"], targets: Int[Tensor, "B"])
 -> Float[Tensor, ""]` takes raw logits and int64 indices in `[0, N)`, returning
 differentiable scalar batch-mean cross-entropy without prior softmax, class weights
-or label smoothing. MoE auxiliary composition remains S6.2 after S5.5 approves
-per-layer aggregation; no unused auxiliary argument.
+or label smoothing. MoE auxiliary composition remains S6.2, using the approved
+mean of per-layer balancing losses; no unused auxiliary argument.
 
 `ClassificationModule(*, model: ViT, lr: float, weight_decay: float,
 betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float)`
@@ -510,28 +513,83 @@ Use a linear router with softmax probabilities and top-k selection on normalized
 FFN input. Begin with top-1 gather/scatter dispatch without capacity limits,
 then add capacity handling. Preserve token order.
 
-**Top-1 weighting and router gradient source remain unresolved.** Decide together
-at the S5.1 Plan gate before routing implementation or test approval.
-For selected expert `e = argmax(p)`:
+**Approved top-1 contract:** for selected expert `e = argmax(p)`, use the raw
+softmax gate: `p_e * E_e(x)`. With identical experts and no dropping, output is
+`p_e * DenseFFN(x)`, not exact dense equivalence. Task-loss router gradients flow
+through `p_e`, not discrete selection. Test task/auxiliary gradients separately,
+avoiding degenerate zero-gradient inputs.
 
-| Alternative | Output | Identical experts, no dropping | Router task-loss gradient |
-| --- | --- | --- | --- |
-| Raw softmax gate | `p_e * E_e(x)` | `p_e * DenseFFN(x)` | Through `p_e`, not discrete selection |
-| Normalize selected gate to 1 | `E_e(x)` | `DenseFFN(x)` | None through gate or selection |
+`Top1Router(*, d_model: int, num_experts: int)` receives already-normalized
+`(B, L, D)` tokens. Its biased linear projection uses PyTorch's default
+initialization. `forward(x=...)` returns a tuple of full softmax probabilities
+`(B, L, E)`, int64 selected expert indices `(B, L)` and raw selected probabilities
+`(B, L)`. Exact ties select the lowest expert index. An incompatible embedding
+width raises `ValueError`. The router owns no normalization, expert execution,
+capacity handling, auxiliary loss or retained per-forward state; the FFN still
+returns a single `(B, L, D)` tensor.
 
-Normalized top-1 needs another router-training source, such as auxiliary loss.
-Do not require both exact dense equivalence and nonzero task-loss router gradients
-under these alternatives. Test task/auxiliary gradients separately, avoiding
-degenerate zero-gradient inputs.
+`ExpertBank(*, d_model: int, num_experts: int, expert_hidden_dim: int,
+dropout: float)` is an `nn.ModuleList` subclass containing independently
+constructed `DenseFFN` experts. Each uses `ffn_hidden_dim=expert_hidden_dim`,
+the shared dropout setting and default initialization, without internal seed
+resets or copied parameters. Execute an expert with `bank[expert_index](x=...)`;
+standard `ModuleList` indexing applies. Experts preserve `(B, L, D)` and
+propagate their embedding-width errors. The bank has no separate `forward`,
+routing or combination logic. Registration, device movement, train/eval
+propagation and state dictionaries use standard PyTorch module behavior.
+
+`MoEFFN(*, d_model: int, num_experts: int, expert_hidden_dim: int,
+dropout: float, capacity_factor: float)` registers `router: Top1Router` and
+`experts: ExpertBank`.
+`forward(x=...)` maps already-normalized `(B, L, D)` tokens to a single tensor
+of the same shape. Flatten `T = B * L` tokens, gather each expert's selected
+tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
+selected probabilities and scatter back into original token order. Skip
+experts with no assignments. Noncontiguous inputs are supported. Width errors
+propagate from the router. The module adds no normalization, residual,
+auxiliary loss, metrics or retained routing state. Expert dropout follows the
+existing FFN contract.
+
+For top-1 routing, each expert retains at most
+`C = ceil(T / E * capacity_factor)` tokens, with default factor 1.25. This rule
+applies in both training and evaluation. For overloaded experts, keep the
+highest raw selected probabilities; exact ties favor the earliest flattened
+batch/token positions. Ranking is discrete and has no gradient. Retained
+tokens keep their original raw gates without renormalization. Overflow tokens
+are not executed by an expert and return exactly zero FFN output, leaving the
+surrounding Transformer residual unchanged. They contribute no task-loss
+gradient through this FFN. A factor at least E gives capacity at least T and
+preserves no-dropping behavior. Positive factors below one remain valid.
+
+The owner intends to implement overflow rerouting in a future, separately
+approved step. Fallback selection, allocation order, gate weighting and
+exhausted-capacity behavior remain undecided; no rerouting occurs initially.
+
+Initially, routing has no added noise in training or evaluation. The owner
+intends to implement noisy routing in a future, separately approved step;
+its distribution, magnitude and train/evaluation policy remain undecided.
+
+`load_balancing_loss(*, router_probabilities, expert_indices)` receives the
+router's original softmax probabilities `(B, L, E)` and corresponding int64
+top-1 indices `(B, L)`. It returns a scalar `E * sum_i(f_i * P_i)`, where
+`f_i` is the selected-token fraction and `P_i` the mean probability for expert
+i, both computed over all `T = B * L` tokens before capacity filtering.
+Overflow tokens remain included. Counts are discrete; gradients flow only
+through probabilities. Empty inputs and incompatible token shapes are
+rejected. Invalid indices raise `RuntimeError` before one-hot encoding;
+PyTorch dtype/device errors propagate. The explicit index check synchronizes
+the device so invalid MPS scatter indices cannot fail asynchronously at shutdown.
+
+For the training objective, average the per-layer losses across MoE layers
+and apply `aux_loss_weight` once to that mean. This aggregation keeps the
+coefficient's scale independent of model depth. S6.2 implements composition
+with classification loss; S5.5 adds no averaging wrapper or training wiring.
+Balanced fractions and probabilities give a per-layer loss of one. Balance
+loss gradients are tested separately from task-loss gradients, including
+router gradients from overflow tokens.
 
 Additional decisions remain open at their Plan gates:
 
-- S5.1: router noise.
-- S5.4: overflow selection policy and dropped-token output. Top-1 capacity factor
-  is 1.25, with `C = ceil(T / E * 1.25)`, `T = B * L`.
-- S5.5: capacity interaction with load statistics and per-layer loss aggregation.
-  Per-layer balance formula: `E * sum_i(f_i * P_i)`, where `f_i` is routed-token
-  fraction and `P_i` mean softmax probability for expert i; both are 1/E at balance.
 - S6.5: top-2 gate weighting/normalization and capacity accounting.
 
 Required sanity checks: approved-formula identical-expert output, selected/unselected

@@ -146,23 +146,47 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 5: MoE components
 
-- [ ] **S5.1** Top-1 router (softmax gating).
-  - Open: output gate weighting, identical-expert expected output, router
-    gradient source, and router noise. Resolve the contract in
-    [experiment_spec.md](experiment_spec.md) at this Plan gate before
-    implementing routing or approving its tests.
-- [ ] **S5.2** Expert bank (N independent FFNs).
-- [ ] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
-  capacity limit yet). Tests first: identical experts satisfy the approved
-  gating formula; only selected experts receive task-loss gradients; router
-  task-loss gradients match the approved contract; token order is preserved;
-  agreement with a per-token loop reference. If router training relies on the
-  auxiliary loss, its positive-gradient test belongs in S5.5.
-- [ ] **S5.4** Capacity factor, token dropping and overflow handling.
-  - Open: what a dropped token outputs (zero FFN output, i.e. residual only,
-    or something else).
-- [ ] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
-  - Test router gradients from the auxiliary loss separately from task loss.
+- [x] **S5.1** Top-1 router (softmax gating).
+  - Approved: raw selected softmax gates; identical experts yield
+    `p_selected * DenseFFN(x)`. Task-loss router gradients flow through the
+    selected probability, not discrete selection. No router noise initially;
+    future noisy routing needs a separately approved contract.
+  - Verified: 14 router cases on CPU and MPS, analytical gate gradients,
+    100% router statement coverage and 119 model regression cases on CPU.
+- [x] **S5.2** Expert bank (N independent FFNs).
+  - Approved: `ExpertBank` subclasses `nn.ModuleList`, with fresh `DenseFFN`
+    experts using explicit expert width and dropout. Standard indexing;
+    no separate forward, routing or combination logic.
+  - Verified: 16 expert-bank cases on CPU and MPS, independent parameters,
+    reference outputs, gradient isolation, state round-trip and dropout;
+    100% bank statement coverage and 135 model regression cases on CPU.
+- [x] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
+  capacity limit yet).
+  - Approved: tensor-only FFN interface; gather selected tokens per nonempty
+    expert, multiply outputs by raw gates and scatter to original positions.
+    No normalization, residual, auxiliary loss or retained routing state.
+  - Verified: 25 MoE cases on CPU and MPS, per-token output/backward reference,
+    identical-expert formula, selective expert gradients, analytical task-loss
+    router gradients, token order, uncapped routing and dropout; 100% MoE
+    statement coverage and 160 model regression cases on CPU.
+- [x] **S5.4** Capacity factor, token dropping and overflow handling.
+  - Approved: capacity ceil(T / E * capacity_factor) in training and
+    evaluation; highest raw gates retained, ties by original token position.
+    Overflow produces zero FFN output without expert execution or
+    renormalization. Future rerouting needs a separately approved contract.
+  - Verified: 43 MoE cases on CPU and MPS, exact capacity/rounding, confidence
+    and tie selection, capped output/backward reference, dropped-token
+    gradients and residual preservation; 100% MoE statement coverage and
+    223 model/config regression cases on CPU.
+- [x] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
+  - Approved: stateless per-layer loss over all pre-capacity assignments,
+    including overflow; gradients through probabilities, not assignment
+    counts. S6.2 averages layer losses and applies the auxiliary weight once.
+  - Verified: 21 balancing-loss cases on CPU and MPS, hand-calculated values,
+    invariants, analytical auxiliary router gradients, overflow gradients and
+    invalid inputs; 100% loss statement coverage and 199 model regressions
+    on CPU. Approved one-hot keyword compatibility exception and explicit
+    index guard handle observed PyTorch runtime/stub and MPS behavior.
 
 ## Phase 6: Integration and experiments
 

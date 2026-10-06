@@ -1107,3 +1107,107 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   as `FAILED` and re-raise the original exception. If termination itself fails,
   log that failure with the run ID without masking the initialization error.
   Successful initialization and Lightning fit finalization remain unchanged.
+
+### 2026-10-06 · Architecture · Raw top-1 gates, initially without router noise
+- **Context:** S5.1 Plan gate.
+- **Observation:** The owner approved raw selected softmax probabilities as
+  top-1 gates, no router noise initially, and future noisy-routing work.
+- **Evidence / reasoning:** Weighting the selected expert output by its
+  probability gives task loss a differentiable path to the router without
+  differentiating discrete selection. Normalizing the sole selected gate to
+  one would remove that path and require another router-training source.
+  Starting without noise keeps the initial routing contract deterministic.
+- **Consequence:** Identical experts produce `p_selected * DenseFFN(x)`, not
+  exact dense equivalence. Task-loss and auxiliary-loss gradients need separate
+  tests. Noisy routing requires a later approved distribution, magnitude and
+  train/evaluation policy; it is not implemented in S5.1.
+
+### 2026-10-06 · Architecture · Expert bank reuses registered FFN modules
+- **Context:** S5.2 Plan gate.
+- **Observation:** The owner approved an `ExpertBank` subclass of
+  `nn.ModuleList`, containing independently constructed `DenseFFN` experts.
+- **Evidence / reasoning:** Standard indexing already provides expert access,
+  while PyTorch handles parameter registration, device movement, train/eval
+  propagation and state dictionaries. A separate forwarding wrapper would
+  only delegate to the selected FFN.
+- **Consequence:** Call experts as `bank[expert_index](x=...)`. Expert width
+  comes from `expert_hidden_dim`; parameters are neither copied nor reseeded
+  internally. Token dispatch and combination remain S5.3.
+
+### 2026-10-06 · Implementation · Gather and scatter uncapped top-1 tokens
+- **Context:** S5.3 Plan gate.
+- **Observation:** The owner approved grouping flattened batch tokens by
+  selected expert, executing only nonempty expert groups, applying raw gates
+  and restoring original token positions.
+- **Evidence / reasoning:** An expert-level loop avoids per-token execution
+  while preserving the existing FFN interface by adding a singleton batch
+  dimension to each group. A per-token reference and analytical router
+  derivatives independently specify the output and backward contracts.
+- **Consequence:** Every token is processed once, with no capacity limit.
+  Unused experts receive no task-loss gradients; router gradients flow
+  through the selected gate. Capacity handling remains S5.4.
+
+### 2026-10-06 · Library · Analytical derivatives need numeric indicators
+- **Context:** S5.3 analytical task-loss router-gradient test.
+- **Observation:** PyTorch rejects subtraction involving a boolean tensor,
+  even when the other operand is floating-point.
+- **Evidence / reasoning:** The first model test run passed 159 cases but
+  failed on the boolean selection mask in `delta_ej - p_j`. The owner approved
+  converting the mask to the probabilities' dtype and requested an explanatory
+  test comment. Expected values and assertions remained unchanged.
+- **Consequence:** Use floating-point 0/1 indicators in the derivative formula.
+  All 160 model cases pass on CPU, and all 25 MoE cases pass on MPS.
+
+### 2026-10-06 · Architecture · Confidence-ranked capacity with zero overflow
+- **Context:** S5.4 Plan gate.
+- **Observation:** The owner approved highest-gate retention per expert,
+  earliest flattened-position tie breaking and zero FFN output for overflow.
+  Capacity applies in training and evaluation. Future rerouting is desired.
+- **Evidence / reasoning:** Confidence ranking prioritizes stronger router
+  assignments rather than earlier tokens except on exact ties. Zero output
+  skips only the expert transformation, not the surrounding residual or token.
+  Rerouting would change preferred-expert selection and require new allocation
+  and gate-weighting decisions.
+- **Consequence:** Retain at most `ceil(T / E * capacity_factor)` tokens per
+  expert without gate renormalization. Existing no-dropping tests explicitly
+  use factor E, giving capacity T. Rerouting remains separately approved
+  future work; auxiliary-loss treatment of overflow remains S5.5.
+
+### 2026-10-06 · Architecture · Balance requested load and average layer losses
+- **Context:** S5.5 Plan gate.
+- **Observation:** The owner approved balancing statistics over all
+  pre-capacity assignments, including overflow, and mean aggregation across
+  MoE layers before applying the auxiliary weight once.
+- **Evidence / reasoning:** Capacity clipping can conceal requested-load
+  imbalance if statistics only describe retained tokens. Including overflow
+  also gives those tokens an auxiliary router-gradient path. Averaging layer
+  losses avoids scaling the regularization coefficient with model depth.
+- **Consequence:** The stateless per-layer function computes
+  `E * sum_i(f_i * P_i)` without differentiating assignment counts. S6.2
+  averages layer losses and composes them with classification loss; no router
+  state storage or training wiring is added in S5.5.
+
+### 2026-10-06 · Library · one_hot runtime and stub keyword mismatch
+- **Context:** S5.5 load-balancing implementation.
+- **Observation:** `torch.nn.functional.one_hot` accepts `input` at runtime,
+  but the installed PyTorch type stub names the first parameter `tensor`.
+  The runtime rejects `tensor=...`; ty rejects `input=...`.
+- **Evidence / reasoning:** All 199 CPU model cases passed with `input=...`,
+  while ty reported two keyword diagnostics. A focused runtime probe with
+  `tensor=...` raised `TypeError`. The owner approved a positional exception
+  for this argument only, retaining explicit `num_classes`.
+- **Consequence:** Use a positional first argument with an explanatory
+  comment, without casts, ignores or changes to the approved tests.
+
+### 2026-10-06 · Library · Validate indices before MPS one-hot scatter
+- **Context:** S5.5 invalid-index tests on MPS.
+- **Observation:** The 19 valid/error-shape cases passed, but one-hot encoding
+  of indices -1 and E did not raise inside the two invalid-index tests. The
+  process then aborted during MPS cleanup with an out-of-bounds scatter error.
+- **Evidence / reasoning:** The same invalid-index tests passed on CPU.
+  MPS reported its asynchronous kernel error at shutdown rather than as a
+  catchable exception at the one-hot call. The owner approved an explicit
+  range check before launching that operation, with unchanged tests.
+- **Consequence:** Invalid indices raise `RuntimeError` consistently.
+  Checking the boolean reduction with `.item()` adds one device
+  synchronization per loss call, an approved correctness trade-off.
