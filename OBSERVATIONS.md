@@ -1121,3 +1121,15 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   exact dense equivalence. Task-loss and auxiliary-loss gradients need separate
   tests. Noisy routing requires a later approved distribution, magnitude and
   train/evaluation policy; it is not implemented in S5.1.
+
+### 2026-10-06 · Architecture · Expert bank reuses registered FFN modules
+- **Context:** S5.2 Plan gate.
+- **Observation:** The owner approved an `ExpertBank` subclass of
+  `nn.ModuleList`, containing independently constructed `DenseFFN` experts.
+- **Evidence / reasoning:** Standard indexing already provides expert access,
+  while PyTorch handles parameter registration, device movement, train/eval
+  propagation and state dictionaries. A separate forwarding wrapper would
+  only delegate to the selected FFN.
+- **Consequence:** Call experts as `bank[expert_index](x=...)`. Expert width
+  comes from `expert_hidden_dim`; parameters are neither copied nor reseeded
+  internally. Token dispatch and combination remain S5.3.

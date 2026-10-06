@@ -153,7 +153,13 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     future noisy routing needs a separately approved contract.
   - Verified: 14 router cases on CPU and MPS, analytical gate gradients,
     100% router statement coverage and 119 model regression cases on CPU.
-- [ ] **S5.2** Expert bank (N independent FFNs).
+- [x] **S5.2** Expert bank (N independent FFNs).
+  - Approved: `ExpertBank` subclasses `nn.ModuleList`, with fresh `DenseFFN`
+    experts using explicit expert width and dropout. Standard indexing;
+    no separate forward, routing or combination logic.
+  - Verified: 16 expert-bank cases on CPU and MPS, independent parameters,
+    reference outputs, gradient isolation, state round-trip and dropout;
+    100% bank statement coverage and 135 model regression cases on CPU.
 - [ ] **S5.3** `MoEFFN` top-1 dispatch and combine via gather/scatter (no
   capacity limit yet). Tests first: identical experts satisfy the approved
   gating formula; only selected experts receive task-loss gradients; router

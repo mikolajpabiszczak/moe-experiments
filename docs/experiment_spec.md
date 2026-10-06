@@ -11,8 +11,8 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration and the top-1 router exist; expert dispatch and MoE model
-integration are not implemented.
+check. MoE configuration, the top-1 router and the independent expert bank exist;
+expert dispatch and MoE model integration are not implemented.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -525,6 +525,16 @@ initialization. `forward(x=...)` returns a tuple of full softmax probabilities
 width raises `ValueError`. The router owns no normalization, expert execution,
 capacity handling, auxiliary loss or retained per-forward state; the FFN still
 returns a single `(B, L, D)` tensor.
+
+`ExpertBank(*, d_model: int, num_experts: int, expert_hidden_dim: int,
+dropout: float)` is an `nn.ModuleList` subclass containing independently
+constructed `DenseFFN` experts. Each uses `ffn_hidden_dim=expert_hidden_dim`,
+the shared dropout setting and default initialization, without internal seed
+resets or copied parameters. Execute an expert with `bank[expert_index](x=...)`;
+standard `ModuleList` indexing applies. Experts preserve `(B, L, D)` and
+propagate their embedding-width errors. The bank has no separate `forward`,
+routing or combination logic. Registration, device movement, train/eval
+propagation and state dictionaries use standard PyTorch module behavior.
 
 Initially, routing has no added noise in training or evaluation. The owner
 intends to implement noisy routing in a future, separately approved step;
