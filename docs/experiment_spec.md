@@ -574,6 +574,31 @@ Approved at S4.6b:
 - Task dry-run and failure checks are offline. Successful production-Task
   execution/freshness with the prepared real dataset is verified in S4.7.
 
+## Real-data smoke verification
+
+Approved at S4.7:
+
+- `configs/dense_smoke.yaml` keeps the full approved dense backbone,
+  augmentation, optimizer and clipping settings, with run seed 1.
+  Explicit smoke-only changes are batch size 2, two epochs with one warmup
+  epoch, MPS float32 execution, logging cadence 1, three training batches
+  and two validation batches per epoch, and accumulation 1.
+- Run the production Task/CLI against the prepared dataset without downloading.
+  The unchanged 45000/5000 partition uses split seed 42; batch caps bound
+  execution to six optimizer updates, 12 training-image presentations and
+  eight validation-image presentations, not a new reduced partition.
+- Explicit gitignored outputs are `data/splits/cifar100-smoke.json`,
+  `models/dense-smoke/final.ckpt` and tracking storage under `mlflow/smoke/`.
+  Use the `dense-smoke` MLflow experiment and retain these outputs locally.
+- Verify final epoch 1/global step 6, changed parameters from seeded
+  initialization, reloadable finite logits with the configured shape, exact
+  config/provenance retrieval, finite metrics and successful run status.
+- Repeat the unchanged Task invocation and require unchanged checkpoint
+  bytes/mtime and no additional run. A temporary changed recipe targeting
+  the same checkpoint must fail explicitly without overwrite or another run.
+- No production-code changes, checkpoint uploads, official-test evaluation
+  or full experiment runs. Smoke accuracy is not a model-quality result.
+
 ## Implementation and configuration boundary
 
 Approved in unnumbered maintenance after S3.4b:

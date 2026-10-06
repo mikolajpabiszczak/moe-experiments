@@ -1048,3 +1048,32 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   an unambiguous checkpoint test variable, and earlier post-teardown device
   alignment for MPS comparisons. Inputs and learning/reload assertions remain
   unchanged.
+
+### 2026-10-06 · Implementation · Bounded real-data dense smoke verification
+- **Context:** S4.7, recipe [dense_smoke.yaml](configs/dense_smoke.yaml),
+  commit `6f9ae74fde99ac8f158a74304e489eea6e99cc75` with uncommitted recipe
+  and documentation changes (`git_dirty=true`), MLflow run
+  `d3012f1d371d44318acea1b1890c2d06` in experiment `dense-smoke`.
+- **Observation:** The production `task train` path completed on MPS with the
+  full dense backbone and existing checksum-verified CIFAR-100 files. Two
+  epochs, batch size two, three training batches and two validation batches
+  per epoch, and accumulation one produced exactly six optimizer updates:
+  12 training-image and eight validation-image presentations. The final
+  checkpoint records epoch one and global step six; 80 parameter tensors
+  differ from the independently reconstructed seeded initialization.
+- **Evidence / reasoning:** Reloading the checkpoint produced finite logits
+  of shape `(2, 100)`. MLflow reports `FINISHED`, exactly matching resolved
+  config and git provenance, two finite records for each train/validation
+  loss and accuracy metric, and six LR records matching the approved
+  warmup/cosine formula. The initial verification probe incorrectly assumed
+  an extra peak-rate decay update; correcting it against the specification
+  required no scheduler or test changes. Repeating the unchanged Task skipped
+  training. A temporary recipe with seed two was explicitly rejected at the
+  existing checkpoint. Both checks preserved its SHA-256 and modification
+  time and left exactly one MLflow run. The temporary recipe was removed.
+- **Consequence:** This single-seed smoke run verifies integration, not model
+  quality; any accuracy interpretation would be preliminary and uninformative
+  at this budget. No dataset download, official-test evaluation, second
+  training run or checkpoint upload was needed. The explicit split,
+  checkpoint and tracking store remain local and gitignored; full experiments
+  and final evaluation are still owner-launched work.

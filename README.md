@@ -86,8 +86,8 @@ separate later stage; ordinary training never invokes it.
 The following is an **owner-launched full-training example**: the dense recipe
 defaults to 200 epochs and all batches. Agents do not run this command. A smoke
 run must use a separate explicitly bounded recipe with short epochs/warmup,
-small batch size and positive runtime batch limits; the real-data smoke
-verification follows in S4.7.
+small batch size and positive runtime batch limits; the bounded recipe below
+provides the S4.7 smoke check.
 
 ```bash
 task train \
@@ -140,6 +140,41 @@ To verify preparation independently:
 
 ```bash
 task data:verify CONFIG=configs/dense.yaml ROOT=data/cifar100
+```
+
+### Bounded real-data smoke check
+
+[dense_smoke.yaml](configs/dense_smoke.yaml) uses the full dense backbone on
+explicit MPS, with batch size 2, two epochs, one warmup epoch, three training
+and two validation batches per epoch. It makes six optimizer updates, with
+12 training-image and eight validation-image presentations. The persisted
+partition remains 45000/5000; only iteration is capped. Smoke metrics are
+integration evidence, not meaningful accuracy results.
+
+With the dataset already prepared, run from the repository root:
+
+```bash
+task train \
+  CONFIG=configs/dense_smoke.yaml ROOT=data/cifar100 \
+  SPLIT=data/splits/cifar100-smoke.json \
+  CHECKPOINT=models/dense-smoke/final.ckpt \
+  EXPERIMENT=dense-smoke TRACKING_DIR="$(pwd)/mlflow/smoke"
+```
+
+Metadata is stored in `mlflow/smoke/mlflow.db`, config artifacts in
+`mlflow/smoke/artifacts/`, and the final checkpoint at the explicit path above.
+These outputs are gitignored and retained locally, not committed. The command
+verifies preparation without downloading and never evaluates official-test
+images. It fails if MPS is unavailable rather than falling back to CPU.
+
+Repeating the unchanged command skips training via checksums. If inputs change,
+choose a new checkpoint path: existing outputs are never silently overwritten,
+even with `task --force`. Checkpoint bytes are not uploaded to MLflow.
+
+To inspect this separate smoke store:
+
+```bash
+task tracking:ui TRACKING_DIR="$(pwd)/mlflow/smoke"
 ```
 
 ### Dense training tracking

@@ -141,7 +141,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     deterministic-execution checks and multi-seed comparison work.
   - Open: explicit path options, checkpoint overwrite policy, pipeline
     freshness/dependencies and bounded integration-test data strategy.
-- [ ] **S4.7** Smoke run on a tiny subset: trains, logs, saves a checkpoint.
+- [x] **S4.7** Smoke run on a tiny subset: trains, logs, saves a checkpoint.
 
 ## Phase 5: MoE components
 
