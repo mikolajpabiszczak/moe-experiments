@@ -1,0 +1,287 @@
+import math
+
+import pytest
+import torch
+from jaxtyping import TypeCheckError
+from torch import Tensor
+
+from moe_experiments.models.load_balancing import load_balancing_loss
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import Top1Router
+
+
+def set_router_weights(router: Top1Router, device: torch.device) -> None:
+    with torch.no_grad():
+        router.proj.weight.copy_(
+            other=torch.tensor(
+                data=[[1.0, 0.0], [-1.0, 0.0], [0.0, 0.0]], device=device
+            )
+        )
+        router.proj.bias.copy_(
+            other=torch.tensor(data=[0.0, 0.0, -2.0], device=device)
+        )
+
+
+def imbalanced_tokens(device: torch.device) -> Tensor:
+    x = torch.randn(size=(2, 3, 2), device=device)
+    x[:, :, 0] = torch.tensor(
+        data=[[1.0, 2.0, 3.0], [-1.0, -2.0, 4.0]], device=device
+    )
+    return x
+
+
+@pytest.mark.parametrize(
+    argnames=("probabilities", "indices", "expected"),
+    argvalues=[
+        (
+            [[0.6, 0.3, 0.1], [0.1, 0.6, 0.3], [0.3, 0.1, 0.6]],
+            [0, 1, 2],
+            1.0,
+        ),
+        ([[0.8, 0.2], [0.7, 0.3], [0.6, 0.4], [0.3, 0.7]], [0, 0, 0, 1], 1.1),
+        ([[0.8, 0.1, 0.1], [0.8, 0.1, 0.1]], [0, 0], 2.4),
+        ([[1.0], [1.0]], [0, 0], 1.0),
+        ([[1 / 3, 1 / 3, 1 / 3]], [0], 1.0),
+    ],
+    ids=["balanced", "imbalanced", "concentrated", "single", "uniform"],
+)
+def test_matches_hand_calculated_loss(
+    device: torch.device,
+    probabilities: list[list[float]],
+    indices: list[int],
+    expected: float,
+) -> None:
+    loss = load_balancing_loss(
+        router_probabilities=torch.tensor(data=[probabilities], device=device),
+        expert_indices=torch.tensor(data=[indices], device=device),
+    )
+
+    torch.testing.assert_close(
+        actual=loss, expected=torch.tensor(data=expected, device=device)
+    )
+
+
+def test_scalar_output_shape_dtype_and_device(device: torch.device) -> None:
+    torch.manual_seed(seed=0)
+    router = Top1Router(d_model=2, num_experts=3).to(device=device)
+    probabilities, indices, _ = router(x=imbalanced_tokens(device=device))
+
+    loss = load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+
+    assert loss.shape == ()
+    assert loss.dtype == probabilities.dtype
+    assert loss.device == probabilities.device
+
+
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
+def test_token_duplication_and_permutation_preserve_loss(
+    device: torch.device, seed: int
+) -> None:
+    torch.manual_seed(seed=seed)
+    router = Top1Router(d_model=2, num_experts=3).to(device=device)
+    probabilities, indices, _ = router(x=imbalanced_tokens(device=device))
+    expected = load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+    order = torch.tensor(data=[2, 0, 1], device=device)
+
+    torch.testing.assert_close(
+        actual=load_balancing_loss(
+            router_probabilities=probabilities[:, order, :],
+            expert_indices=indices[:, order],
+        ),
+        expected=expected,
+    )
+    torch.testing.assert_close(
+        actual=load_balancing_loss(
+            router_probabilities=torch.cat(
+                tensors=(probabilities, probabilities), dim=0
+            ),
+            expert_indices=torch.cat(tensors=(indices, indices), dim=0),
+        ),
+        expected=expected,
+    )
+
+
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
+def test_router_gradients_match_analytical_derivative(
+    device: torch.device, seed: int
+) -> None:
+    torch.manual_seed(seed=seed)
+    router = Top1Router(d_model=2, num_experts=3).to(device=device)
+    set_router_weights(router=router, device=device)
+    x = imbalanced_tokens(device=device).requires_grad_()
+    probabilities, indices, _ = router(x=x)
+
+    load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    ).backward()
+
+    coordinate = x.detach()[:, :, 0]
+    exponentials = torch.stack(
+        tensors=(
+            coordinate.exp(),
+            (-coordinate).exp(),
+            torch.full_like(input=coordinate, fill_value=math.exp(-2.0)),
+        ),
+        dim=-1,
+    )
+    reference_probabilities = exponentials / exponentials.sum(
+        dim=-1, keepdim=True
+    )
+    fractions = torch.tensor(data=[2 / 3, 1 / 3, 0.0], device=device)
+    # E/T=3/6; assignment counts are constant in the softmax derivative.
+    logits_gradient = (
+        0.5
+        * reference_probabilities
+        * (
+            fractions
+            - (reference_probabilities * fractions).sum(dim=-1, keepdim=True)
+        )
+    )
+
+    for value in (x, router.proj.weight, router.proj.bias):
+        assert value.grad is not None
+        assert torch.isfinite(input=value.grad).all()
+        assert value.grad.abs().sum() > 0.0
+    torch.testing.assert_close(
+        actual=x.grad, expected=logits_gradient @ router.proj.weight.detach()
+    )
+    torch.testing.assert_close(
+        actual=router.proj.weight.grad,
+        expected=logits_gradient.reshape(shape=(-1, 3)).T
+        @ (x.detach().reshape(shape=(-1, 2))),
+    )
+    torch.testing.assert_close(
+        actual=router.proj.bias.grad,
+        expected=logits_gradient.sum(dim=(0, 1)),
+    )
+
+
+def test_overflow_tokens_contribute_auxiliary_router_gradients(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=2,
+        num_experts=3,
+        expert_hidden_dim=4,
+        dropout=0.0,
+        capacity_factor=0.5,
+    ).to(device=device)
+    set_router_weights(router=layer.router, device=device)
+    x = imbalanced_tokens(device=device).requires_grad_()
+    output = layer(x=x)
+    # C=1 retains positions 4 and 5; positions 0..3 have zero FFN outputs.
+    torch.testing.assert_close(
+        actual=output.reshape(shape=(-1, 2))[:4],
+        expected=torch.zeros(size=(4, 2), device=device),
+    )
+    probabilities, indices, _ = layer.router(x=x)
+    loss = load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+    mean_probabilities = probabilities.detach().mean(dim=(0, 1))
+
+    torch.testing.assert_close(
+        actual=loss,
+        expected=3.0
+        * ((2 / 3) * mean_probabilities[0] + (1 / 3) * mean_probabilities[1]),
+    )
+    loss.backward()
+
+    assert x.grad is not None
+    assert (x.grad.reshape(shape=(-1, 2))[:4].abs().sum(dim=-1) > 0.0).all()
+    assert layer.router.proj.weight.grad is not None
+    assert layer.router.proj.weight.grad.abs().sum() > 0.0
+    for parameter in layer.experts.parameters():
+        assert parameter.grad is None
+
+
+def test_balanced_assignments_have_zero_router_gradient(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    router = Top1Router(d_model=3, num_experts=3).to(device=device)
+    with torch.no_grad():
+        router.proj.weight.copy_(other=torch.eye(n=3, device=device))
+        router.proj.bias.zero_()
+    x = torch.eye(n=3, device=device).unsqueeze(dim=0).requires_grad_()
+    probabilities, indices, _ = router(x=x)
+
+    loss = load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+    loss.backward()
+
+    torch.testing.assert_close(
+        actual=loss, expected=torch.tensor(data=1.0, device=device)
+    )
+    for value in (x, router.proj.weight, router.proj.bias):
+        assert value.grad is not None
+        torch.testing.assert_close(
+            actual=value.grad, expected=torch.zeros_like(input=value)
+        )
+
+
+def test_single_expert_has_zero_router_gradient(device: torch.device) -> None:
+    torch.manual_seed(seed=0)
+    router = Top1Router(d_model=2, num_experts=1).to(device=device)
+    x = imbalanced_tokens(device=device).requires_grad_()
+    probabilities, indices, _ = router(x=x)
+
+    loss = load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+    loss.backward()
+
+    torch.testing.assert_close(
+        actual=loss, expected=torch.tensor(data=1.0, device=device)
+    )
+    for value in (x, router.proj.weight, router.proj.bias):
+        assert value.grad is not None
+        torch.testing.assert_close(
+            actual=value.grad, expected=torch.zeros_like(input=value)
+        )
+
+
+@pytest.mark.parametrize(
+    argnames="shape", argvalues=[(0, 2, 3), (1, 0, 3), (1, 2, 0)]
+)
+def test_empty_inputs_raise(
+    device: torch.device, shape: tuple[int, int, int]
+) -> None:
+    probabilities = torch.empty(size=shape, device=device)
+    indices = torch.zeros(size=shape[:2], dtype=torch.int64, device=device)
+
+    with pytest.raises(expected_exception=ValueError, match="nonempty"):
+        load_balancing_loss(
+            router_probabilities=probabilities, expert_indices=indices
+        )
+
+
+def test_mismatched_token_shapes_raise(device: torch.device) -> None:
+    probabilities = torch.full(size=(1, 2, 3), fill_value=1 / 3, device=device)
+    indices = torch.zeros(size=(1, 1), dtype=torch.int64, device=device)
+
+    with pytest.raises(expected_exception=TypeCheckError):
+        load_balancing_loss(
+            router_probabilities=probabilities, expert_indices=indices
+        )
+
+
+@pytest.mark.parametrize(argnames="index", argvalues=[-1, 3])
+def test_invalid_expert_indices_raise(
+    device: torch.device, index: int
+) -> None:
+    probabilities = torch.full(size=(1, 1, 3), fill_value=1 / 3, device=device)
+    indices = torch.full(
+        size=(1, 1), fill_value=index, dtype=torch.int64, device=device
+    )
+
+    with pytest.raises(expected_exception=RuntimeError):
+        load_balancing_loss(
+            router_probabilities=probabilities, expert_indices=indices
+        )

@@ -1172,3 +1172,42 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   expert without gate renormalization. Existing no-dropping tests explicitly
   use factor E, giving capacity T. Rerouting remains separately approved
   future work; auxiliary-loss treatment of overflow remains S5.5.
+
+### 2026-10-06 · Architecture · Balance requested load and average layer losses
+- **Context:** S5.5 Plan gate.
+- **Observation:** The owner approved balancing statistics over all
+  pre-capacity assignments, including overflow, and mean aggregation across
+  MoE layers before applying the auxiliary weight once.
+- **Evidence / reasoning:** Capacity clipping can conceal requested-load
+  imbalance if statistics only describe retained tokens. Including overflow
+  also gives those tokens an auxiliary router-gradient path. Averaging layer
+  losses avoids scaling the regularization coefficient with model depth.
+- **Consequence:** The stateless per-layer function computes
+  `E * sum_i(f_i * P_i)` without differentiating assignment counts. S6.2
+  averages layer losses and composes them with classification loss; no router
+  state storage or training wiring is added in S5.5.
+
+### 2026-10-06 · Library · one_hot runtime and stub keyword mismatch
+- **Context:** S5.5 load-balancing implementation.
+- **Observation:** `torch.nn.functional.one_hot` accepts `input` at runtime,
+  but the installed PyTorch type stub names the first parameter `tensor`.
+  The runtime rejects `tensor=...`; ty rejects `input=...`.
+- **Evidence / reasoning:** All 199 CPU model cases passed with `input=...`,
+  while ty reported two keyword diagnostics. A focused runtime probe with
+  `tensor=...` raised `TypeError`. The owner approved a positional exception
+  for this argument only, retaining explicit `num_classes`.
+- **Consequence:** Use a positional first argument with an explanatory
+  comment, without casts, ignores or changes to the approved tests.
+
+### 2026-10-06 · Library · Validate indices before MPS one-hot scatter
+- **Context:** S5.5 invalid-index tests on MPS.
+- **Observation:** The 19 valid/error-shape cases passed, but one-hot encoding
+  of indices -1 and E did not raise inside the two invalid-index tests. The
+  process then aborted during MPS cleanup with an out-of-bounds scatter error.
+- **Evidence / reasoning:** The same invalid-index tests passed on CPU.
+  MPS reported its asynchronous kernel error at shutdown rather than as a
+  catchable exception at the one-hot call. The owner approved an explicit
+  range check before launching that operation, with unchanged tests.
+- **Consequence:** Invalid indices raise `RuntimeError` consistently.
+  Checking the boolean reduction with `.item()` adds one device
+  synchronization per loss call, an approved correctness trade-off.

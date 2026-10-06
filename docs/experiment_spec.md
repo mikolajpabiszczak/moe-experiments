@@ -13,6 +13,8 @@ guess. Completed-stage sections describe current contracts, not decision history
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
 check. MoE configuration, top-1 routing, independent experts and capacity-limited
 MoE FFN dispatch exist; MoE model integration is not implemented.
+The stateless per-layer load-balancing loss exists; training-loss composition
+remains S6.2.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -282,8 +284,8 @@ automatic split generation or evaluation.
 `classification_loss(*, logits: Float[Tensor, "B N"], targets: Int[Tensor, "B"])
 -> Float[Tensor, ""]` takes raw logits and int64 indices in `[0, N)`, returning
 differentiable scalar batch-mean cross-entropy without prior softmax, class weights
-or label smoothing. MoE auxiliary composition remains S6.2 after S5.5 approves
-per-layer aggregation; no unused auxiliary argument.
+or label smoothing. MoE auxiliary composition remains S6.2, using the approved
+mean of per-layer balancing losses; no unused auxiliary argument.
 
 `ClassificationModule(*, model: ViT, lr: float, weight_decay: float,
 betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float)`
@@ -567,11 +569,27 @@ Initially, routing has no added noise in training or evaluation. The owner
 intends to implement noisy routing in a future, separately approved step;
 its distribution, magnitude and train/evaluation policy remain undecided.
 
+`load_balancing_loss(*, router_probabilities, expert_indices)` receives the
+router's original softmax probabilities `(B, L, E)` and corresponding int64
+top-1 indices `(B, L)`. It returns a scalar `E * sum_i(f_i * P_i)`, where
+`f_i` is the selected-token fraction and `P_i` the mean probability for expert
+i, both computed over all `T = B * L` tokens before capacity filtering.
+Overflow tokens remain included. Counts are discrete; gradients flow only
+through probabilities. Empty inputs and incompatible token shapes are
+rejected. Invalid indices raise `RuntimeError` before one-hot encoding;
+PyTorch dtype/device errors propagate. The explicit index check synchronizes
+the device so invalid MPS scatter indices cannot fail asynchronously at shutdown.
+
+For the training objective, average the per-layer losses across MoE layers
+and apply `aux_loss_weight` once to that mean. This aggregation keeps the
+coefficient's scale independent of model depth. S6.2 implements composition
+with classification loss; S5.5 adds no averaging wrapper or training wiring.
+Balanced fractions and probabilities give a per-layer loss of one. Balance
+loss gradients are tested separately from task-loss gradients, including
+router gradients from overflow tokens.
+
 Additional decisions remain open at their Plan gates:
 
-- S5.5: capacity interaction with load statistics and per-layer loss aggregation.
-  Per-layer balance formula: `E * sum_i(f_i * P_i)`, where `f_i` is routed-token
-  fraction and `P_i` mean softmax probability for expert i; both are 1/E at balance.
 - S6.5: top-2 gate weighting/normalization and capacity accounting.
 
 Required sanity checks: approved-formula identical-expert output, selected/unselected

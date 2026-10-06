@@ -178,8 +178,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     and tie selection, capped output/backward reference, dropped-token
     gradients and residual preservation; 100% MoE statement coverage and
     223 model/config regression cases on CPU.
-- [ ] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
-  - Test router gradients from the auxiliary loss separately from task loss.
+- [x] **S5.5** Load-balancing auxiliary loss, E · Σ f_i · P_i.
+  - Approved: stateless per-layer loss over all pre-capacity assignments,
+    including overflow; gradients through probabilities, not assignment
+    counts. S6.2 averages layer losses and applies the auxiliary weight once.
+  - Verified: 21 balancing-loss cases on CPU and MPS, hand-calculated values,
+    invariants, analytical auxiliary router gradients, overflow gradients and
+    invalid inputs; 100% loss statement coverage and 199 model regressions
+    on CPU. Approved one-hot keyword compatibility exception and explicit
+    index guard handle observed PyTorch runtime/stub and MPS behavior.
 
 ## Phase 6: Integration and experiments
 
