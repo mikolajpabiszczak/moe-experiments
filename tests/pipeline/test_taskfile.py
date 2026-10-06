@@ -22,7 +22,9 @@ def test_default_lists_available_targets(tmp_path: Path) -> None:
     for target in ("check:", "test:", "tracking:ui:"):
         assert target in output
     assert "data:download:" in output
-    assert "train:" not in output
+    assert "data:verify:" in output
+    assert "train:" in output
+    assert "moe_experiments.training.entrypoint" not in output
 
 
 def test_check_runs_nonmutating_quality_commands(tmp_path: Path) -> None:

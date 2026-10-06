@@ -56,8 +56,8 @@ class OptimConfig(BaseModel):
         default=1.0,
         gt=0.0,
         description=(
-            "Gradient-clipping threshold during training; a positive "
-            "finite number."
+            "Global gradient-norm clipping threshold during training; "
+            "a positive finite number applied by the Lightning Trainer."
         ),
     )
     accumulate_grad_batches: int = Field(
@@ -65,8 +65,10 @@ class OptimConfig(BaseModel):
         gt=0,
         description=(
             "Number of batches accumulated before an optimizer step; "
-            "a positive integer. On the single device, effective "
-            "batch size is data.batch_size times this value."
+            "a positive integer. On the single device, nominal effective "
+            "batch size is data.batch_size times this value. Lightning "
+            "flushes an incomplete final accumulation group each epoch; "
+            "that update can have a smaller effective batch size."
         ),
     )
 

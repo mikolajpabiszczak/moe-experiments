@@ -778,3 +778,332 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   and checks native dimensions; direct split generation checks positive sizes
   totaling 50000. Structured artifacts such as `DataSplit` remain domain objects,
   not config. Existing recipes, CLI commands and experiment behavior are unchanged.
+
+### 2026-10-06 · Implementation · Classification loss before MoE composition
+- **Context:** S4.1, dense training loss.
+- **Observation:** Classification loss consumes raw logits and integer labels
+  and returns scalar batch-mean cross-entropy. The owner approved implementing
+  this alone, without an unused auxiliary-loss parameter or result container.
+- **Evidence / reasoning:** Independent log-sum-exp values, hand-calculated
+  probabilities and the analytical logits gradient define the loss contract.
+  PyTorch provides the numerically stable calculation and autograd.
+- **Consequence:** Compose the MoE auxiliary loss at S6.2, after S5.5 approves
+  per-layer aggregation. Dense loss does not resolve the routing contract.
+
+### 2026-10-06 · Library · Single-dimension jaxtyping strings confuse Ruff
+- **Context:** S4.1 verification, Ruff 0.16.9.
+- **Observation:** Ruff interprets `"B"` inside `Int[Tensor, "B"]` as a
+  Python forward reference, reporting an undefined name and removable quotes.
+  The existing F722 exemption for shape strings does not cover these errors.
+- **Evidence / reasoning:** The lint failure reproduced in an isolated stdin
+  check using `Int64` as well. The owner approved a typed private shape constant
+  rather than line-specific lint exemptions.
+- **Consequence:** Keep the target shape string in a `Final[str]` constant.
+  The runtime shape contract stays unchanged; no check is disabled.
+
+### 2026-10-06 · Implementation · Schedule the rates used by optimizer updates
+- **Context:** S4.2, linear warmup and cosine decay.
+- **Observation:** The owner approved an optimizer-update clock, positive
+  first warmup rate and a minimum reached on the final update, rather than
+  after training. Without warmup, the first update uses the base rate; a
+  one-update schedule uses the minimum. Completed schedules hold the minimum.
+- **Evidence / reasoning:** Tests use hand-calculated update-rate sequences
+  and analytical AdamW parameter changes, including transition boundaries.
+  State restoration is compared with an uninterrupted schedule.
+- **Consequence:** Call the scheduler after optimizer updates, not after
+  individual accumulated minibatches. Reconstruct its settings before restoring
+  optimizer/scheduler state. Epoch-to-update conversion remains S4.4.
+
+### 2026-10-06 · Implementation · Classification metrics weight examples
+- **Context:** S4.3, classification LightningModule.
+- **Observation:** The owner approved epoch-only loss and fractional top-1
+  accuracy, with explicit batch sizes for Lightning's mean reduction. A batch
+  of three correct predictions followed by two incorrect predictions must
+  produce 3/5 accuracy, not the unweighted batch mean 1/2.
+- **Evidence / reasoning:** A real ViT with constant classifier logits makes
+  independent loss/accuracy expectations simple. Real Trainer validation/test
+  loops check unequal batches, repeated aggregate resets and separate stages.
+- **Consequence:** Keep returned training loss differentiable; Lightning can
+  detach logged values independently. Optimizer integration remains S4.4.
+
+### 2026-10-06 · Library · Explicit warnings in tiny Lightning step tests
+- **Context:** S4.3 tests, before optimizer integration.
+- **Observation:** Lightning supports direct step calls but warns when logging
+  without an attached Trainer. Tiny zero-worker loaders may also trigger a
+  performance advisory on machines with spare CPU capacity.
+- **Evidence / reasoning:** Installed Lightning implementations show both
+  warning paths. The owner approved asserting the missing-Trainer warning and
+  narrowly capturing only the optional low-worker-count advisory.
+- **Consequence:** No Trainer, optimizer or logging doubles are needed.
+  Integration tests retain errors for unrelated warnings; the advisory handling
+  does not apply to production code.
+  Initial integration checks also encountered Lightning's unused-GPU advisory
+  when the default CPU fixture was selected on the MPS-capable machine. The owner
+  approved narrowly capturing that advisory only for explicit CPU selection,
+  preserving both the chosen device and the warnings-as-errors policy.
+
+### 2026-10-06 · Library · Lightning uses PyTorch's deprecated LeafSpec
+- **Context:** S4.3 real Trainer validation/test integration.
+- **Observation:** Lightning's CombinedLoader calls its pytree helper, which
+  constructs `torch.utils._pytree.LeafSpec`. PyTorch emits a FutureWarning
+  recommending `TreeSpec.is_leaf()`; warnings-as-errors block the evaluation
+  loop before it reaches the classification step.
+- **Evidence / reasoning:** All three real-loop tests failed at that third-party
+  call while 58 related cases passed. The owner approved capturing this exact
+  deprecation only from the Lightning/PyTorch pytree utilities in test contexts,
+  checking its text, category and source, rather than changing dependencies.
+- **Consequence:** No production suppression or global warning exemption.
+  Revisit the narrow test allowance when Lightning adopts the current API.
+
+### 2026-10-06 · Implementation · Log TorchMetrics objects for accuracy lifecycle
+- **Context:** S4.3 review revision, approved after investigating metric resets.
+- **Observation:** The original batch-size-weighted tensor accuracy was correct:
+  real evaluation tests verified 3/5 accuracy and independent repeated runs.
+  The owner approved independent registered TorchMetrics accuracy objects for
+  train, validation and test, logging the objects so Lightning computes and
+  resets their state. Loss remains a batch-size-weighted tensor mean.
+- **Evidence / reasoning:** A hand-calculated example gives 0.6 with micro
+  accuracy but 1/3 with TorchMetrics' default macro averaging. Explicit micro
+  averaging preserves global top-1 accuracy. New tests first failed six cases
+  on missing metric objects, then check accumulation, stage isolation and empty
+  state after real evaluation loops.
+- **Consequence:** Declare TorchMetrics directly, set micro averaging and top-1,
+  and let Lightning manage resets without manual epoch hooks. The owner approved
+  inferring classes from logits: explicit num_classes=1 is rejected by
+  TorchMetrics, while inference preserves the existing one-class ViT contract.
+  Multi-epoch fit lifecycle tests remain S4.4.
+
+### 2026-10-06 · Library · ty misreads dynamically wrapped TorchMetrics methods
+- **Context:** S4.3 TorchMetrics revision, type verification.
+- **Observation:** TorchMetrics replaces instance update/compute methods with
+  wrapped callables during construction. Ty infers a union including unbound
+  base methods, reporting false missing-self errors at six call sites.
+- **Evidence / reasoning:** Runtime inspection reports update(preds, target)
+  and compute() signatures, without self. All 64 related tests pass. The owner
+  approved six line-specific missing-argument exceptions rather than changing
+  runtime calls, adding typing wrappers or weakening annotations.
+- **Consequence:** Keep the normal TorchMetrics API and all other type rules.
+  Revisit these explicit exceptions when dependency method typing is corrected.
+
+### 2026-10-06 · Implementation · Native AdamW optimization and norm clipping
+- **Context:** S4.4, dense Lightning optimization integration.
+- **Observation:** The owner approved one AdamW group covering all model
+  parameters, without bias/normalization exclusions. The module receives
+  explicit optimizer and warmup settings. Native Trainer settings own global
+  norm clipping and gradient accumulation; no custom optimizer or clipping
+  hooks are introduced.
+- **Evidence / reasoning:** Tests observe real optimizer hooks and Lightning
+  callbacks to check actual update rates and gradients before/after clipping,
+  fixed-batch learning and accuracy state across training epochs. Tests first
+  failed all six cases because the constructor lacked the new settings.
+- **Consequence:** Keep production Trainer argument wiring in S4.6. Defaults
+  remain in configuration, not component constructors; all variants use the
+  same optimizer, schedule and clipping policy.
+
+### 2026-10-06 · Implementation · Accumulation tails count as optimizer updates
+- **Context:** S4.4 optimizer-update accounting.
+- **Observation:** Lightning flushes an incomplete accumulation group at each
+  epoch end. Three full batches accumulated in groups of two yield two updates.
+  The owner approved retaining this policy and describing the batch-size
+  product as nominal; the final update can have fewer contributing batches.
+- **Evidence / reasoning:** Installed estimated_stepping_batches computes
+  ceil(actual_batches / accumulation) per epoch. Integration tests compare
+  the actual six rates across three epochs with a hand-calculated sequence.
+- **Consequence:** Derive warmup counts from actual Trainer batches, including
+  limits, not dataset size. Preserve the same tail policy for every variant.
+
+### 2026-10-06 · Library · Trainer teardown moves the module to CPU
+- **Context:** S4.4 post-training learning check on MPS.
+- **Observation:** The single-device strategy tears down by moving the
+  LightningModule to CPU. Direct post-fit inference with tensors still on MPS
+  therefore fails with an input/weight device mismatch.
+- **Evidence / reasoning:** Twenty of 21 MPS integration cases passed; the
+  learning check failed on its final forward call, not its loss assertion.
+  Installed Strategy.teardown explicitly calls lightning_module.cpu().
+  The owner approved moving the module back to the selected test device.
+- **Consequence:** Direct inference after Trainer teardown must align model
+  and input devices explicitly. The 20-update limit and 50% loss-drop criterion
+  remain unchanged.
+
+### 2026-10-06 · Implementation · Native MLflow logging with explicit storage
+- **Context:** S4.5, dense training tracking; test runs use temporary local
+  SQLite databases and artifact directories, not experiment results.
+- **Observation:** The owner approved Lightning's native MLflow logger,
+  synchronous metric writes, explicit artifact-location checks and a complete
+  JSON configuration artifact. Read-only git commands record HEAD and dirty
+  state, including untracked non-ignored files. Native LearningRateMonitor
+  sampling follows Trainer cadence rather than promising one record per update.
+- **Evidence / reasoning:** Nine tracking cases pass on CPU and MPS. A real
+  two-epoch fit compares retrieved loss/accuracy with independent per-example
+  log-sum-exp and argmax references, including unequal batches and accumulation.
+  LR history agrees with rates observed before optimizer updates. Successful
+  fits finish their runs; a real model-input error marks its run failed.
+  The 63-case training suite passes on CPU. A focused retrieval check preserves
+  a 416-character configuration value and verifies relative paths, spaces and
+  canonical macOS symlink resolution.
+- **Consequence:** Full configuration is retrieved by run ID and
+  `config/resolved.json`, not reconstructed from flattened parameter strings.
+  Experiments cannot silently reuse another artifact location. CLI wiring and
+  checkpoint artifacts remain later steps; no official test data is used.
+
+### 2026-10-06 · Library · Native JSON alias for checked tracking payloads
+- **Context:** S4.5 public payload typing and test collection.
+- **Observation:** Pydantic's JsonValue is a typing_extensions.TypeAliasType.
+  Beartype 0.22.9 fails while decorating this alias on Python 3.14, asserting
+  that it is not a native PEP 695 alias. A native recursive alias covering the
+  same JSON primitives, lists and dictionaries works with the runtime hook.
+  Ty also flags MLflow's conditional MlflowClient re-export as possibly absent.
+- **Evidence / reasoning:** The first run failed on the missing tracking
+  module. After implementation, collection failed inside beartype before any
+  tests ran. A focused runtime probe confirmed the native alias works; tests
+  then collected. Importing MlflowClient from its defining public module
+  resolves the type diagnostic without ignores.
+- **Consequence:** The owner approved the native JsonValue alias in the
+  tracking module. Runtime checking remains enabled and no dependency or
+  suppression is introduced. Trainer logging cadence is passed through its
+  constructor, not assigned as an undeclared attribute.
+
+### 2026-10-06 · Library · MLflow SQLite initialization uses deprecated noload
+- **Context:** S4.5 real SQLite integration; MLflow 3.16.1, SQLAlchemy 2.1.1.
+- **Observation:** MLflow's SqlMCPAccessEndpoint relationship uses
+  `lazy="noload"`. SQLAlchemy emits SADeprecationWarning while MLflow initializes
+  its models through `sql_trace_metrics_utils`; warnings-as-errors interrupts
+  mapper initialization and causes subsequent initialization errors.
+- **Evidence / reasoning:** Six tracking cases failed and three invalid-input
+  cases passed. A temporary SQLite probe identified the exact warning text,
+  category and MLflow source. The owner approved a tracking-test-only capture
+  that asserts all three, after which all nine cases pass on both devices.
+- **Consequence:** No production warning suppression, global filter or
+  dependency change. Unrelated warnings still fail. Revisit the narrow
+  compatibility allowance when MLflow removes the deprecated relationship
+  strategy.
+
+### 2026-10-06 · Implementation · YAML execution controls before CLI assembly
+- **Context:** S4.6a, the approved configuration half of the S4.6 split.
+- **Observation:** The owner approved separate configuration and entry-point
+  steps. Runtime settings explicitly select CPU/MPS/CUDA, keep float32 precision,
+  define logging cadence and optionally cap training/validation batches per
+  epoch. Defaults use CPU, cadence 50 and all batches. Paths stay explicit
+  CLI/Task inputs; there is no automatic device choice or hidden smoke override.
+- **Evidence / reasoning:** Tests first failed to import the missing runtime
+  schema. The 58 new runtime cases check defaults, strict types, boundaries,
+  rejected settings and JSON Schema descriptions/constraints. Composition and
+  loader tests preserve old model/data/optimizer expectations, add independent
+  runtime defaults and round-trip both default and nondefault settings.
+  All 505 selected configuration and existing local-tracking regression cases
+  pass, with 100% statement coverage of configuration code. Lint, formatting
+  and type checks pass. No downloaded data or experiment training is used.
+- **Consequence:** A loaded recipe now includes runtime settings in its resolved
+  configuration, while old partial recipes still load. Device availability,
+  basic seeding and Trainer wiring remain S4.6b. Batch caps do not adjust epochs,
+  warmup or the persisted split; compared variants keep the same budget.
+
+### 2026-10-06 · Library · Strict pytest IDs distinguish strings from integers
+- **Context:** S4.6a invalid-precision parametrization.
+- **Observation:** String `"32"` and integer `32` produce the same default
+  pytest parameter ID. The project's strict parametrization-ID checking rejects
+  that collision at collection.
+- **Evidence / reasoning:** After the runtime schema was added, collection
+  stopped on the two IDs. The owner approved explicit descriptive IDs, leaving
+  the values and validation assertions unchanged; the selected suite then passed.
+- **Consequence:** Give distinct IDs to differently typed inputs that stringify
+  identically, rather than dropping a case or relaxing strict pytest settings.
+
+### 2026-10-06 · Implementation · Dense CLI with protected final checkpoints
+- **Context:** S4.6b, training orchestration and Task wiring.
+- **Observation:** The owner approved explicit CLI stage paths, YAML-only
+  numerical settings, seeding before device-local model initialization and
+  native final-epoch checkpoint saving within fit. Existing outputs and
+  symlinks are rejected before tracking starts. Task training verifies data
+  without downloading and depends on explicit split generation.
+- **Evidence / reasoning:** Tests first failed on the missing entry-point
+  module. Offline CLI integration uses the approved real tiny CIFAR-format
+  verification files and lazy FakeData constructor boundary, leaving the
+  DataModule, model, optimizer, Trainer, tracking and checkpoint code real.
+  Two epochs with three training batches and accumulation two produce four
+  updates; observed post-update gradient norms stay below 0.010001 for the
+  configured 0.01 threshold. Initial weights match the seeded reference,
+  parameters change, and the final checkpoint reloads with matching logits.
+  Retrieved config and train/validation/LR metrics match the run contract;
+  no official-test dataset is constructed. All 81 training/pipeline regression
+  cases pass on CPU; all five entry-point cases pass on MPS. Quality checks,
+  module help and focused output/device preflight probes also pass.
+- **Consequence:** A final checkpoint is not a best-validation checkpoint.
+  Failed runs may retain a completed epoch's output, so retries require a new
+  path. Task checksums never bypass overwrite protection. Checkpoint uploads,
+  successful real-data Task freshness and final evaluation remain later work.
+
+### 2026-10-06 · Library · Warning collectors need one owner per integration scope
+- **Context:** S4.6b CLI integration test harness.
+- **Observation:** Nested warnings.catch_warnings collectors route all recorded
+  warnings to the innermost collector, even when an outer scope configured
+  the filter. The existing loader advisory collector therefore captured the
+  separately approved SQLAlchemy warning and rejected its category.
+- **Evidence / reasoning:** Training and checkpoint saving completed, but the
+  test failed while leaving its warning context. The owner approved combining
+  the existing exact warning permissions and assertions in the CLI handler;
+  no additional warning category or global filter was allowed.
+- **Consequence:** Compose integration warning handling in a single collector.
+  The owner also approved the directly related Task-listing expectation update,
+  an unambiguous checkpoint test variable, and earlier post-teardown device
+  alignment for MPS comparisons. Inputs and learning/reload assertions remain
+  unchanged.
+
+### 2026-10-06 · Implementation · Bounded real-data dense smoke verification
+- **Context:** S4.7, recipe [dense_smoke.yaml](configs/dense_smoke.yaml),
+  commit `6f9ae74fde99ac8f158a74304e489eea6e99cc75` with uncommitted recipe
+  and documentation changes (`git_dirty=true`), MLflow run
+  `d3012f1d371d44318acea1b1890c2d06` in experiment `dense-smoke`.
+- **Observation:** The production `task train` path completed on MPS with the
+  full dense backbone and existing checksum-verified CIFAR-100 files. Two
+  epochs, batch size two, three training batches and two validation batches
+  per epoch, and accumulation one produced exactly six optimizer updates:
+  12 training-image and eight validation-image presentations. The final
+  checkpoint records epoch one and global step six; 80 parameter tensors
+  differ from the independently reconstructed seeded initialization.
+- **Evidence / reasoning:** Reloading the checkpoint produced finite logits
+  of shape `(2, 100)`. MLflow reports `FINISHED`, exactly matching resolved
+  config and git provenance, two finite records for each train/validation
+  loss and accuracy metric, and six LR records matching the approved
+  warmup/cosine formula. The initial verification probe incorrectly assumed
+  an extra peak-rate decay update; correcting it against the specification
+  required no scheduler or test changes. Repeating the unchanged Task skipped
+  training. A temporary recipe with seed two was explicitly rejected at the
+  existing checkpoint. Both checks preserved its SHA-256 and modification
+  time and left exactly one MLflow run. The temporary recipe was removed.
+- **Consequence:** This single-seed smoke run verifies integration, not model
+  quality; any accuracy interpretation would be preliminary and uninformative
+  at this budget. No dataset download, official-test evaluation, second
+  training run or checkpoint upload was needed. The explicit split,
+  checkpoint and tracking store remain local and gitignored; full experiments
+  and final evaluation are still owner-launched work.
+
+### 2026-10-06 · Implementation · Current contracts instead of documentation history
+- **Context:** Unnumbered documentation maintenance after S4.7.
+- **Observation:** The specification describes the current approved contracts;
+  the README provides setup and Task-based usage. Completed-step approval
+  chronology and repeated verification narratives are not current requirements.
+  Future requirements, open decisions and narrow testing permissions remain
+  explicit in the specification.
+- **Evidence / reasoning:** Completed S4.6b wiring was still described as future
+  work in the README, and its design choices remained labelled open in the plan.
+  Existing entries here already preserve decision rationale and library gotchas.
+- **Consequence:** Keep implemented contracts in present tense and record history
+  here without duplicating it in onboarding or the specification. Documentation
+  cleanup does not change behavior, resolve future choices or advance plan steps.
+
+### 2026-10-06 · Error · Finalize runs when tracking initialization fails
+- **Context:** Unnumbered maintenance addressing PR #6 tracking feedback.
+- **Observation:** Configuration upload and native logger construction occur
+  after MLflow creates a run but before Lightning owns its finalization.
+  Exceptions in that interval left the persisted run marked `RUNNING`.
+- **Evidence / reasoning:** Four regression cases using real temporary SQLite
+  storage first failed: upload/constructor failures retained `RUNNING`, and
+  injected termination failures produced no cleanup error report. The owner
+  approved failure injection only at these three dependency boundaries.
+  After the fix, all 18 tracking and entry-point cases pass on CPU, with
+  100% statement coverage of the tracking module.
+- **Consequence:** Protect post-creation initialization, terminate failed runs
+  as `FAILED` and re-raise the original exception. If termination itself fails,
+  log that failure with the run ID without masking the initialization error.
+  Successful initialization and Lightning fit finalization remain unchanged.

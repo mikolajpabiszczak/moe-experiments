@@ -51,6 +51,12 @@ optim:
   min_lr: 0.000001
   gradient_clip_val: 1.0
   accumulate_grad_batches: 1
+runtime:
+  device: cpu
+  precision: 32-true
+  log_every_n_steps: 50
+  limit_train_batches: null
+  limit_val_batches: null
 """,
         encoding="utf-8",
     )
@@ -105,6 +111,13 @@ def test_load_complete_yaml_matches_expected_settings(
             "gradient_clip_val": 1.0,
             "accumulate_grad_batches": 1,
         },
+        "runtime": {
+            "device": "cpu",
+            "precision": "32-true",
+            "log_every_n_steps": 50,
+            "limit_train_batches": None,
+            "limit_val_batches": None,
+        },
     }
 
 
@@ -130,6 +143,9 @@ def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
     assert config.data.batch_size == 128
     assert config.data.split_seed == 42
     assert config.optim.optimizer.betas == (0.9, 0.999)
+    assert config.runtime.device == "cpu"
+    assert config.runtime.limit_train_batches is None
+    assert config.runtime.limit_val_batches is None
 
 
 @pytest.mark.parametrize(
@@ -173,6 +189,13 @@ def test_yaml_round_trip_preserves_resolved_config(
                     "warmup_epochs": 0,
                     "min_lr": 0.0,
                     "accumulate_grad_batches": 8,
+                },
+                "runtime": {
+                    "device": "cuda",
+                    "precision": "32-true",
+                    "log_every_n_steps": 1,
+                    "limit_train_batches": 3,
+                    "limit_val_batches": 2,
                 },
             }
         )
@@ -267,6 +290,11 @@ def test_load_rejects_duplicate_mapping_keys(
         ("name: dense\nseed: 1\nmodel:\n  num_heads: 7\n", "model"),
         ("name: dense\nseed: 1\ndata:\n  batch_size: 0\n", "data"),
         ("name: dense\nseed: 1\noptim:\n  warmup_epochs: 200\n", "optim"),
+        ("name: dense\nseed: 1\nruntime:\n  device: auto\n", "runtime"),
+        (
+            "name: dense\nseed: 1\nruntime:\n  limit_val_batches: 1.0\n",
+            "limit_val_batches",
+        ),
         (
             "name: dense\nseed: 1\noptim:\n  optimizer:\n    name: muon\n",
             "optimizer",

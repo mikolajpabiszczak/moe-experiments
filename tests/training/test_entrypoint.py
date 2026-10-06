@@ -1,0 +1,325 @@
+import json
+import re
+import shutil
+import warnings
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from lightning.fabric.utilities.warnings import PossibleUserWarning
+from mlflow.tracking.client import MlflowClient
+from typer.testing import CliRunner
+
+from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.data.split import create_split, save_split
+from moe_experiments.models.vit import ViT
+from moe_experiments.training.entrypoint import app
+from moe_experiments.training.module import ClassificationModule
+from tests.data.conftest import CifarArchive
+from tests.data.conftest import cifar_archive as cifar_archive
+from tests.data.test_datamodule import DatasetBoundary
+from tests.data.test_datamodule import dataset_boundary as dataset_boundary
+from tests.training.test_tracking import _SQLALCHEMY_DEPRECATION
+from tests.training.test_tracking import (
+    capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
+)
+
+_ROOT: Path = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def arguments(
+    tmp_path: Path, device: torch.device, cifar_archive: CifarArchive
+) -> list[str]:
+    shutil.copytree(
+        src=cifar_archive.source / "cifar-100-python",
+        dst=cifar_archive.root / "cifar-100-python",
+    )
+    split_path = tmp_path / "split.json"
+    save_split(
+        split=create_split(train_size=45000, val_size=5000, split_seed=42),
+        path=split_path,
+    )
+    recipe = ExperimentConfig.model_validate(
+        obj={
+            "name": "entrypoint-test",
+            "seed": 7,
+            "model": {
+                "patch_size": 16,
+                "d_model": 8,
+                "num_layers": 1,
+                "num_heads": 2,
+                "ffn_hidden_dim": 16,
+            },
+            "data": {"batch_size": 2},
+            "optim": {
+                "epochs": 2,
+                "warmup_epochs": 1,
+                "gradient_clip_val": 0.01,
+                "accumulate_grad_batches": 2,
+            },
+            "runtime": {
+                "device": device.type,
+                "log_every_n_steps": 1,
+                "limit_train_batches": 3,
+                "limit_val_batches": 2,
+            },
+        }
+    )
+    config_path = tmp_path / "recipe.yaml"
+    config_path.write_text(
+        data=yaml.safe_dump(data=recipe.model_dump(mode="json")),
+        encoding="utf-8",
+    )
+    return [
+        "--config",
+        str(object=config_path),
+        "--root",
+        str(object=cifar_archive.root),
+        "--split",
+        str(object=split_path),
+        "--checkpoint",
+        str(object=tmp_path / "checkpoints" / "final.ckpt"),
+        "--tracking-database",
+        str(object=tmp_path / "tracking" / "mlflow.db"),
+        "--artifact-root",
+        str(object=tmp_path / "artifacts"),
+        "--experiment-name",
+        "entrypoint-tests",
+        "--repository",
+        str(object=_ROOT),
+    ]
+
+
+def make_model(*, device: torch.device) -> ViT:
+    with device:
+        return ViT(
+            image_size=32,
+            patch_size=16,
+            in_channels=3,
+            num_classes=100,
+            d_model=8,
+            num_layers=1,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=0.0,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+        )
+
+
+def invoke(*, arguments: list[str], device: torch.device) -> None:
+    deprecation = (
+        "`isinstance(treespec, LeafSpec)` is deprecated, use "
+        "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
+    )
+    loader_messages = (
+        "The 'train_dataloader' does not have many workers",
+        "The 'val_dataloader' does not have many workers",
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        if device.type == "cpu":
+            warnings.filterwarnings(
+                action="always",
+                message=r"GPU available but not used\.",
+                category=PossibleUserWarning,
+            )
+        for message in loader_messages:
+            warnings.filterwarnings(
+                action="always", message=message, category=PossibleUserWarning
+            )
+        warnings.filterwarnings(
+            action="always",
+            message=f"{re.escape(pattern=deprecation)}$",
+            category=FutureWarning,
+            module=(
+                r"(lightning\.pytorch\.utilities\._pytree"
+                r"|torch\.utils\._pytree)$"
+            ),
+        )
+        warnings.filterwarnings(
+            action="always",
+            message=f"{re.escape(pattern=_SQLALCHEMY_DEPRECATION)}$",
+            category=DeprecationWarning,
+            module=r"mlflow\.store\.tracking\.utils\.sql_trace_metrics_utils$",
+        )
+        result = CliRunner().invoke(app=app, args=arguments)
+    for warning in caught:
+        if warning.category.__name__ == "SADeprecationWarning":
+            assert warning.category.__module__ == "sqlalchemy.exc"
+            assert str(warning.message) == _SQLALCHEMY_DEPRECATION
+            assert warning.filename.endswith(
+                "/mlflow/store/tracking/utils/sql_trace_metrics_utils.py"
+            )
+        elif issubclass(warning.category, FutureWarning):
+            assert str(warning.message) == deprecation
+            assert warning.filename.endswith(
+                (
+                    "/lightning/pytorch/utilities/_pytree.py",
+                    "/torch/utils/_pytree.py",
+                )
+            )
+        else:
+            assert issubclass(warning.category, PossibleUserWarning)
+            if str(warning.message).startswith("GPU available but not used."):
+                assert device.type == "cpu"
+            else:
+                assert str(warning.message).startswith(loader_messages)
+    assert result.exit_code == 0, (result.output, result.exception)
+
+
+def test_real_cli_seeds_trains_logs_and_reloads(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+) -> None:
+    torch.manual_seed(seed=7)
+    expected_initial = make_model(device=device).state_dict()
+    observed: list[ClassificationModule] = []
+    norms: list[float] = []
+
+    def observe(module: torch.nn.Module, inputs: tuple[object, ...]) -> None:
+        if isinstance(module, ClassificationModule) and not observed:
+            for name, value in module.model.state_dict().items():
+                torch.testing.assert_close(
+                    actual=value, expected=expected_initial[name]
+                )
+            trainer = module.trainer
+            assert trainer.max_epochs == 2
+            assert trainer.accumulate_grad_batches == 2
+            assert trainer.gradient_clip_val == 0.01
+            assert trainer.gradient_clip_algorithm == "norm"
+            assert trainer.limit_train_batches == 3
+            assert trainer.limit_val_batches == 2
+            assert trainer.precision == "32-true"
+            assert module.device.type == device.type
+            observed.append(module)
+
+            def record_norm(
+                optimizer: torch.optim.Optimizer,
+                args: tuple[object, ...],
+                kwargs: dict[str, object],
+            ) -> None:
+                norms.append(
+                    torch.stack(
+                        tensors=[
+                            parameter.grad.norm()
+                            for parameter in module.parameters()
+                            if parameter.grad is not None
+                        ]
+                    )
+                    .norm()
+                    .item()
+                )
+
+            trainer.optimizers[0].register_step_post_hook(hook=record_norm)
+
+    handle = torch.nn.modules.module.register_module_forward_pre_hook(
+        hook=observe
+    )
+    try:
+        invoke(arguments=arguments, device=device)
+    finally:
+        handle.remove()
+    assert dataset_boundary.calls == [True, True]
+    assert len(norms) == 4
+    assert all(0.0 < norm <= 0.010001 for norm in norms)
+    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
+    state = torch.load(f=checkpoint, map_location=device, weights_only=True)
+    assert state["epoch"] == 1
+    assert state["global_step"] == 4
+    assert (
+        state["optimizer_states"][0]["param_groups"][0]["weight_decay"] == 0.05
+    )
+    observed[0].to(device=device)
+    assert any(
+        not torch.equal(input=value, other=expected_initial[name])
+        for name, value in observed[0].model.state_dict().items()
+    )
+    restored = ClassificationModule.load_from_checkpoint(
+        checkpoint_path=checkpoint,
+        model=make_model(device=device),
+        lr=0.0003,
+        weight_decay=0.05,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=1,
+        min_lr=1e-6,
+        map_location=device,
+        weights_only=True,
+    )
+    observed[0].eval()
+    restored.to(device=device).eval()
+    images = torch.zeros(size=(2, 3, 32, 32), device=device)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            actual=restored(x=images), expected=observed[0](x=images)
+        )
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.info.status == "FINISHED"
+    assert {
+        "train_loss",
+        "train_accuracy",
+        "val_loss",
+        "val_accuracy",
+        "lr-AdamW",
+    } <= run.data.metrics.keys()
+    assert "test_accuracy" not in run.data.metrics
+    downloaded = client.download_artifacts(
+        run_id=run.info.run_id, path="config/resolved.json"
+    )
+    assert json.loads(s=Path(downloaded).read_text(encoding="utf-8")) == (
+        yaml.safe_load(
+            stream=(tmp_path / "recipe.yaml").read_text(encoding="utf-8")
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    argnames=("failure", "exception"),
+    argvalues=[
+        ("checkpoint", FileExistsError),
+        ("split", FileNotFoundError),
+        ("data", RuntimeError),
+        ("moe", ValueError),
+    ],
+)
+def test_cli_rejects_inputs_before_tracking(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    tmp_path: Path,
+    failure: str,
+    exception: type[Exception],
+) -> None:
+    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
+    if failure == "checkpoint":
+        checkpoint.parent.mkdir()
+        checkpoint.write_bytes(data=b"preserve me")
+    elif failure == "split":
+        (tmp_path / "split.json").unlink()
+    elif failure == "data":
+        arguments[arguments.index("--root") + 1] = str(
+            object=tmp_path / "missing"
+        )
+    else:
+        config_path = tmp_path / "recipe.yaml"
+        values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
+        values["model"]["moe"] = {"num_experts": 2, "expert_hidden_dim": 16}
+        config_path.write_text(
+            data=yaml.safe_dump(data=values), encoding="utf-8"
+        )
+    result = CliRunner().invoke(app=app, args=arguments)
+    assert result.exit_code != 0
+    assert isinstance(result.exception, exception)
+    assert not (tmp_path / "tracking" / "mlflow.db").exists()
+    if failure == "checkpoint":
+        assert checkpoint.read_bytes() == b"preserve me"
