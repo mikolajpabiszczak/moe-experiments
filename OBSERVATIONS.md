@@ -1077,3 +1077,17 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   training run or checkpoint upload was needed. The explicit split,
   checkpoint and tracking store remain local and gitignored; full experiments
   and final evaluation are still owner-launched work.
+
+### 2026-10-06 · Implementation · Current contracts instead of documentation history
+- **Context:** Unnumbered documentation maintenance after S4.7.
+- **Observation:** The specification describes the current approved contracts;
+  the README provides setup and Task-based usage. Completed-step approval
+  chronology and repeated verification narratives are not current requirements.
+  Future requirements, open decisions and narrow testing permissions remain
+  explicit in the specification.
+- **Evidence / reasoning:** Completed S4.6b wiring was still described as future
+  work in the README, and its design choices remained labelled open in the plan.
+  Existing entries here already preserve decision rationale and library gotchas.
+- **Consequence:** Keep implemented contracts in present tense and record history
+  here without duplicating it in onboarding or the specification. Documentation
+  cleanup does not change behavior, resolve future choices or advance plan steps.

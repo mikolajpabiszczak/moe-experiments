@@ -139,8 +139,9 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 - [x] **S4.6b** Training entry point (typer CLI with `--config`) and Task wiring.
   - Seed from the run config before model construction; S7.1 retains
     deterministic-execution checks and multi-seed comparison work.
-  - Open: explicit path options, checkpoint overwrite policy, pipeline
-    freshness/dependencies and bounded integration-test data strategy.
+  - Explicit CLI/Task paths and protected final-epoch checkpoints; training
+    depends on data verification and split generation, with checksum freshness.
+    Offline integration uses the approved tiny CIFAR/FakeData boundary.
 - [x] **S4.7** Smoke run on a tiny subset: trains, logs, saves a checkpoint.
 
 ## Phase 5: MoE components
