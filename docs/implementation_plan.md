@@ -199,7 +199,18 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     cases on MPS, per-token reference logits and task gradients, independent
     parameters, dense initialization preservation and real offline MoE
     training/checkpoint/MLflow checks; quality checks pass.
-- [ ] **S6.2** Add the auxiliary loss to the training loss (fixed weight 0.01).
+- [x] **S6.2** Add the auxiliary loss to the training loss (fixed weight 0.01).
+  - Approved: explicit auxiliary-forward methods preserve ordinary tensor-only
+    forwards, use pre-capacity assignments and average MoE-layer losses.
+    Training applies the configured weight once (0.01 for comparisons);
+    zero weight skips auxiliary computation. Validation/test remain
+    cross-entropy. Enabled training logs total, classification and unweighted
+    mean auxiliary loss without retained routing state.
+  - Verified: 308 model/training/Task cases on CPU and 130 affected cases on
+    MPS, analytical overflow/weighted router gradients, independent loss/mean
+    references, dropout/execution preservation, stage/zero-weight bypass,
+    sample-weighted metrics and real offline CLI/MLflow checks; quality checks
+    pass, with 100% MoEFFN/TransformerBlock/ViT statement coverage.
 - [ ] **S6.3** Collect per-layer MoE metrics: expert_fraction,
   mean_router_prob, router_entropy, tokens_dropped, capacity_overflow,
   aux_loss.

@@ -4,6 +4,7 @@ from jaxtyping import TypeCheckError
 from torch import Tensor, nn
 
 from moe_experiments.models.ffn import DenseFFN
+from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 
 
@@ -23,6 +24,56 @@ def reference_block(block: TransformerBlock, x: Tensor) -> Tensor:
     return attended + block.ffn(
         x=reference_normalization(x=attended, norm=block.norm2)
     )
+
+
+@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
+def test_auxiliary_forward_preserves_residual_output(
+    device: torch.device,
+    use_moe: bool,
+) -> None:
+    torch.manual_seed(seed=0)
+    with device:
+        ffn = (
+            MoEFFN(
+                d_model=8,
+                num_experts=3,
+                expert_hidden_dim=7,
+                dropout=0.0,
+                capacity_factor=0.5,
+            )
+            if use_moe
+            else DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0)
+        )
+        block = TransformerBlock(
+            d_model=8,
+            num_heads=2,
+            dropout=0.0,
+            attention_dropout=0.0,
+            ffn=ffn,
+        )
+    if isinstance(ffn, MoEFFN):
+        with torch.no_grad():
+            ffn.router.proj.weight.zero_()
+            ffn.router.proj.bias.copy_(
+                other=torch.tensor(data=[0.6, 0.3, 0.1], device=device).log()
+            )
+    x = torch.randn(size=(2, 5, 8), device=device)
+
+    output, auxiliary = block.forward_with_aux_loss(x=x)
+
+    assert output.shape == x.shape
+    torch.testing.assert_close(
+        actual=output, expected=reference_block(block=block, x=x)
+    )
+    if use_moe:
+        assert auxiliary is not None
+        assert auxiliary.shape == ()
+        torch.testing.assert_close(
+            actual=auxiliary,
+            expected=torch.tensor(data=1.8, device=device),
+        )
+    else:
+        assert auxiliary is None
 
 
 @pytest.mark.parametrize(

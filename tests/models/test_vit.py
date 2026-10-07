@@ -263,6 +263,71 @@ def make_small_moe_vit(
         )
 
 
+def test_auxiliary_forward_returns_independent_layer_mean(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device)
+    for scale, block in enumerate(model.blocks, start=1):
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        with torch.no_grad():
+            block.ffn.router.proj.weight.mul_(other=float(scale))
+    for batch_size in (2, 3):
+        images = torch.randn(size=(batch_size, 3, 4, 4), device=device)
+        tokens = model.embedding(x=images)
+        layer_losses: list[Tensor] = []
+        for block in model.blocks:
+            assert isinstance(block, TransformerBlock)
+            assert isinstance(block.ffn, MoEFFN)
+            tokens = tokens + block.attention(x=block.norm1(input=tokens))
+            normalized = block.norm2(input=tokens)
+            probabilities = F.linear(
+                input=normalized,
+                weight=block.ffn.router.proj.weight,
+                bias=block.ffn.router.proj.bias,
+            ).softmax(dim=-1)
+            choices = probabilities.argmax(dim=-1)
+            # Count requested assignments, without capacity filtering.
+            layer_losses.append(
+                sum(
+                    (
+                        3.0
+                        * (choices == index).float().mean()
+                        * probabilities[:, :, index].mean()
+                        for index in range(3)
+                    ),
+                    start=torch.zeros(size=(), device=device),
+                )
+            )
+            tokens = tokens + reference_moe(layer=block.ffn, x=normalized)
+        expected_logits = model.head(input=model.norm(input=tokens)[:, 0, :])
+
+        logits, auxiliary = model.forward_with_aux_loss(x=images)
+
+        assert logits.shape == (batch_size, 5)
+        assert auxiliary is not None
+        assert auxiliary.shape == ()
+        torch.testing.assert_close(actual=logits, expected=expected_logits)
+        torch.testing.assert_close(
+            actual=auxiliary, expected=(layer_losses[0] + layer_losses[1]) / 2
+        )
+
+
+def test_dense_auxiliary_forward_returns_no_loss(
+    device: torch.device,
+    vit: ViT,
+) -> None:
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    logits, auxiliary = vit.forward_with_aux_loss(x=images)
+
+    assert auxiliary is None
+    assert logits.shape == (2, 5)
+    torch.testing.assert_close(
+        actual=logits, expected=vit(x=images), rtol=0.0, atol=0.0
+    )
+
+
 def test_default_blocks_remain_dense(vit: ViT) -> None:
     assert all(isinstance(block.ffn, DenseFFN) for block in vit.blocks)
 

@@ -13,8 +13,9 @@ guess. Completed-stage sections describe current contracts, not decision history
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
 check. MoE configuration, top-1 routing, independent experts and capacity-limited
 MoE FFN dispatch exist and are integrated into ViT and the training CLI.
-The stateless per-layer load-balancing loss exists; training-loss composition
-remains S6.2.
+MoE training composes cross-entropy with the weighted mean of per-layer
+load-balancing losses; validation/test remain classification-only.
+Per-layer routing metrics and top-2 routing remain future work.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -135,7 +136,8 @@ output = y + ffn(norm2(y))
 The independent LayerNorms normalize D with `eps=1e-5`, learnable scale/bias.
 The block forwards attention settings; its `dropout` controls attention output,
 not the independently configured FFN. Components own dropout. No internal FFN
-selection/registry, extra dropout, final norm, classifier or auxiliary collection.
+selection/registry, extra dropout, final norm or classifier. Ordinary forward
+does not collect auxiliary loss.
 
 ### Embedding and ViT
 
@@ -168,8 +170,20 @@ selection/registry, extra dropout, final norm, classifier or auxiliary collectio
   width and does not set expert width. Both FFN variants use the shared dropout.
   Orchestration extracts these primitive settings from validated configuration
   and rejects `top_k != 1` before execution/tracking until S6.5.
-  No auxiliary loss or routing metrics are added in S6.1; the objective remains
-  classification-only until S6.2.
+  Ordinary forward returns logits only and computes no auxiliary loss.
+
+### Explicit auxiliary-forward path
+
+`MoEFFN.forward_with_aux_loss(x)` returns transformed `(B, L, D)` tokens and
+the scalar pre-capacity balancing loss from the same router execution.
+`TransformerBlock.forward_with_aux_loss(x)` returns residual-updated tokens
+and that scalar, or `None` for a dense FFN.
+`ViT.forward_with_aux_loss(x)` returns logits `(B, N)` and the unweighted
+mean of the MoE-layer losses, or `None` when there are no MoE layers.
+All ordinary forwards remain tensor-only. Shared implementation preserves
+dispatch/backbone behavior and executes each router/expert only once.
+Losses travel through explicit return values; no hooks, cached losses,
+retained routing state or detached training-loss tensors are used.
 
 ### Dense parameter accounting
 
@@ -294,15 +308,26 @@ automatic split generation or evaluation.
 `classification_loss(*, logits: Float[Tensor, "B N"], targets: Int[Tensor, "B"])
 -> Float[Tensor, ""]` takes raw logits and int64 indices in `[0, N)`, returning
 differentiable scalar batch-mean cross-entropy without prior softmax, class weights
-or label smoothing. MoE auxiliary composition remains S6.2, using the approved
-mean of per-layer balancing losses; no unused auxiliary argument.
+or label smoothing.
 
 `ClassificationModule(*, model: ViT, lr: float, weight_decay: float,
-betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float)`
+betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float,
+aux_loss_weight: float = 0.0)`
 wraps an explicitly constructed ViT. `forward(x)` maps images `(B, C, IH, IW)`
 to raw logits `(B, N)`. Train/validation/test steps accept tuple or default-collated
 list batches of images and int64 labels `(B,)`, plus Lightning's batch index.
 One private helper returns scalar mean loss without detaching it.
+
+The entry point passes the configured MoE auxiliary weight (default 0.01),
+or zero for dense training. Positive weight enables the explicit auxiliary
+forward during training: `train_loss = cross_entropy + aux_loss_weight *
+mean(layer_aux_losses)`. Apply the weight once, not in the model or each layer.
+Zero weight uses ordinary forward and skips balancing-loss computation.
+Dense training remains classification-only. Validation/test use ordinary
+forward and report cross-entropy regardless of auxiliary weight.
+Enabled MoE training additionally logs `train_classification_loss` and
+`train_aux_loss` (the unweighted layer mean), using the same batch-size-weighted
+epoch aggregation as total loss. No per-layer routing metrics are added here.
 
 Log epoch-only `train_loss`, `train_accuracy`, `val_loss`, `val_accuracy`,
 `test_loss`, `test_accuracy`. Loss is batch-size-weighted so every example has
@@ -356,8 +381,8 @@ requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
 
 - Takes numerical settings only from YAML and constructs dense or top-1 MoE
   FFNs in every block. Rejects unsupported MoE top-k values before execution
-  or tracking. MoE uses classification-only loss until S6.2; the configured
-  auxiliary weight is not applied yet.
+  or tracking. MoE training applies the configured auxiliary weight; zero
+  disables auxiliary computation. Validation/test loss remains cross-entropy.
 - Verifies prepared data and the persisted split without downloading/generating it.
 - Checks device availability and output safety before creating an MLflow run.
   Rejects existing paths, including symlinks; requires `.ckpt` without filename
@@ -559,7 +584,7 @@ of the same shape. Flatten `T = B * L` tokens, gather each expert's selected
 tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
 selected probabilities and scatter back into original token order. Skip
 experts with no assignments. Noncontiguous inputs are supported. Width errors
-propagate from the router. The module adds no normalization, residual,
+propagate from the router. Ordinary forward adds no normalization, residual,
 auxiliary loss, metrics or retained routing state. Expert dropout follows the
 existing FFN contract.
 
@@ -595,8 +620,8 @@ the device so invalid MPS scatter indices cannot fail asynchronously at shutdown
 
 For the training objective, average the per-layer losses across MoE layers
 and apply `aux_loss_weight` once to that mean. This aggregation keeps the
-coefficient's scale independent of model depth. S6.2 implements composition
-with classification loss; S5.5 adds no averaging wrapper or training wiring.
+coefficient's scale independent of model depth. The explicit ViT auxiliary
+path performs the mean; ClassificationModule applies the configured weight.
 Balanced fractions and probabilities give a per-layer loss of one. Balance
 loss gradients are tested separately from task-loss gradients, including
 router gradients from overflow tokens.

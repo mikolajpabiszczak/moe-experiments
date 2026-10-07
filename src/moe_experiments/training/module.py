@@ -29,6 +29,9 @@ class ClassificationModule(LightningModule):
         warmup_epochs: Nonnegative number of initial warmup epochs; the
             configured training duration must leave a cosine-decay phase.
         min_lr: Finite nonnegative final learning rate, no greater than lr.
+        aux_loss_weight: Finite nonnegative auxiliary weight from validated
+            configuration. Positive values add the weighted mean MoE loss
+            during training only; zero skips auxiliary computation.
     """
 
     def __init__(
@@ -41,6 +44,7 @@ class ClassificationModule(LightningModule):
         eps: float,
         warmup_epochs: int,
         min_lr: float,
+        aux_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
         self.model = model
@@ -50,6 +54,7 @@ class ClassificationModule(LightningModule):
         self._eps = eps
         self._warmup_epochs = warmup_epochs
         self._min_lr = min_lr
+        self._aux_loss_weight = aux_loss_weight
         # Class inference preserves valid one-class models.
         self.train_accuracy = MulticlassAccuracy(average="micro", top_k=1)
         self.val_accuracy = MulticlassAccuracy(average="micro", top_k=1)
@@ -130,8 +135,27 @@ class ClassificationModule(LightningModule):
         accuracy: MulticlassAccuracy,
     ) -> Float[Tensor, ""]:
         images, targets = batch
-        logits = self(x=images)  # (B, N)
-        loss = classification_loss(logits=logits, targets=targets)
+        auxiliary: Tensor | None = None
+        if stage == "train" and self._aux_loss_weight > 0.0:
+            logits, auxiliary = self.model.forward_with_aux_loss(x=images)
+        else:
+            logits = self(x=images)  # (B, N)
+        classification = classification_loss(logits=logits, targets=targets)
+        loss = classification
+        if auxiliary is not None:
+            loss = classification + self._aux_loss_weight * auxiliary
+            for name, value in (
+                ("train_classification_loss", classification),
+                ("train_aux_loss", auxiliary),
+            ):
+                self.log(
+                    name=name,
+                    value=value,
+                    on_step=False,
+                    on_epoch=True,
+                    reduce_fx="mean",
+                    batch_size=images.shape[0],
+                )
         self.log(
             name=f"{stage}_loss",
             value=loss,
@@ -155,7 +179,7 @@ class ClassificationModule(LightningModule):
     def training_step(
         self, batch: Sequence[Tensor], batch_idx: int
     ) -> Float[Tensor, ""]:
-        """Return differentiable classification loss and log training metrics.
+        """Return the training objective and log its epoch metrics.
 
         Args:
             batch: Images (B, C, IH, IW) and int64 class indices (B,), as a
@@ -163,10 +187,13 @@ class ClassificationModule(LightningModule):
             batch_idx: Lightning's zero-based batch index, unused here.
 
         Returns:
-            Scalar batch-mean cross-entropy retaining the model's gradients.
+            Scalar batch-mean cross-entropy plus the weighted mean MoE loss
+            when enabled, retaining the model's gradients. Dense models and
+            zero auxiliary weight use classification cross-entropy only.
 
         Raises:
-            ValueError: If images do not match the ViT's input dimensions.
+            ValueError: If images do not match the ViT's input dimensions or
+                an auxiliary-loss input is empty.
             IndexError: If a target class index is outside the supported range.
             RuntimeError: If PyTorch rejects the tensor shapes or dtypes.
         """

@@ -6,8 +6,8 @@ Only the Transformer FFN slot changes between compared architectures.
 
 **Current status:** the dense model, data pipeline, training CLI and local
 tracking work, including a bounded real-data smoke check. Top-1 MoE is integrated
-into the model and training CLI, but uses classification-only loss until S6.2.
-MoE auxiliary-loss composition/metrics, top-2 routing, best-validation checkpoint
+into the model and training CLI, with training-only auxiliary-loss composition.
+Per-layer MoE metrics, top-2 routing, best-validation checkpoint
 selection and final official-test evaluation are not implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
@@ -127,10 +127,19 @@ uses the YAML device, precision, budget, accumulation, clipping and logging cade
 It does not construct or evaluate the official-test dataset. A non-null
 `model.moe` constructs independent top-1 MoE FFNs in every block using the
 configured expert count, expert width and capacity factor. Only `top_k=1` is
-supported; other values fail before execution/tracking. MoE training currently
-uses **classification-only loss**: `aux_loss_weight` is recorded in the resolved
-config but is not applied until S6.2. This intermediate implementation is not
-ready for the planned dense/MoE comparison experiments.
+supported; other values fail before execution/tracking. MoE training minimizes
+cross-entropy plus `aux_loss_weight` times the **mean** per-layer balancing loss,
+including pre-capacity assignments for dropped tokens. Zero weight disables
+auxiliary computation. Validation/test loss remains cross-entropy.
+Enabled MoE training logs `train_classification_loss` and unweighted
+`train_aux_loss` alongside the combined `train_loss`; dense/zero-weight metric
+names remain unchanged. All loss metrics use sample-weighted epoch aggregation.
+The ordinary model forward still returns logits only; the explicit
+`forward_with_aux_loss` path returns logits and the unweighted mean loss
+without cached routing state. When reconstructing a training module for
+checkpoint loading, pass the recipe's auxiliary weight along with its other
+explicit training settings. Resume remains unsupported by the CLI.
+Per-layer metrics and experiment recipes remain future work.
 
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change

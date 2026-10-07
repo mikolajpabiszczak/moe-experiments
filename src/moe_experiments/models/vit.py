@@ -1,5 +1,6 @@
 from typing import override
 
+import torch
 from jaxtyping import Float
 from torch import Tensor, nn
 
@@ -136,9 +137,46 @@ class ViT(nn.Module):
             ValueError: If input channels or spatial dimensions do not match
                 the configured embedding input.
         """
+        logits, _ = self._forward(x=x, with_aux_loss=False)
+        return logits
+
+    def forward_with_aux_loss(
+        self, x: Float[Tensor, "B C IH IW"]
+    ) -> tuple[Float[Tensor, "B N"], Float[Tensor, ""] | None]:
+        """Return classification logits and mean MoE load-balancing loss.
+
+        Args:
+            x: Images shaped (B, C, IH, IW), matching the configured input.
+
+        Returns:
+            Raw logits shaped (B, N) and the unweighted scalar mean of
+            MoE-layer balancing losses, or None for a dense model.
+            No auxiliary loss is detached, cached or added to logits.
+
+        Raises:
+            ValueError: If channels or spatial dimensions do not match the
+                configured input, or a MoE input is empty.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        return self._forward(x=x, with_aux_loss=True)
+
+    def _forward(
+        self, *, x: Float[Tensor, "B C IH IW"], with_aux_loss: bool
+    ) -> tuple[Float[Tensor, "B N"], Float[Tensor, ""] | None]:
         tokens = self.embedding(x=x)  # (B, L, D)
+        layer_losses: list[Tensor] = []
         for block in self.blocks:
-            tokens = block(x=tokens)
+            if with_aux_loss:
+                assert isinstance(block, TransformerBlock)
+                tokens, auxiliary = block.forward_with_aux_loss(x=tokens)
+                if auxiliary is not None:
+                    layer_losses.append(auxiliary)
+            else:
+                tokens = block(x=tokens)
         tokens = self.norm(input=tokens)
         cls = tokens[:, 0, :]  # (B, D)
-        return self.head(input=cls)  # (B, N)
+        logits = self.head(input=cls)  # (B, N)
+        auxiliary = (
+            torch.stack(tensors=layer_losses).mean() if layer_losses else None
+        )
+        return logits, auxiliary

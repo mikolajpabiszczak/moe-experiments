@@ -1241,3 +1241,32 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Check exact device/index equality against a real tensor
   allocated on the fixture, not just the device type. No production behavior,
   numerical expectations or tolerances changed.
+
+### 2026-10-07 · Architecture · Explicit auxiliary returns and training-only loss
+- **Context:** S6.2 Plan gate and implementation.
+- **Observation:** The owner selected explicit `forward_with_aux_loss` methods
+  through MoEFFN, TransformerBlock and ViT instead of scoped router hooks or
+  cached losses. ViT averages layer losses; training applies the configured
+  weight once. Validation/test remain cross-entropy only.
+- **Evidence / reasoning:** Explicit returns make the differentiable data
+  flow visible and avoid retained computation graphs, stale-batch state and
+  hook lifecycle management. Shared execution uses the same routing decisions,
+  includes overflow in the loss and does not execute routers/experts twice.
+  Separate evaluation cross-entropy preserves dense/MoE comparability.
+- **Consequence:** Ordinary forwards remain tensor-only. Zero weight skips
+  auxiliary computation. Enabled MoE training logs classification loss and
+  unweighted mean auxiliary loss beside the total objective; per-layer routing
+  metrics remain S6.3/S6.4. Reference tests use a tensor-zero start for Python
+  sum, as approved by the owner, to avoid ty inferring a Tensor/integer union.
+
+### 2026-10-07 · Library · Lightning fit teardown moves callback metrics to CPU
+- **Context:** S6.2 sample-weighted training-metric test on MPS.
+- **Observation:** After fit, the retrieved callback-metric tensors were on
+  CPU even though training ran on MPS. Comparing them directly with expected
+  tensors allocated on the MPS fixture failed the device check.
+- **Evidence / reasoning:** The first affected-suite MPS run passed 129 cases
+  and failed only that comparison. The owner approved moving retrieved metric
+  tensors to the device fixture before comparison.
+- **Consequence:** Keep expected tensors on the fixture and normalize the
+  returned metric device explicitly. Do not disable device checks, change
+  numerical tolerances or change production logging.

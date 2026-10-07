@@ -72,6 +72,102 @@ def reference_moe(layer: MoEFFN, x: Tensor) -> Tensor:
     return torch.stack(tensors=batches, dim=0)
 
 
+def test_auxiliary_forward_includes_overflow_and_analytical_gradients(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = make_layer(device=device)
+    layer.capacity_factor = 0.5
+    set_interleaved_routing(layer=layer, device=device)
+    x = interleaved_tokens(device=device).requires_grad_()
+    exponentials = torch.stack(
+        tensors=(
+            x[:, :, 0].exp(),
+            (-x[:, :, 0]).exp(),
+            torch.full(size=(2, 3), fill_value=-2.0, device=device).exp(),
+        ),
+        dim=-1,
+    )
+    probabilities = exponentials / exponentials.sum(dim=-1, keepdim=True)
+    fractions = torch.tensor(data=[0.5, 0.5, 0.0], device=device)
+    expected_loss = 3.0 * (probabilities.mean(dim=(0, 1)) * fractions).sum()
+    logits_gradient = (
+        0.5
+        * probabilities.detach()
+        * (
+            fractions
+            - (probabilities.detach() * fractions).sum(dim=-1, keepdim=True)
+        )
+    )
+
+    output, auxiliary = layer.forward_with_aux_loss(x=x)
+
+    assert output.shape == x.shape
+    assert auxiliary.shape == ()
+    torch.testing.assert_close(
+        actual=output, expected=reference_moe(layer=layer, x=x)
+    )
+    torch.testing.assert_close(actual=auxiliary, expected=expected_loss)
+    auxiliary.backward()
+    assert x.grad is not None
+    # C=1 retains positions 4 and 5; overflow still has auxiliary gradients.
+    assert (x.grad.reshape(shape=(-1, 4))[:4].abs().sum(dim=-1) > 0).all()
+    assert layer.router.proj.weight.grad is not None
+    assert layer.router.proj.bias.grad is not None
+    torch.testing.assert_close(
+        actual=x.grad,
+        expected=logits_gradient @ layer.router.proj.weight.detach(),
+    )
+    torch.testing.assert_close(
+        actual=layer.router.proj.weight.grad,
+        expected=logits_gradient.reshape(shape=(-1, 3)).T
+        @ x.detach().reshape(shape=(-1, 4)),
+    )
+    torch.testing.assert_close(
+        actual=layer.router.proj.bias.grad,
+        expected=logits_gradient.sum(dim=(0, 1)),
+    )
+    assert all(
+        parameter.grad is None for parameter in layer.experts.parameters()
+    )
+
+
+def test_auxiliary_forward_preserves_dropout_and_execution_count(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = make_layer(device=device, dropout=0.5)
+    x = torch.randn(size=(2, 5, 4), device=device)
+    calls: list[int] = []
+
+    def observe(
+        module: torch.nn.Module, inputs: tuple[object, ...], output: object
+    ) -> None:
+        calls.append(id(module))
+
+    handles = [
+        module.register_forward_hook(hook=observe)
+        for module in (layer.router, *layer.experts)
+    ]
+    try:
+        torch.manual_seed(seed=5)
+        expected = layer(x=x)
+        expected_calls = calls.copy()
+        calls.clear()
+        torch.manual_seed(seed=5)
+        actual, auxiliary = layer.forward_with_aux_loss(x=x)
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    assert calls == expected_calls
+    assert calls.count(id(layer.router)) == 1
+    assert auxiliary.shape == ()
+    torch.testing.assert_close(
+        actual=actual, expected=expected, rtol=0.0, atol=0.0
+    )
+
+
 def set_interleaved_routing(layer: MoEFFN, device: torch.device) -> None:
     with torch.no_grad():
         layer.router.proj.weight.copy_(

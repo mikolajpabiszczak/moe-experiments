@@ -399,6 +399,25 @@ def test_real_moe_cli_trains_logs_and_reloads(
         ]
         == values["model"]["moe"]
     )
+    assert {"train_classification_loss", "train_aux_loss"} <= (
+        run.data.metrics.keys()
+    )
+    total = client.get_metric_history(run_id=run.info.run_id, key="train_loss")
+    classification = client.get_metric_history(
+        run_id=run.info.run_id, key="train_classification_loss"
+    )
+    auxiliary = client.get_metric_history(
+        run_id=run.info.run_id, key="train_aux_loss"
+    )
+    assert len(total) == len(classification) == len(auxiliary) == 2
+    for combined, task, balancing in zip(
+        total, classification, auxiliary, strict=True
+    ):
+        assert combined.step == task.step == balancing.step
+        assert balancing.value > 0.0
+        assert combined.value == pytest.approx(
+            expected=task.value + 0.01 * balancing.value
+        )
 
 
 @pytest.mark.parametrize(
