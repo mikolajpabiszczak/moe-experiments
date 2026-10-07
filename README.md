@@ -186,6 +186,126 @@ Zero auxiliary weight still logs these diagnostics; dense steps emit
 none. Ordinary training does not evaluate the official test set.
 Running the full comparison experiments remains future work.
 
+### Launching all six comparison variants
+
+Run from the repository root. Each row below supplies explicit inputs to
+`task train` and, after successful training, `task evaluate`. The tracked
+recipes use **seed 1, CPU, 200 epochs and all batches**; none is a smoke run.
+Use the same `ROOT=data/cifar100`, `SPLIT=data/splits/cifar100.json`,
+`EXPERIMENT=cifar100-comparison` and absolute `TRACKING_DIR` for the comparison.
+
+| Variant | Training `CONFIG` | Training `CHECKPOINT` | Evaluation `OUTPUT` |
+| --- | --- | --- | --- |
+| dense | [configs/dense.yaml](configs/dense.yaml) | `models/dense-seed1/best.ckpt` | `models/dense-seed1/test.json` |
+| moe2 | [configs/moe2.yaml](configs/moe2.yaml) | `models/moe2-seed1/best.ckpt` | `models/moe2-seed1/test.json` |
+| moe4 | [configs/moe4.yaml](configs/moe4.yaml) | `models/moe4-seed1/best.ckpt` | `models/moe4-seed1/test.json` |
+| moe8 | [configs/moe8.yaml](configs/moe8.yaml) | `models/moe8-seed1/best.ckpt` | `models/moe8-seed1/test.json` |
+| moe4_matched | [configs/moe4_matched.yaml](configs/moe4_matched.yaml) | `models/moe4_matched-seed1/best.ckpt` | `models/moe4_matched-seed1/test.json` |
+| moe4_top2 | [configs/moe4_top2.yaml](configs/moe4_top2.yaml) | `models/moe4_top2-seed1/best.ckpt` | `models/moe4_top2-seed1/test.json` |
+
+For example, launch the top-2 variant yourself when ready:
+
+```bash
+task train \
+  CONFIG=configs/moe4_top2.yaml ROOT=data/cifar100 \
+  SPLIT=data/splits/cifar100.json \
+  CHECKPOINT=models/moe4_top2-seed1/best.ckpt \
+  EXPERIMENT=cifar100-comparison TRACKING_DIR="$(pwd)/mlflow"
+```
+
+For another variant, substitute its `CONFIG` and `CHECKPOINT` from the table;
+keep the other inputs unchanged. Record the training run ID reported by
+Loguru. In the [tracking UI](#tracking-and-artifacts), confirm that this exact
+run is `FINISHED`, inspect `config/resolved.json` for the intended variant/seed,
+and confirm the native `best/best.ckpt` and `best/metadata.yaml` artifacts.
+Artifact presence alone does not prove that training succeeded.
+
+Once validation-based selection and all training settings are settled,
+evaluate that run's selected checkpoint:
+
+```bash
+task evaluate \
+  RUN_ID="<successful-moe4_top2-seed1-training-run-id>" \
+  CHECKPOINT_ARTIFACT=best/best.ckpt \
+  ROOT=data/cifar100 OUTPUT=models/moe4_top2-seed1/test.json \
+  TRACKING_DIR="$(pwd)/mlflow"
+```
+
+Replace the placeholder with the actual training run ID; use the row's
+`OUTPUT` for other variants. All examples name the checkpoint `best.ckpt`,
+so their run-relative artifact path is `best/best.ckpt`. Local checkpoint
+paths are not MLflow artifact paths. Evaluation reads the source run's saved
+configuration, not the current YAML file. Confirm the linked evaluation run
+is `FINISHED` and both its `evaluation/results.json` artifact and local JSON
+exist. See [final test evaluation](#final-test-evaluation-owner-launched)
+for the once-only reservation and failure policy.
+
+### Preparing seeds 2 and 3
+
+The final comparison is **six variants times three seeds: 18 training runs
+and one final evaluation per successful training run**. The six tracked
+recipes supply seed 1 only. Prepare standalone copies manually for seeds
+2 and 3; this documentation step does not add those recipes or generate them.
+There is no CLI seed/device override or YAML inheritance.
+
+For example, copy the complete top-2 recipe without overwriting existing copies:
+
+```bash
+cp -n configs/moe4_top2.yaml configs/moe4_top2_seed2.yaml
+cp -n configs/moe4_top2.yaml configs/moe4_top2_seed3.yaml
+```
+
+Edit the **existing** top-level `seed` field to `2` or `3`, respectively.
+Optionally edit `name` to `moe4_top2-seed2` or `moe4_top2-seed3` for clearer
+MLflow labels; names do not select behavior. Do not append duplicate keys.
+Keep every other field unchanged, especially `data.split_seed: 42`.
+Repeat for `dense`, `moe2`, `moe4`, `moe8` and `moe4_matched`, using
+`configs/<variant>_seed2.yaml` and `configs/<variant>_seed3.yaml`.
+These are explicit recipe files to preserve with your experiment records,
+not automatically discovered inputs.
+
+For a seed-2 top-2 run, the training inputs become:
+
+```bash
+task train \
+  CONFIG=configs/moe4_top2_seed2.yaml ROOT=data/cifar100 \
+  SPLIT=data/splits/cifar100.json \
+  CHECKPOINT=models/moe4_top2-seed2/best.ckpt \
+  EXPERIMENT=cifar100-comparison TRACKING_DIR="$(pwd)/mlflow"
+```
+
+Evaluate its actual successful run ID using
+`OUTPUT=models/moe4_top2-seed2/test.json`. Apply the same explicit substitutions
+for each variant and seed 3. Always use `CHECKPOINT_ARTIFACT=best/best.ckpt`
+and the same tracking directory as that training run.
+
+**Before launching each run:**
+
+- Verify prepared data and the shared 45,000/5,000 split; `train` verifies data
+  and refreshes the explicit split, but never downloads it.
+- Check the YAML seed against the intended output paths. Directory names do
+  not set the seed. Keep split seed 42 for every run.
+- Keep shared model/data/augmentation/optimizer/schedule settings, epochs,
+  batch size and accumulation identical across variants. Leave both batch
+  caps `null`; comparison recipes are full-budget, not bounded smoke recipes.
+- Use one device and software stack for all compared runs. If choosing MPS
+  or CUDA instead of CPU, edit `runtime.device` consistently in every recipe
+  before launching; do not change devices between seeds or for evaluation.
+  MPS MoE still has the [exact-replay limitation](#reproducibility-and-the-mps-limitation).
+- Choose unused checkpoint and result paths, including for retries after a
+  failed training run. Existing files/symlinks are protected; `--force` does
+  not enable overwrite, resume or repeat test evaluation.
+- Preserve each exact recipe, source/evaluation run IDs, git provenance and
+  resolved config. Back up the tracking database, artifacts and checkpoints.
+
+After the planned final evaluations, collect the 18 successful JSON results
+and report test-accuracy mean/std across seeds 1, 2, 3 for each variant.
+`test_accuracy` is a fraction; multiply by 100 when reporting percentages,
+including the standard deviation. Do not pool seeds across variants, replace
+missing results silently, or use test results to tune settings or choose
+checkpoints. Aggregation and additional compute/throughput/memory measurements
+are not automated by these launch commands.
+
 ### Reproducibility and the MPS limitation
 
 Training seeds model initialization, augmentation and data loading from the

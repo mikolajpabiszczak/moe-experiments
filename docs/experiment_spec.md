@@ -876,6 +876,17 @@ per-token reference. Do not assume exact dense equivalence.
   including worker loading. This is not a guarantee across devices, hardware or
   library versions. Seeds 1, 2, 3 remain the final comparison protocol; explicit
   multi-seed recipe preparation is documented in S7.4.
+- S7.4 documents launches for dense, moe2, moe4, moe8, moe4_matched and
+  moe4_top2 in the [launch guide](../README.md#launching-all-six-comparison-variants).
+  The tracked complete recipes provide seed 1. Prepare standalone seed-2 and
+  seed-3 copies manually, changing only the top-level run seed and optionally
+  the descriptive name; do not change split seed 42 or other settings.
+  Any owner-selected device change must apply consistently to all comparison
+  recipes before launching. There are no seed/device CLI overrides or automatic
+  recipe discovery. Supply each recipe and distinct checkpoint/result paths
+  explicitly, sharing the prepared dataset, persisted split and tracking store.
+  Preserve the recipes with experiment records. This is launch documentation,
+  not a recipe generator, multi-run scheduler or results-aggregation tool.
 - Select the best-validation-accuracy checkpoint per run (S7.2), then evaluate
   it once on the official test set (S7.3). Ordinary training never invokes this.
 - Log full resolved config, git commit/dirty flag, classification metrics and

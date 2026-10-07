@@ -1471,3 +1471,19 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   A hash of quoted run ID, checkpoint artifact, output and tracking directory
   separates stage freshness keys without delimiter ambiguity or long filenames.
   Freshness never replaces reservation/no-overwrite checks on forced execution.
+
+### 2026-10-07 · Implementation · Explicit recipes for the comparison seeds
+- **Context:** S7.4; approved documentation-only experiment launch guide.
+- **Observation:** The six complete comparison recipes contain seed 1.
+  The owner approved manually preparing standalone copies for seeds 2 and 3,
+  changing only the run seed and optionally the descriptive name, rather than
+  adding twelve tracked recipes or introducing generation/override machinery.
+- **Evidence / reasoning:** The existing training interface reads numerical
+  settings from one YAML recipe and receives stage paths explicitly.
+  Evaluation uses the source run's resolved config and verified native artifact.
+  A seed in an output directory name cannot change the configured seed.
+- **Consequence:** Document explicit per-variant inputs, shared split seed 42,
+  consistent devices/settings and distinct per-seed outputs. Preserve recipes
+  and run IDs with experiment records. The final comparison requires 18
+  successful train/evaluate pairs; launch documentation neither executes that
+  comparison nor automates aggregation or additional compute measurements.

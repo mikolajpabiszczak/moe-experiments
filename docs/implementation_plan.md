@@ -308,4 +308,12 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     no-overwrite protection pass. Quality checks and real Task freshness probes
     pass; review approved. No downloads, official-test evaluation or full
     training.
-- [ ] **S7.4** Documentation: how to launch each experiment.
+- [x] **S7.4** Documentation: how to launch each experiment.
+  - Approved: documentation-only launch guide for all six variants and seeds
+    1, 2, 3. Prepare standalone seed-2/seed-3 recipes manually; keep split
+    seed 42 and shared comparison settings unchanged. Explicit per-run outputs,
+    successful-run/artifact checks and once-only evaluation remain required.
+  - Verified: eight existing train/evaluate Task tests and twelve seed-1
+    launch/evaluation dry-runs passed; quality and whitespace checks pass.
+    No code, recipes, dependencies, downloads, experiment training or
+    official-test evaluation changed or ran; review approved.
