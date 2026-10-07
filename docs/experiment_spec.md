@@ -583,7 +583,9 @@ Evaluation is a separate, explicitly invoked stage. The Typer module
 `--output` and `--repository`. The source training run must be successful.
 The explicit checkpoint artifact must be its native best-validation artifact;
 validate selection metadata, checkpoint callback state and validation history
-before test inference. Construct the model from that run's
+before test inference. Validation history must contain one valid accuracy
+record per configured epoch, with strictly increasing steps after sorting;
+duplicate steps cannot replace a missing epoch. Construct the model from that run's
 `config/resolved.json`, loading its checkpoint weights strictly. There is no
 independently editable evaluation recipe or device/batch-size override.
 
@@ -599,7 +601,10 @@ accepts `None` for test-only use; fit/validate reject a missing split path
 explicitly. Evaluation passes `None`, never a dummy path.
 
 Create a separate evaluation run in the source experiment, linked through
-`mlflow.parentRunId` and `source_run_id`. Preserve the full source resolved
+`mlflow.parentRunId` and `source_run_id`. Both the CLI and
+`build_mlflow_logger(source_run_id=...)` reject evaluation children carrying
+`source_run_id` as sources, before creating another run or reservation.
+Preserve the full source resolved
 configuration and evaluation git commit/dirty provenance. Before test inference,
 reserve the source run with its `evaluation_run_id` tag. Reject any later attempt,
 including another output path or `task --force`. This is a sequential,

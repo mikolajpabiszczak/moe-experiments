@@ -361,6 +361,56 @@ def test_config_artifact_and_explicit_storage(
     )
 
 
+def test_finished_evaluation_cannot_become_a_training_source(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    # The public helper previously allowed nested evaluation reservations.
+    training = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    training_id = get_run_id(logger=training)
+    training.finalize(status="success")
+    evaluation = build_mlflow_logger(
+        database_path=tmp_path / "metadata" / "mlflow.db",
+        artifact_root=tmp_path / "artifact files",
+        experiment_name="dense-comparison",
+        run_name="evaluation",
+        repository_path=_REPOSITORY_PATH,
+        resolved_config=resolved_config,
+        source_run_id=training_id,
+    )
+    evaluation_id = get_run_id(logger=evaluation)
+    evaluation.finalize(status="success")
+    client = evaluation.experiment
+    child = client.get_run(run_id=evaluation_id)
+    assert child.info.status == "FINISHED"
+    assert child.data.tags["source_run_id"] == training_id
+    assert child.data.tags["mlflow.parentRunId"] == training_id
+    assert (
+        client.get_run(run_id=training_id).data.tags["evaluation_run_id"]
+        == evaluation_id
+    )
+    with pytest.raises(expected_exception=ValueError, match="training run"):
+        build_mlflow_logger(
+            database_path=tmp_path / "metadata" / "mlflow.db",
+            artifact_root=tmp_path / "artifact files",
+            experiment_name="dense-comparison",
+            run_name="must-not-start",
+            repository_path=_REPOSITORY_PATH,
+            resolved_config=resolved_config,
+            source_run_id=evaluation_id,
+        )
+    assert client.get_run(run_id=evaluation_id).data.tags == child.data.tags
+    assert (
+        client.get_run(run_id=training_id).data.tags["evaluation_run_id"]
+        == evaluation_id
+    )
+    assert {
+        run.info.run_id
+        for run in client.search_runs(
+            experiment_ids=[child.info.experiment_id]
+        )
+    } == {training_id, evaluation_id}
+
+
 def test_git_provenance_matches_read_only_git(
     tmp_path: Path, resolved_config: dict[str, JsonValue]
 ) -> None:

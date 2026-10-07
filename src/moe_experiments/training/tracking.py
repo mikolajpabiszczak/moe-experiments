@@ -63,8 +63,8 @@ def build_mlflow_logger(
 
     Raises:
         ValueError: If an existing experiment uses another artifact location,
-            or the source run is unsuccessful, reserved or in another
-            experiment.
+            or the source run is unsuccessful, an evaluation child, reserved
+            or in another experiment.
         IsADirectoryError: If database_path points to a directory.
         OSError: If storage paths cannot be created or git cannot be executed.
         subprocess.CalledProcessError: If git cannot resolve the repository,
@@ -110,8 +110,13 @@ def build_mlflow_logger(
     }
     if source_run_id is not None:
         source = client.get_run(run_id=source_run_id)
-        if source.info.status != "FINISHED":
-            raise ValueError("Source training run must be FINISHED")
+        if (
+            source.info.status != "FINISHED"
+            or "source_run_id" in source.data.tags
+        ):
+            raise ValueError(
+                "Source must be a successful FINISHED training run"
+            )
         if "evaluation_run_id" in source.data.tags:
             raise ValueError(
                 "Source run already has an evaluation reservation"

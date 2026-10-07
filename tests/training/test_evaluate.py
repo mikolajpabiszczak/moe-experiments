@@ -14,6 +14,7 @@ import yaml
 from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint
+from mlflow.entities import Metric
 from mlflow.exceptions import MlflowException
 from mlflow.tracking.client import MlflowClient
 from torch.utils.data import DataLoader, TensorDataset
@@ -483,6 +484,65 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     with pytest.raises(expected_exception=ValueError, match="evaluation"):
         invoke(source=source, device=device)
     assert dataset_boundary.calls == [False]
+
+
+def test_duplicate_validation_steps_cannot_replace_a_missing_epoch(
+    source: SourceRun,
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+) -> None:
+    # Duplicate steps previously stood in for a missing validation epoch.
+    parent = source.client.get_run(run_id=source.run_id)
+    malformed = source.client.create_run(
+        experiment_id=parent.info.experiment_id,
+    )
+    malformed_id = malformed.info.run_id
+    source.client.log_dict(
+        run_id=malformed_id,
+        dictionary=source.config,
+        artifact_file="config/resolved.json",
+    )
+    metadata = source.client.download_artifacts(
+        run_id=source.run_id, path="best/metadata.yaml"
+    )
+    for artifact in (source.checkpoint, Path(metadata)):
+        source.client.log_artifact(
+            run_id=malformed_id,
+            local_path=str(object=artifact),
+            artifact_path="best",
+        )
+    source.client.log_batch(
+        run_id=malformed_id,
+        metrics=[
+            Metric(key="val_accuracy", value=1.0, timestamp=1, step=0),
+            Metric(key="val_accuracy", value=0.5, timestamp=2, step=0),
+        ],
+    )
+    source.client.set_terminated(run_id=malformed_id, status="FINISHED")
+    history = source.client.get_metric_history(
+        run_id=malformed_id, key="val_accuracy"
+    )
+    assert len(history) == 2
+    assert [metric.step for metric in history] == [0, 0]
+    source.arguments[source.arguments.index("--run-id") + 1] = malformed_id
+    with pytest.raises(
+        expected_exception=ValueError, match="validation history"
+    ):
+        invoke(source=source, device=device)
+    assert dataset_boundary.calls == []
+    assert not source.output.exists()
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=malformed_id).data.tags
+    )
+    assert (
+        len(
+            source.client.search_runs(
+                experiment_ids=[parent.info.experiment_id]
+            )
+        )
+        == 2
+    )
 
 
 @pytest.mark.parametrize(

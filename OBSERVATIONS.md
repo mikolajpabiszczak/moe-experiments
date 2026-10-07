@@ -1487,3 +1487,18 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   and run IDs with experiment records. The final comparison requires 18
   successful train/evaluate pairs; launch documentation neither executes that
   comparison nor automates aggregation or additional compute measurements.
+
+### 2026-10-07 · Error · Evaluation source preflight must verify source identity
+- **Context:** Approved maintenance addressing both review comments on PR #9.
+- **Observation:** Two validation records at the same MLflow step satisfied
+  the epoch-count check and authorized evaluation with a missing epoch.
+  The public tracking helper also accepted a finished evaluation child as
+  a training source, allowing nested evaluation reservations.
+- **Evidence / reasoning:** Regressions used real temporary MLflow storage,
+  a two-record duplicate-step history and a finished linked evaluation child.
+  Both initially failed with `DID NOT RAISE ValueError`. After the guards were
+  added, all 42 evaluation/tracking CPU cases passed.
+- **Consequence:** Sorted validation steps must be strictly increasing.
+  Both the CLI and tracking helper reject sources carrying `source_run_id`.
+  Rejection precedes inference, child-run creation and source reservation;
+  valid training sources and the sequential single-owner policy are unchanged.

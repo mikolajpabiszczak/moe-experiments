@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Annotated, override
@@ -75,9 +76,16 @@ def _selected_state(
     ):
         raise ValueError("Artifact metadata is not best-validation selection")
     history = sorted(history, key=lambda metric: metric.step)
-    if len(history) != epochs or any(
-        not math.isfinite(metric.value) or not 0.0 <= metric.value <= 1.0
-        for metric in history
+    if (
+        len(history) != epochs
+        or any(
+            not math.isfinite(metric.value) or not 0.0 <= metric.value <= 1.0
+            for metric in history
+        )
+        or any(
+            previous.step >= current.step
+            for previous, current in pairwise(history)
+        )
     ):
         raise ValueError("Source run lacks complete valid validation history")
     selected_epoch = max(
