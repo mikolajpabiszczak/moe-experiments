@@ -114,6 +114,40 @@ def test_fit_uses_persisted_partition_without_loading_test_data(
         module.test_dataloader()
 
 
+@pytest.mark.parametrize("stage", ["fit", "validate", "test"])
+def test_explicit_none_split_is_only_valid_for_test_setup(
+    tmp_path: Path, dataset_boundary: DatasetBoundary, stage: str
+) -> None:
+    module = CIFAR100DataModule(
+        root=tmp_path / "dataset",
+        split_path=None,
+        seed=7,
+        image_size=32,
+        in_channels=3,
+        num_classes=100,
+        dataset="cifar100",
+        train_size=45000,
+        val_size=5000,
+        split_seed=42,
+        crop_padding=0,
+        horizontal_flip_prob=0.0,
+        batch_size=4,
+        num_workers=0,
+        pin_memory=False,
+        train_drop_last=True,
+    )
+    if stage == "test":
+        module.setup(stage=stage)
+        dataset = module.test_dataloader().dataset
+        assert isinstance(dataset, Sized)
+        assert len(dataset) == 10000
+        assert dataset_boundary.calls == [False]
+    else:
+        with pytest.raises(expected_exception=ValueError, match="split path"):
+            module.setup(stage=stage)
+        assert not dataset_boundary.calls
+
+
 def test_batch_shapes_dtypes_and_validation_reference(
     make_module: Callable[..., CIFAR100DataModule],
     device: torch.device,

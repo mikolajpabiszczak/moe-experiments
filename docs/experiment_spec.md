@@ -17,8 +17,9 @@ MoE training composes cross-entropy with the weighted mean of per-layer
 load-balancing losses; validation/test remain classification-only.
 Explicit per-layer routing-metric collection exists; S6.4's approved logging
 contract is below. Routing supports every configured 1 <= top_k <= num_experts.
-Best-validation checkpoint selection and run-linked checkpoint artifacts exist;
-final test evaluation remains future work.
+Best-validation checkpoint selection and run-linked checkpoint artifacts exist.
+A separate final-evaluation stage verifies and evaluates the selected checkpoint
+once over the full official test set.
 
 ## Goal and comparison
 
@@ -363,7 +364,7 @@ trusting file existence or checksum freshness alone.
 
 ### Lightning data integration
 
-`CIFAR100DataModule(*, root: Path, split_path: Path, seed: int, image_size: int,
+`CIFAR100DataModule(*, root: Path, split_path: Path | None, seed: int, image_size: int,
 in_channels: int, num_classes: int, dataset: Literal["cifar100"],
 train_size: int, val_size: int, split_seed: int, crop_padding: int,
 horizontal_flip_prob: float, batch_size: int, num_workers: int,
@@ -505,7 +506,7 @@ no extra last/final files or version-suffixed outputs. A failed run may retain
 its best completed checkpoint; retries need a new path. Successful fit uploads
 the retained checkpoint through native MLflow finalization before marking the
 run finished. Fit never constructs/evaluates official-test images; final test
-evaluation remains S7.3.
+evaluation is a separate S7.3 action.
 
 ### Real-data smoke contract
 
@@ -532,7 +533,8 @@ evidence; run details remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
 ### Dense logging
 
 `build_mlflow_logger(*, database_path: Path, artifact_root: Path, experiment_name: str,
-run_name: str, repository_path: Path, resolved_config: dict[str, JsonValue]) -> MLFlowLogger`
+run_name: str, repository_path: Path, resolved_config: dict[str, JsonValue],
+source_run_id: str | None = None) -> MLFlowLogger`
 uses Lightning's native logger. `JsonValue` covers JSON primitives, lists and string-keyed
 dictionaries through a native recursive alias.
 
@@ -541,6 +543,8 @@ dictionaries through a native recursive alias.
   never infer paths from names or environment variables.
 - Create/reuse the named experiment at the supplied artifact location; reject
   mismatches rather than silently using older storage. Each call starts a new run.
+  The optional source run links/reserves a final evaluation and disables
+  checkpoint uploads; None preserves ordinary training behavior.
 - Preserve the full nested config as `config/resolved.json`, not flattened,
   stringified or truncated parameter strings.
 - If configuration upload or logger construction fails after run creation,
@@ -569,7 +573,64 @@ fit, native finalization may also upload an already saved best checkpoint;
 inspect run status rather than treating artifact presence as success.
 
 MoE metric logging follows S6.4 above. The official-test evaluation entry point
-remains future work.
+is specified below.
+
+### Final test evaluation (S7.3 approved contract)
+
+Evaluation is a separate, explicitly invoked stage. The Typer module
+[training.evaluate](../src/moe_experiments/training/evaluate.py) requires
+`--tracking-database`, `--run-id`, `--checkpoint-artifact`, `--root`,
+`--output` and `--repository`. The source training run must be successful.
+The explicit checkpoint artifact must be its native best-validation artifact;
+validate selection metadata, checkpoint callback state and validation history
+before test inference. Construct the model from that run's
+`config/resolved.json`, loading its checkpoint weights strictly. There is no
+independently editable evaluation recipe or device/batch-size override.
+
+Use the recorded seed, device, float32 precision and batch size, with
+warning-only deterministic algorithms and cuDNN benchmarking disabled.
+Run one test epoch over all 10000 official examples in original order, using
+normalization-only transforms and retaining the incomplete final batch.
+Training/validation caps do not limit testing. Count actual evaluated examples;
+never fit, configure an optimizer, generate a split or download data. Test-only
+data setup does not read the training/validation split.
+`CIFAR100DataModule` keeps `split_path` as a required constructor keyword but
+accepts `None` for test-only use; fit/validate reject a missing split path
+explicitly. Evaluation passes `None`, never a dummy path.
+
+Create a separate evaluation run in the source experiment, linked through
+`mlflow.parentRunId` and `source_run_id`. Preserve the full source resolved
+configuration and evaluation git commit/dirty provenance. Before test inference,
+reserve the source run with its `evaluation_run_id` tag. Reject any later attempt,
+including another output path or `task --force`. This is a sequential,
+single-owner contract, not an atomic concurrent/distributed guarantee.
+Preflight failures do not reserve the run. Once reserved, failures remain
+visible as a failed evaluation run and do not release the reservation or retry
+automatically; recovery requires a separately approved policy.
+
+Reuse sample-weighted `test_loss`/`test_accuracy` and the existing per-layer
+test routing metrics. The test loss is cross-entropy, not the training
+auxiliary objective. Persist a new explicit `.json` output without overwriting
+files or symlinks, and log the same payload as `evaluation/results.json`.
+It contains source/evaluation run IDs, checkpoint artifact path and SHA-256,
+selected epoch/global step, actual sample count and all test metrics.
+Mark success only after metric, artifact and local-result writes succeed;
+errors propagate and the evaluation run is marked failed. Neither source
+checkpoint bytes nor the completed training run's status/metrics are changed.
+
+The Task `evaluate` requires explicit `RUN_ID`, `CHECKPOINT_ARTIFACT`, `ROOT`
+and `OUTPUT`, using `TRACKING_DIR` for the existing local database. It declares
+inputs and result output but has no train, split or download dependencies.
+Checksum sources are immutable dataset/code/toolchain inputs, not the database
+that evaluation itself updates. The Task label includes run ID, checkpoint
+artifact, output and tracking directory so stage identities have separate
+freshness keys. Hash the quoted identity into a bounded label rather than
+using long paths as checksum filenames. The database remains an explicit
+CLI input.
+Unchanged successful work can be skipped by Task freshness; changed inputs
+or forced execution still cannot bypass the reservation/no-overwrite guards.
+Agents verify only tiny synthetic models and temporary local tracking, never
+evaluate the actual official test set during implementation.
 
 ### Pipeline and local artifact contract
 

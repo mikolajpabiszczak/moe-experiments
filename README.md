@@ -10,8 +10,8 @@ MoE is integrated into the model and training CLI, with training-only
 auxiliary-loss composition and per-layer routing metrics logged to MLflow.
 All five MoE comparison recipes are available, including matched-parameter
 and top-2 variants. Training selects the best-validation-accuracy checkpoint
-and uploads it to the MLflow run. Final official-test evaluation is not
-implemented yet.
+and uploads it to the MLflow run. A separate final-evaluation command verifies
+that selection and evaluates the full official test set once per training run.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -243,6 +243,50 @@ uv run python -m moe_experiments.training.entrypoint --help
 
 See the [training contract](docs/experiment_spec.md#dense-training) and
 [Taskfile](Taskfile.yml) for the stage interfaces.
+
+## Final test evaluation (owner-launched)
+
+After training finishes successfully, use its MLflow run ID and explicit
+best-checkpoint artifact path:
+
+```bash
+task evaluate \
+  RUN_ID="<training-run-id>" CHECKPOINT_ARTIFACT=best/best.ckpt \
+  ROOT=data/cifar100 OUTPUT=models/dense-seed1/test.json
+```
+
+Use the same absolute `TRACKING_DIR` as training if it was overridden.
+The task never launches training, creates a split or downloads data.
+The direct CLI is `uv run python -m moe_experiments.training.evaluate --help`.
+
+Evaluation loads the source run's resolved configuration and verifies native
+selection metadata, checkpoint state and validation history before inference.
+It uses the recorded seed/device/precision/batch size; there is no separate
+evaluation recipe or device fallback. It evaluates all **10,000** official
+test examples, retaining the final incomplete batch and ignoring
+training/validation batch caps. It does not construct an optimizer or load
+training/validation images.
+
+A separate evaluation run is linked to the training run. It records evaluation
+git provenance, the full resolved config, sample-weighted test cross-entropy
+and accuracy, and MoE routing diagnostics when applicable. The explicit new
+JSON output and `evaluation/results.json` artifact contain both run IDs,
+checkpoint artifact path/SHA-256, selected epoch/global step, actual sample
+count and all test metrics. Training checkpoint bytes and training metrics
+are not changed.
+
+**Once-only safety:** preflight failures do not consume evaluation. Before
+inference, the source run is reserved with its `evaluation_run_id` tag.
+After reservation, another output path or `task --force` cannot repeat testing.
+A later failure marks the evaluation run failed and retains the reservation;
+do not delete the tag to retry without an explicitly reviewed recovery decision.
+This guard assumes sequential, single-owner operation, not concurrent launches.
+Existing output files/symlinks are never overwritten. Check run status as well
+as result/artifact presence: success requires all result writes to complete.
+Task freshness keys include run ID, checkpoint artifact, output and tracking
+directory. The mutable tracking database is not a checksum source; dataset,
+code and toolchain inputs are. Unchanged successful Task work can be skipped,
+but freshness is not a substitute for the evaluation reservation.
 
 ## Tracking and artifacts
 

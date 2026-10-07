@@ -294,5 +294,18 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     histories, exact selected model/optimizer/scheduler state, reload logits
     and byte-identical artifact retrieval pass. Quality checks pass; review
     approved. No downloads, full training or official-test evaluation.
-- [ ] **S7.3** Single final evaluation on the test set.
+- [x] **S7.3** Single final evaluation on the test set.
+  - Approved: separate CLI/Task verifies the successful source run's native
+    best-validation artifact and uses its resolved config for all 10000 test
+    examples. A linked evaluation run records provenance, metrics and JSON
+    results; a persistent source reservation prevents automatic repeats after
+    inference or failure. Test-only split_path=None and identity-based Task
+    freshness were separately approved; no concurrent-launch guarantee.
+  - Verified: 26 new cases failed before implementation; 27 new cases and
+    affected regressions passed in 107 CPU cases, with six selected MPS cases.
+    Independent loss/routing references, exact selected weights, full/tail
+    coverage, artifact/provenance round-trips, failed writes, repeat and forced
+    no-overwrite protection pass. Quality checks and real Task freshness probes
+    pass; review approved. No downloads, official-test evaluation or full
+    training.
 - [ ] **S7.4** Documentation: how to launch each experiment.

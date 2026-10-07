@@ -1416,3 +1416,58 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   preserve original tensor placement: blanket MPS remapping incorrectly
   moves AdamW's normally CPU-resident scalar step counter. Separate reload
   checks still verify inference on the requested device.
+
+### 2026-10-07 · Implementation · Final evaluation reserves the source run
+- **Context:** S7.3; approved separate evaluation stage and linked MLflow run.
+- **Observation:** Evaluation uses the successful source run's resolved config
+  and verified best-validation checkpoint, not a new recipe or final in-memory
+  weights. Before inference, the source receives an `evaluation_run_id`
+  reservation. Later failures keep that reservation and mark the child failed;
+  automatic retries could expose the test set repeatedly and are not allowed.
+- **Evidence / reasoning:** Twenty-three initial evaluation/Task cases failed
+  because their interfaces were absent; three additional test-only split cases
+  failed at the constructor annotation. The final affected suite passed 107
+  CPU cases and six selected MPS cases. Twenty-seven new cases cover independent
+  classification/routing expectations, exact selected weights, all 10000
+  synthetic examples in batches 4096/4096/1808, linked results/provenance,
+  invalid preflight, failed result writes, repeat prevention and forced Task
+  no-overwrite protection. Approved test-harness repairs preserve values and
+  assertions; model-state comparisons normalize placement only, not values.
+- **Consequence:** Test-only data setup accepts an explicit None split path;
+  fit/validate reject it. Tracking finalization happens after metric, artifact
+  and local JSON writes, not at Lightning test-loop completion. Inspect run
+  status as well as files. The reservation assumes sequential single-owner
+  execution, not atomic concurrent launches. No official-test evaluation,
+  dataset download, dependency change or full training ran in this step.
+
+### 2026-10-07 · Library · Native selection metadata omits epoch cadence
+- **Context:** S7.3 checkpoint-artifact verification with Lightning 2.6.6.
+- **Observation:** Native MLflow metadata contains monitor, mode, save_last,
+  save_top_k, save_weights_only and `_every_n_train_steps`, but omits the
+  logger's requested `_every_n_val_epochs` attribute in this version.
+- **Evidence / reasoning:** Read the installed logger and actual metadata
+  from a real temporary training run. Requiring the absent field rejected all
+  valid evaluation fixtures. Selection checks instead use the available
+  metadata, checkpoint callback state and complete epoch validation history,
+  retaining the earliest maximum and matching its epoch/global step.
+- **Consequence:** Do not invent missing native metadata or rely on aliases
+  such as latest. Model weights load strictly from the verified artifact;
+  optimizer/scheduler states are retained in the source but not restored for
+  inference. Ordinary MPS MoE evaluation still visibly warns about unsupported
+  deterministic indexing; tests assert the existing warning, not exact replay.
+
+### 2026-10-07 · Library · Task freshness must exclude its mutable database
+- **Context:** S7.3 evaluate task, with an approved freshness correction.
+- **Observation:** Task stores source checksums from before command execution.
+  A stage that changes a checksum source reruns on the next unchanged call.
+  Evaluation necessarily changes its tracking database.
+- **Evidence / reasoning:** A real Task probe changed its own source: first
+  and second calls executed, while the third skipped. Removing the mutable
+  input and using identity labels made the second identical call skip and a
+  different identity execute. Native `sha256sum` templates support bounded
+  labels; plain path labels become checksum filenames and can be too long.
+- **Consequence:** The database remains an explicit evaluation CLI input but
+  is not a Task checksum source. Immutable dataset/code/toolchain files are.
+  A hash of quoted run ID, checkpoint artifact, output and tracking directory
+  separates stage freshness keys without delimiter ambiguity or long filenames.
+  Freshness never replaces reservation/no-overwrite checks on forced execution.

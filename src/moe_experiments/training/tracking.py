@@ -33,6 +33,7 @@ def build_mlflow_logger(
     run_name: str,
     repository_path: Path,
     resolved_config: dict[str, JsonValue],
+    source_run_id: str | None = None,
 ) -> MLFlowLogger:
     """Start a local MLflow run with resolved configuration and git provenance.
 
@@ -51,13 +52,19 @@ def build_mlflow_logger(
             queries. Untracked non-ignored files count as dirty.
         resolved_config: Complete JSON-compatible configuration payload to
             preserve as the run's `config/resolved.json` artifact.
+        source_run_id: Successful training run to link and reserve for one
+            final evaluation. None creates an ordinary training run.
+            Evaluation does not upload additional checkpoints.
 
     Returns:
         Lightning's native logger for the new run, with synchronous metric
-        writes and retained checkpoint artifact upload during finalization.
+        writes and, for training runs, retained checkpoint artifact upload
+        during finalization.
 
     Raises:
-        ValueError: If an existing experiment uses another artifact location.
+        ValueError: If an existing experiment uses another artifact location,
+            or the source run is unsuccessful, reserved or in another
+            experiment.
         IsADirectoryError: If database_path points to a directory.
         OSError: If storage paths cannot be created or git cannot be executed.
         subprocess.CalledProcessError: If git cannot resolve the repository,
@@ -97,15 +104,38 @@ def build_mlflow_logger(
                 f"{artifact_uri!r}"
             )
         experiment_id = experiment.experiment_id
+    tags = {
+        "git_commit": commit,
+        "git_dirty": "true" if dirty else "false",
+    }
+    if source_run_id is not None:
+        source = client.get_run(run_id=source_run_id)
+        if source.info.status != "FINISHED":
+            raise ValueError("Source training run must be FINISHED")
+        if "evaluation_run_id" in source.data.tags:
+            raise ValueError(
+                "Source run already has an evaluation reservation"
+            )
+        if source.info.experiment_id != experiment_id:
+            raise ValueError("Evaluation must use the source experiment")
+        tags.update(
+            {
+                "mlflow.parentRunId": source_run_id,
+                "source_run_id": source_run_id,
+            }
+        )
     run = client.create_run(
         experiment_id=experiment_id,
         run_name=run_name,
-        tags={
-            "git_commit": commit,
-            "git_dirty": "true" if dirty else "false",
-        },
+        tags=tags,
     )
     try:
+        if source_run_id is not None:
+            client.set_tag(
+                run_id=source_run_id,
+                key="evaluation_run_id",
+                value=run.info.run_id,
+            )
         client.log_dict(
             run_id=run.info.run_id,
             dictionary=resolved_config,
@@ -117,7 +147,7 @@ def build_mlflow_logger(
             artifact_location=artifact_uri,
             run_id=run.info.run_id,
             synchronous=True,
-            log_model=True,
+            log_model=source_run_id is None,
         )
     except Exception:
         try:
