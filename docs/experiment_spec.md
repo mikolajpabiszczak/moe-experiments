@@ -564,6 +564,11 @@ dictionaries through a native recursive alias.
   during finalization, not every improvement during fit and not an MLflow model
   registry entry. Upload/storage errors propagate; no successful completion
   message is emitted after a failed fit/finalization.
+- Intentional Ctrl+C (`KeyboardInterrupt`) during training terminates the run
+  as `KILLED`, not `FAILED`, while retaining Lightning's nonzero process exit
+  and native upload of any already selected checkpoint. Other training errors
+  remain `FAILED`; successful fits remain `FINISHED`. This does not add
+  mid-epoch checkpoint saving or SIGTERM/force-kill handling.
 
 For a checkpoint named `<stem>.ckpt`, native artifacts are
 `<stem>/<stem>.ckpt`, `<stem>/metadata.yaml` and `<stem>/aliases.txt`.

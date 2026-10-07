@@ -11,7 +11,10 @@ from moe_experiments.config.loader import load_config
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
-from moe_experiments.training.tracking import build_mlflow_logger
+from moe_experiments.training.tracking import (
+    MLFlowInterruptCallback,
+    build_mlflow_logger,
+)
 
 app: typer.Typer = typer.Typer()
 
@@ -162,6 +165,7 @@ def train(
         num_sanity_val_steps=0,
         logger=tracking_logger,
         callbacks=[
+            MLFlowInterruptCallback(),
             LearningRateMonitor(logging_interval="step"),
             ModelCheckpoint(
                 dirpath=checkpoint.parent,

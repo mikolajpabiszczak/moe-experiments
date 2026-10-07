@@ -1516,3 +1516,18 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   dependencies. CLI tests check the final completed epoch and printed summary,
   not tqdm-specific percentages or transient validation bars. MLflow metrics
   retain their epoch-only logging contract.
+
+### 2026-10-07 · Library · Ctrl+C needs explicit MLflow interruption status
+- **Context:** Approved maintenance distinguishing intentional training stops.
+- **Observation:** Lightning catches `KeyboardInterrupt`, calls exception
+  callbacks, finalizes loggers with `"failed"` and exits with code 1.
+  Native MLflow logging therefore records Ctrl+C as `FAILED`, despite graceful
+  teardown. MLflow's intentional-stop status is `KILLED`.
+- **Evidence / reasoning:** Installed Lightning interruption/finalization code
+  and two tiny real-training regressions, before and after the first validation
+  checkpoint. Both initially recorded `FAILED`; both now record `KILLED`.
+  The completed checkpoint remains byte-identical when retrieved from MLflow.
+- **Consequence:** A callback identifies `KeyboardInterrupt` before logger
+  finalization; a small native-logger subclass translates only interrupted
+  failures to `KILLED`. Native checkpoint uploads and nonzero exit remain.
+  Successful runs and ordinary errors retain their original statuses.
