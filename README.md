@@ -8,9 +8,9 @@ Only the Transformer FFN slot changes between compared architectures.
 tracking work, including a bounded real-data smoke check. Parameterized top-k
 MoE is integrated into the model and training CLI, with training-only
 auxiliary-loss composition and per-layer routing metrics logged to MLflow.
-Top-1 comparison recipes for two, four and eight experts are available.
-Matched-parameter and top-2 recipes, best-validation checkpoint selection
-and final official-test evaluation are not implemented yet.
+All five MoE comparison recipes are available, including matched-parameter
+and top-2 variants. Best-validation checkpoint selection and final
+official-test evaluation are not implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -57,6 +57,18 @@ settings match the dense baseline, including seed 1, CPU and the full 200-epoch
 budget. These are not smoke recipes. Total expert linear weights are 2x/4x/8x
 the dense FFN weights, while nominal selected expert weights per token are 1x;
 these ratios exclude biases, routers, shared attention and capacity dropping.
+
+[moe4_matched.yaml](configs/moe4_matched.yaml) uses four width-192 experts with
+top-k 1: total expert linear weights match dense exactly, but nominal selected
+expert weights per token are only 0.25x. Its 2,719,036 whole-model parameters
+slightly exceed dense because of expert biases and the router.
+[moe4_top2.yaml](configs/moe4_top2.yaml) uses four width-768 experts with top-k 2:
+total expert linear weights are 4x dense and nominal selected weights are 2x.
+It has the same 8,041,276 parameters as top-1 `moe4`; top-k changes dispatch,
+not stored parameters. Both recipes retain the same capacity factor,
+auxiliary-loss weight and shared baseline settings above. Dense-reference
+`ffn_hidden_dim` stays 768; `expert_hidden_dim` sets the actual expert width.
+The same weight-ratio caveats apply, and neither recipe is bounded for smoke use.
 
 - Each recipe requires `name` and a run `seed`. The independent
   `data.split_seed=42` fixes the shared 45,000/5,000 train/validation partition.

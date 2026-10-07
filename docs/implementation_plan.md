@@ -263,7 +263,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     constructed whole-model totals are 4,488,496 / 8,041,276 / 15,146,836,
     with expert-weight ratios 2x/4x/8x total and 1x nominal active.
     Quality checks pass; review approved. No training or downloads.
-- [ ] **S6.7** Experiment configs: moe4_matched, moe4_top2.
+- [x] **S6.7** Experiment configs: moe4_matched, moe4_top2.
+  - Approved: complete explicit four-expert recipes with width 192/top-k 1
+    for matched and width 768/top-k 2 for top-2. Capacity factor 1.25,
+    auxiliary weight 0.01 and all shared dense settings remain unchanged.
+  - Verified: 82 configuration/parameter-count regressions passed before
+    and after. All six comparison recipes match raw/resolved expectations
+    and shared settings; whole-model totals are 2,719,036 / 8,041,276,
+    with expert-weight ratios 1x/4x total and 0.25x/2x nominal active.
+    Quality checks pass; review approved. No training or downloads.
 
 ## Phase 7: Reproducibility and evaluation
 

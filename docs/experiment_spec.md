@@ -89,8 +89,17 @@ S6.6 adds complete explicit [moe2.yaml](../configs/moe2.yaml),
 They differ from the dense baseline only in `name` and `model.moe`: two/four/eight
 experts, width 768, top-k 1, capacity factor 1.25 and auxiliary weight 0.01.
 Seed 1 and all shared model, data, optimization and runtime settings remain
-identical, including CPU, 200 epochs and no batch caps. Matched-parameter and
-top-2 recipes remain S6.7 work.
+identical, including CPU, 200 epochs and no batch caps.
+
+S6.7 adds complete explicit [moe4_matched.yaml](../configs/moe4_matched.yaml)
+and [moe4_top2.yaml](../configs/moe4_top2.yaml) recipes with the same shared
+baseline settings, capacity factor 1.25 and auxiliary weight 0.01. Both use
+four experts: matched uses width 192/top-k 1; top-2 uses width 768/top-k 2.
+Dense-reference `ffn_hidden_dim` remains 768 in both. Expert linear-weight
+ratios to dense are 1x total/0.25x nominal active for matched and 4x total/2x
+nominal active for top-2, excluding biases/routers and capacity dropping.
+Whole-model parameter counts are 2,719,036 and 8,041,276, respectively;
+matched is only approximately parameter-matched once biases/routers are included.
 
 `load_config(path: Path) -> ExperimentConfig` reads UTF-8 YAML safely and requires
 a top-level mapping. Partial recipes use schema defaults. Duplicate keys at any
