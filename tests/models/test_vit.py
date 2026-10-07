@@ -1,9 +1,16 @@
+from copy import deepcopy
+
 import pytest
 import torch
 from jaxtyping import TypeCheckError
 from torch import Tensor
+from torch.nn import functional as F
 
+from moe_experiments.models.ffn import DenseFFN
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
+from tests.models.test_moe import reference_moe
 
 
 def make_small_vit(
@@ -227,3 +234,207 @@ def test_wrong_rank_raises_jaxtyping_error(
 ) -> None:
     with pytest.raises(expected_exception=TypeCheckError, match="x"):
         vit(x=torch.randn(size=(3, 4, 4), device=device))
+
+
+def make_small_moe_vit(
+    *,
+    device: torch.device,
+    num_experts: int | None = 3,
+    expert_hidden_dim: int | None = 7,
+    capacity_factor: float | None = 0.75,
+    dropout: float = 0.0,
+) -> ViT:
+    with device:
+        return ViT(
+            image_size=4,
+            patch_size=2,
+            in_channels=3,
+            num_classes=5,
+            d_model=8,
+            num_layers=2,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=dropout,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+            num_experts=num_experts,
+            expert_hidden_dim=expert_hidden_dim,
+            capacity_factor=capacity_factor,
+        )
+
+
+def test_default_blocks_remain_dense(vit: ViT) -> None:
+    assert all(isinstance(block.ffn, DenseFFN) for block in vit.blocks)
+
+
+@pytest.mark.parametrize(
+    argnames=("num_experts", "expert_hidden_dim", "capacity_factor"),
+    argvalues=[(1, 5, 1.25), (3, 7, 0.75), (4, 3, 4.0)],
+)
+def test_moe_assembly_and_logits_shape(
+    device: torch.device,
+    num_experts: int,
+    expert_hidden_dim: int,
+    capacity_factor: float,
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(
+        device=device,
+        num_experts=num_experts,
+        expert_hidden_dim=expert_hidden_dim,
+        capacity_factor=capacity_factor,
+        dropout=0.25,
+    )
+    parameter_ids: set[int] = set()
+    for block in model.blocks:
+        assert isinstance(block.ffn, MoEFFN)
+        assert block.ffn.capacity_factor == capacity_factor
+        assert len(block.ffn.experts) == num_experts
+        assert block.ffn.router.proj.weight.shape == (num_experts, 8)
+        modules = [block.ffn.router, *block.ffn.experts]
+        for module in modules:
+            ids = {id(parameter) for parameter in module.parameters()}
+            assert ids.isdisjoint(parameter_ids)
+            parameter_ids.update(ids)
+        for expert in block.ffn.experts:
+            linear_layers = [
+                module
+                for module in expert.modules()
+                if isinstance(module, torch.nn.Linear)
+            ]
+            assert linear_layers[0].weight.shape == (expert_hidden_dim, 8)
+            assert linear_layers[1].weight.shape == (8, expert_hidden_dim)
+            assert all(
+                module.p == 0.25
+                for module in expert.modules()
+                if isinstance(module, torch.nn.Dropout)
+            )
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+
+    logits = model(x=images)
+
+    assert logits.shape == (2, 5)
+    assert logits.device == images.device
+    assert torch.isfinite(input=logits).all()
+
+
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
+@pytest.mark.parametrize(argnames="capacity_factor", argvalues=[0.75, 3.0])
+def test_moe_logits_and_task_gradients_match_reference(
+    device: torch.device, seed: int, capacity_factor: float
+) -> None:
+    torch.manual_seed(seed=seed)
+    model = make_small_moe_vit(device=device, capacity_factor=capacity_factor)
+    reference = deepcopy(x=model)
+    images = torch.randn(size=(2, 3, 4, 4), device=device, requires_grad=True)
+    reference_images = images.detach().clone().requires_grad_()
+    targets = torch.tensor(data=[1, 4], device=device)
+    tokens = reference.embedding(x=reference_images)
+    for block in reference.blocks:
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        tokens = tokens + block.attention(x=block.norm1(input=tokens))
+        # Use the per-token capacity/raw-gate reference, not dispatch.
+        tokens = tokens + reference_moe(
+            layer=block.ffn, x=block.norm2(input=tokens)
+        )
+    expected = reference.head(input=reference.norm(input=tokens)[:, 0, :])
+    actual = model(x=images)
+
+    torch.testing.assert_close(actual=actual, expected=expected)
+    F.cross_entropy(input=actual, target=targets).backward()
+    F.cross_entropy(input=expected, target=targets).backward()
+
+    assert images.grad is not None
+    assert reference_images.grad is not None
+    torch.testing.assert_close(
+        actual=images.grad, expected=reference_images.grad
+    )
+    for (name, parameter), (reference_name, reference_parameter) in zip(
+        model.named_parameters(), reference.named_parameters(), strict=True
+    ):
+        assert name == reference_name
+        if reference_parameter.grad is None:
+            assert parameter.grad is None, name
+        else:
+            assert parameter.grad is not None, name
+            torch.testing.assert_close(
+                actual=parameter.grad, expected=reference_parameter.grad
+            )
+
+
+@pytest.mark.parametrize(
+    argnames=("num_experts", "expert_hidden_dim", "capacity_factor"),
+    argvalues=[
+        (3, None, None),
+        (None, 7, None),
+        (None, None, 1.25),
+        (3, 7, None),
+        (3, None, 1.25),
+        (None, 7, 1.25),
+    ],
+)
+def test_partial_moe_settings_raise(
+    device: torch.device,
+    num_experts: int | None,
+    expert_hidden_dim: int | None,
+    capacity_factor: float | None,
+) -> None:
+    with pytest.raises(
+        expected_exception=ValueError,
+        match=r"num_experts.*expert_hidden_dim.*capacity_factor",
+    ):
+        make_small_moe_vit(
+            device=device,
+            num_experts=num_experts,
+            expert_hidden_dim=expert_hidden_dim,
+            capacity_factor=capacity_factor,
+        )
+
+
+def test_moe_state_round_trip_and_registered_children(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device, dropout=0.5).to(device=device)
+    restored = make_small_moe_vit(device=device, dropout=0.5)
+    restored.load_state_dict(state_dict=model.state_dict())
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    assert all(
+        parameter.device == images.device for parameter in model.parameters()
+    )
+    model.eval()
+    restored.eval()
+    assert all(not module.training for module in model.modules())
+    expected = model(x=images)
+
+    torch.testing.assert_close(
+        actual=restored(x=images), expected=expected, rtol=0.0, atol=0.0
+    )
+    torch.testing.assert_close(
+        actual=model(x=images), expected=expected, rtol=0.0, atol=0.0
+    )
+    model.train()
+    assert all(module.training for module in model.modules())
+
+
+def test_explicit_none_moe_settings_preserve_dense_initialization(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    expected = make_small_vit(device=device)
+    torch.manual_seed(seed=0)
+    actual = make_small_moe_vit(
+        device=device,
+        num_experts=None,
+        expert_hidden_dim=None,
+        capacity_factor=None,
+    )
+
+    for name, value in actual.state_dict().items():
+        torch.testing.assert_close(
+            actual=value,
+            expected=expected.state_dict()[name],
+            rtol=0.0,
+            atol=0.0,
+        )

@@ -1211,3 +1211,33 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Invalid indices raise `RuntimeError` consistently.
   Checking the boolean reduction with `.item()` adds one device
   synchronization per loss call, an approved correctness trade-off.
+
+### 2026-10-07 · Architecture · ViT owns dense and MoE FFN construction
+- **Context:** S6.1 Plan gate and implementation.
+- **Observation:** The owner chose explicit primitive MoE settings in ViT
+  rather than injecting a sequence of preconstructed FFNs. All three settings
+  (`num_experts`, `expert_hidden_dim`, `capacity_factor`) supplied select fresh
+  top-1 MoE FFNs in every block; all None preserve dense construction.
+  Partial combinations raise an explicit error.
+- **Evidence / reasoning:** Keeping complete model construction in ViT is
+  easier to follow for this small project and limits construction to uniform
+  dense or MoE architectures. The entry point interprets validated config and
+  passes primitive settings, not a config object. Dense initialization order
+  remains unchanged; expert width is explicit, not the dense-reference width.
+- **Consequence:** Unsupported top-k values fail before execution/tracking.
+  S6.1 training remains classification-only; auxiliary-loss composition is
+  S6.2, and routing metrics are S6.3/S6.4. This intermediate support is not
+  permission to launch the planned comparison experiments.
+
+### 2026-10-07 · Library · Compare resolved tensor devices in tests
+- **Context:** S6.1 MPS verification.
+- **Observation:** The device fixture returns `torch.device("mps")`, while
+  tensors and parameters created on it report `torch.device("mps:0")`.
+  These device objects compare unequal despite selecting the same backend.
+- **Evidence / reasoning:** The first MPS run passed reference-gradient and
+  CLI training tests but failed four cases at the new direct fixture-device
+  comparisons. The owner approved comparing against the input tensor's
+  resolved device instead.
+- **Consequence:** Check exact device/index equality against a real tensor
+  allocated on the fixture, not just the device type. No production behavior,
+  numerical expectations or tolerances changed.

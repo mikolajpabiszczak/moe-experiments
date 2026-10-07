@@ -12,7 +12,7 @@ guess. Completed-stage sections describe current contracts, not decision history
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
 check. MoE configuration, top-1 routing, independent experts and capacity-limited
-MoE FFN dispatch exist; MoE model integration is not implemented.
+MoE FFN dispatch exist and are integrated into ViT and the training CLI.
 The stateless per-layer load-balancing loss exists; training-loss composition
 remains S6.2.
 Best-validation checkpoint selection and final test evaluation remain future work.
@@ -153,13 +153,23 @@ selection/registry, extra dropout, final norm, classifier or auxiliary collectio
   start at zero and remain learnable.
 - `ViT(*, image_size: int, patch_size: int, in_channels: int, num_classes: int,
   d_model: int, num_layers: int, num_heads: int, ffn_hidden_dim: int,
-  dropout: float, attention_dropout: float, cls_init_std: float)` assembles
-  embedding, independent blocks with DenseFFNs, final default LayerNorm,
+  dropout: float, attention_dropout: float, cls_init_std: float,
+  num_experts: int | None = None, expert_hidden_dim: int | None = None,
+  capacity_factor: float | None = None)` assembles
+  embedding, independent blocks, final default LayerNorm,
   CLS selection and a biased classifier. It maps images to raw logits `(B, N)`,
   `N=num_classes`; embedding errors propagate. Preserve component/default
   classifier initialization without reinitializing the model. No softmax,
-  config-to-model factory or MoE settings in this constructor. Dense/MoE
-  selection remains S6.1.
+  config-to-model factory or configuration object is used.
+  All three optional MoE settings omitted or `None` select DenseFFNs with
+  the existing dense initialization order. All three supplied select fresh
+  top-1 MoEFFNs in every block; partial combinations raise `ValueError`.
+  Experts use `expert_hidden_dim`; `ffn_hidden_dim` remains the dense-reference
+  width and does not set expert width. Both FFN variants use the shared dropout.
+  Orchestration extracts these primitive settings from validated configuration
+  and rejects `top_k != 1` before execution/tracking until S6.5.
+  No auxiliary loss or routing metrics are added in S6.1; the objective remains
+  classification-only until S6.2.
 
 ### Dense parameter accounting
 
@@ -344,7 +354,10 @@ The Typer module [training.entrypoint](../src/moe_experiments/training/entrypoin
 requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
 `--artifact-root`, `--experiment-name`, `--repository`. It:
 
-- Takes numerical settings only from YAML and rejects MoE recipes until integration.
+- Takes numerical settings only from YAML and constructs dense or top-1 MoE
+  FFNs in every block. Rejects unsupported MoE top-k values before execution
+  or tracking. MoE uses classification-only loss until S6.2; the configured
+  auxiliary weight is not applied yet.
 - Verifies prepared data and the persisted split without downloading/generating it.
 - Checks device availability and output safety before creating an MLflow run.
   Rejects existing paths, including symlinks; requires `.ckpt` without filename

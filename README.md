@@ -5,9 +5,10 @@ Mixture-of-Experts (MoE) variants on CIFAR-100, using PyTorch, Lightning and MLf
 Only the Transformer FFN slot changes between compared architectures.
 
 **Current status:** the dense model, data pipeline, training CLI and local
-tracking work, including a bounded real-data smoke check. MoE integration,
-best-validation checkpoint selection and final official-test evaluation are
-not implemented yet.
+tracking work, including a bounded real-data smoke check. Top-1 MoE is integrated
+into the model and training CLI, but uses classification-only loss until S6.2.
+MoE auxiliary-loss composition/metrics, top-2 routing, best-validation checkpoint
+selection and final official-test evaluation are not implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -123,8 +124,13 @@ Task verifies prepared data without downloading and creates/refreshes the explic
 split. It declares stage dependencies, inputs and checkpoint output; checksums
 skip unchanged successful work. Training seeds before model initialization and
 uses the YAML device, precision, budget, accumulation, clipping and logging cadence.
-It does not construct or evaluate the official-test dataset. MoE recipes fail
-explicitly until integration is implemented.
+It does not construct or evaluate the official-test dataset. A non-null
+`model.moe` constructs independent top-1 MoE FFNs in every block using the
+configured expert count, expert width and capacity factor. Only `top_k=1` is
+supported; other values fail before execution/tracking. MoE training currently
+uses **classification-only loss**: `aux_loss_weight` is recorded in the resolved
+config but is not applied until S6.2. This intermediate implementation is not
+ready for the planned dense/MoE comparison experiments.
 
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change

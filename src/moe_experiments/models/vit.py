@@ -5,11 +5,12 @@ from torch import Tensor, nn
 
 from moe_experiments.models.embedding import ViTEmbedding
 from moe_experiments.models.ffn import DenseFFN
+from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 
 
 class ViT(nn.Module):
-    """Classify fixed-size images with a locally assembled dense ViT.
+    """Classify fixed-size images with a locally assembled dense or MoE ViT.
 
     Args:
         image_size: Positive square image side length from validated
@@ -32,6 +33,17 @@ class ViT(nn.Module):
             validated configuration.
         cls_init_std: Positive finite standard deviation from validated
             configuration for mean-zero normal CLS initialization.
+        num_experts: Positive expert count from validated configuration.
+            None selects dense FFNs when the other MoE settings are also None.
+        expert_hidden_dim: Positive expert hidden width from validated
+            configuration. Required with num_experts; replaces ffn_hidden_dim
+            for MoE experts, not the dense-reference width.
+        capacity_factor: Positive finite expert-capacity multiplier from
+            validated configuration. Required with num_experts and applied
+            in both training and evaluation.
+
+    Raises:
+        ValueError: If only some of the three MoE settings are supplied.
     """
 
     def __init__(
@@ -48,8 +60,24 @@ class ViT(nn.Module):
         dropout: float,
         attention_dropout: float,
         cls_init_std: float,
+        num_experts: int | None = None,
+        expert_hidden_dim: int | None = None,
+        capacity_factor: float | None = None,
     ) -> None:
         super().__init__()
+        if (
+            num_experts is None
+            or expert_hidden_dim is None
+            or capacity_factor is None
+        ) and (
+            num_experts is not None
+            or expert_hidden_dim is not None
+            or capacity_factor is not None
+        ):
+            raise ValueError(
+                "Supply num_experts, expert_hidden_dim and capacity_factor "
+                "together, or leave all three as None for dense FFNs"
+            )
         self.embedding = ViTEmbedding(
             image_size=image_size,
             patch_size=patch_size,
@@ -65,10 +93,22 @@ class ViT(nn.Module):
                     num_heads=num_heads,
                     dropout=dropout,
                     attention_dropout=attention_dropout,
-                    ffn=DenseFFN(
-                        d_model=d_model,
-                        ffn_hidden_dim=ffn_hidden_dim,
-                        dropout=dropout,
+                    ffn=(
+                        MoEFFN(
+                            d_model=d_model,
+                            num_experts=num_experts,
+                            expert_hidden_dim=expert_hidden_dim,
+                            dropout=dropout,
+                            capacity_factor=capacity_factor,
+                        )
+                        if num_experts is not None
+                        and expert_hidden_dim is not None
+                        and capacity_factor is not None
+                        else DenseFFN(
+                            d_model=d_model,
+                            ffn_hidden_dim=ffn_hidden_dim,
+                            dropout=dropout,
+                        )
                     ),
                 )
                 for _ in range(num_layers)

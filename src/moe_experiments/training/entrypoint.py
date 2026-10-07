@@ -38,7 +38,7 @@ def train(
         Path, typer.Option(help="Git provenance repository.")
     ],
 ) -> None:
-    """Fit a dense ViT with explicit inputs, tracking and checkpoint output.
+    """Fit a dense or top-1 MoE ViT with explicit inputs and run outputs.
 
     Relative paths resolve against the caller's working directory.
 
@@ -53,7 +53,8 @@ def train(
         repository: Directory used for read-only git provenance.
 
     Raises:
-        ValueError: If MoE is requested or the checkpoint filename is invalid.
+        ValueError: If MoE top_k is not 1 or the checkpoint filename is
+            invalid.
         FileExistsError: If the checkpoint already exists or is a symlink.
         RuntimeError: If the requested device is unavailable, data is corrupt,
             or PyTorch/Lightning cannot train or save the checkpoint.
@@ -64,8 +65,9 @@ def train(
         MlflowException: If tracking operations fail.
     """
     experiment = load_config(path=config)
-    if experiment.model.moe is not None:
-        raise ValueError("MoE training is not implemented; use model.moe=null")
+    moe = experiment.model.moe
+    if moe is not None and moe.top_k != 1:
+        raise ValueError("Only top_k=1 MoE training is implemented")
     if checkpoint.exists() or checkpoint.is_symlink():
         raise FileExistsError(
             f"Checkpoint output already exists: {checkpoint}"
@@ -119,6 +121,11 @@ def train(
             dropout=model_settings.dropout,
             attention_dropout=model_settings.attention_dropout,
             cls_init_std=model_settings.cls_init_std,
+            num_experts=moe.num_experts if moe is not None else None,
+            expert_hidden_dim=moe.expert_hidden_dim
+            if moe is not None
+            else None,
+            capacity_factor=moe.capacity_factor if moe is not None else None,
         )
     optim = experiment.optim
     module = ClassificationModule(

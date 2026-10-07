@@ -190,7 +190,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 6: Integration and experiments
 
-- [ ] **S6.1** Choose dense FFN or MoE from the config.
+- [x] **S6.1** Choose dense FFN or MoE from the config.
+  - Approved: ViT constructs fresh FFNs from explicit primitive MoE settings;
+    all None preserves dense construction, partial settings raise an error.
+    The CLI supports top-1 and rejects other top-k values before tracking.
+    MoE training remains classification-only until S6.2.
+  - Verified: 292 model/training/Task regression cases on CPU, 40 ViT/CLI
+    cases on MPS, per-token reference logits and task gradients, independent
+    parameters, dense initialization preservation and real offline MoE
+    training/checkpoint/MLflow checks; quality checks pass.
 - [ ] **S6.2** Add the auxiliary loss to the training loss (fixed weight 0.01).
 - [ ] **S6.3** Collect per-layer MoE metrics: expert_fraction,
   mean_router_prob, router_entropy, tokens_dropped, capacity_overflow,
