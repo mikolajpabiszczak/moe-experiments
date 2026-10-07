@@ -1346,3 +1346,16 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   explicit integer indexing, without changing expectations.
 - **Consequence:** Tests use the bank's supported integer-index interface.
   Production slicing behavior was not changed as part of routing integration.
+
+### 2026-10-07 · Error · Annotation hooks can mask production rank-validation gaps
+- **Context:** PR #8 review-comment maintenance.
+- **Observation:** The balancing loss checked only the first two dimensions,
+  accepting rank-4 indices and rank-2/rank-4 probabilities outside pytest's
+  annotation hook. Malformed inputs could return plausible scalar losses.
+- **Evidence / reasoning:** A direct production call returned 1.0 for rank-4
+  indices and for rank-2 probabilities. Six subprocess regression cases
+  failed before the fix; subprocesses exercise the real public function
+  without pytest's test-only annotation hook and use the selected test device.
+- **Consequence:** Validate probability rank 3 and index rank 2 or 3 before
+  shape checks and flattening. Valid top-1/top-k formulas remain unchanged;
+  annotation checks alone do not verify production input validation.

@@ -26,10 +26,16 @@ def load_balancing_loss(
         No auxiliary weight or cross-layer aggregation is applied.
 
     Raises:
-        ValueError: If probabilities are empty or token shapes do not match.
+        ValueError: If probabilities are not rank 3, indices are not rank 2
+            or 3, inputs are empty, or token shapes do not match.
         RuntimeError: If indices are outside [0, E), or PyTorch rejects
             dtypes or devices.
     """
+    if router_probabilities.ndim != 3 or expert_indices.ndim not in (2, 3):
+        raise ValueError(
+            "Expected rank-3 router probabilities and rank-2 or rank-3 "
+            "expert indices"
+        )
     if (
         router_probabilities.numel() == 0
         or expert_indices.numel() == 0

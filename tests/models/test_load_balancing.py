@@ -1,4 +1,8 @@
+import json
 import math
+import subprocess
+import sys
+from textwrap import dedent
 
 import pytest
 import torch
@@ -270,6 +274,69 @@ def test_mismatched_token_shapes_raise(device: torch.device) -> None:
         load_balancing_loss(
             router_probabilities=probabilities, expert_indices=indices
         )
+
+
+@pytest.mark.parametrize(
+    argnames=("probability_shape", "index_shape"),
+    argvalues=[
+        ((1, 2, 3), ()),
+        ((1, 2, 3), (1,)),
+        ((1, 2, 3), (1, 2, 2, 2)),
+        ((), (1, 2)),
+        ((1, 2), (1, 2)),
+        ((1, 2, 2, 3), (1, 2)),
+    ],
+)
+def test_production_rejects_unsupported_ranks(
+    device: torch.device,
+    probability_shape: tuple[int, ...],
+    index_shape: tuple[int, ...],
+) -> None:
+    # Prefix-only validation accepted extra axes and returned plausible losses.
+    # A subprocess avoids pytest's annotation hook masking the production bug.
+    result = subprocess.run(
+        args=[
+            sys.executable,
+            "-c",
+            dedent(
+                """\
+                import json
+                import sys
+
+                import pytest
+                import torch
+
+                from moe_experiments.models.load_balancing import (
+                    load_balancing_loss,
+                )
+
+                device = torch.device(device=sys.argv[1])
+                probability_shape = tuple(json.loads(s=sys.argv[2]))
+                index_shape = tuple(json.loads(s=sys.argv[3]))
+                probabilities = torch.full(
+                    size=probability_shape, fill_value=1 / 3, device=device
+                )
+                indices = torch.zeros(
+                    size=index_shape, dtype=torch.int64, device=device
+                )
+                with pytest.raises(
+                    expected_exception=ValueError, match="rank"
+                ):
+                    load_balancing_loss(
+                        router_probabilities=probabilities,
+                        expert_indices=indices,
+                    )
+                """
+            ),
+            str(device),
+            json.dumps(obj=probability_shape),
+            json.dumps(obj=index_shape),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(argnames="index", argvalues=[-1, 3])

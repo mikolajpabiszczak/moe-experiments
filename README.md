@@ -183,7 +183,7 @@ no surviving assignment; capacity overflow counts rejected assignments,
 so its sum can exceed the dropped-token count when top-k is greater than one.
 Zero auxiliary weight still logs these diagnostics; dense steps emit
 none. Ordinary training does not evaluate the official test set.
-Experiment recipes remain future work.
+Running the full comparison experiments remains future work.
 
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change

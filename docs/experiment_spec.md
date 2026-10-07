@@ -468,10 +468,12 @@ The Typer module [training.entrypoint](../src/moe_experiments/training/entrypoin
 requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
 `--artifact-root`, `--experiment-name`, `--repository`. It:
 
-- Takes numerical settings only from YAML and constructs dense or top-1 MoE
-  FFNs in every block. Rejects unsupported MoE top-k values before execution
-  or tracking. MoE training applies the configured auxiliary weight; zero
-  disables auxiliary computation. Validation/test loss remains cross-entropy.
+- Takes numerical settings only from YAML and constructs dense or top-k MoE
+  FFNs in every block, supporting every validated `1 <= top_k <= num_experts`.
+  Invalid top-k values are rejected during configuration validation, before
+  execution or tracking. MoE training applies the configured auxiliary weight;
+  zero disables its objective contribution, not routing diagnostics or their
+  auxiliary-loss computation. Validation/test loss remains cross-entropy.
 - Verifies prepared data and the persisted split without downloading/generating it.
 - Checks device availability and output safety before creating an MLflow run.
   Rejects existing paths, including symlinks; requires `.ckpt` without filename
