@@ -237,7 +237,23 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     single execution, dense behavior and checkpoint regressions pass.
     Quality checks pass; review approved. The CLI observation-hook update
     was separately approved and preserves its existing assertions.
-- [ ] **S6.5** Top-2 routing.
+- [x] **S6.5** Top-2 routing, generalized to parameterized top-k.
+  - Approved: support every 1 <= top_k <= num_experts with raw softmax
+    gates and no renormalization or rerouting. Capacity is
+    ceil(top_k * T / E * capacity_factor); all selection ranks compete by
+    probability, with original token order breaking ties. Requested fractions
+    divide by top_k * T; dropped tokens have no retained assignment, while
+    per-expert overflow counts rejected assignments. Top-1 interfaces and
+    checkpoint parameter names remain unchanged.
+  - Verified: 48 selected cases failed before implementation; 438 model/
+    training/Task/MoE-config cases passed on CPU and 201 affected cases on MPS.
+    Independent output/backward references cover top-2, intermediate K and
+    K=E; capacity, selective expert gradients, auxiliary overflow gradients,
+    detached current metrics, offline CLI/checkpoint and real SQLite epoch
+    aggregation checks pass. Quality checks pass, with 100% statement coverage
+    of router/MoEFFN/balancing loss/TransformerBlock/ViT. Test compatibility
+    repairs were separately approved without changing expected values;
+    review approved.
 - [ ] **S6.6** Experiment configs: moe2, moe4, moe8.
 - [ ] **S6.7** Experiment configs: moe4_matched, moe4_top2.
 

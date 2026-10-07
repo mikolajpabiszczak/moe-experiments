@@ -10,7 +10,7 @@ from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
-from tests.models.test_moe import reference_moe
+from tests.models.test_moe import reference_moe, reference_topk_moe
 
 
 def make_small_vit(
@@ -243,6 +243,7 @@ def make_small_moe_vit(
     expert_hidden_dim: int | None = 7,
     capacity_factor: float | None = 0.75,
     dropout: float = 0.0,
+    top_k: int = 1,
 ) -> ViT:
     with device:
         return ViT(
@@ -260,7 +261,70 @@ def make_small_moe_vit(
             num_experts=num_experts,
             expert_hidden_dim=expert_hidden_dim,
             capacity_factor=capacity_factor,
+            top_k=top_k,
         )
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3])
+@pytest.mark.parametrize(argnames="capacity_factor", argvalues=[0.5, 3.0])
+def test_topk_vit_logits_layer_losses_and_backward_match_reference(
+    device: torch.device, top_k: int, capacity_factor: float
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(
+        device=device, top_k=top_k, capacity_factor=capacity_factor
+    )
+    reference = deepcopy(x=model)
+    images = torch.randn(size=(2, 3, 4, 4), device=device, requires_grad=True)
+    reference_images = images.detach().clone().requires_grad_()
+    tokens = reference.embedding(x=reference_images)
+    losses: list[Tensor] = []
+    for block in reference.blocks:
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        tokens = tokens + block.attention(x=block.norm1(input=tokens))
+        transformed, loss, _, _, _ = reference_topk_moe(
+            layer=block.ffn, x=block.norm2(input=tokens), top_k=top_k
+        )
+        tokens = tokens + transformed
+        losses.append(loss)
+    expected = reference.head(input=reference.norm(input=tokens)[:, 0])
+    expected_auxiliary = (losses[0] + losses[1]) / 2
+    logits, auxiliary, metrics = model.forward_with_metrics(x=images)
+    assert logits.shape == (2, 5)
+    assert auxiliary is not None
+    assert auxiliary.shape == ()
+    assert set(metrics) == {0, 1}
+    torch.testing.assert_close(actual=logits, expected=expected)
+    torch.testing.assert_close(actual=auxiliary, expected=expected_auxiliary)
+    torch.testing.assert_close(actual=model(x=images), expected=expected)
+    auxiliary_logits, auxiliary_loss = model.forward_with_aux_loss(x=images)
+    assert auxiliary_loss is not None
+    torch.testing.assert_close(actual=auxiliary_logits, expected=expected)
+    torch.testing.assert_close(
+        actual=auxiliary_loss, expected=expected_auxiliary
+    )
+    for index, loss in enumerate(losses):
+        torch.testing.assert_close(
+            actual=metrics[index].aux_loss, expected=loss.detach()
+        )
+    (logits.square().mean() + 0.17 * auxiliary).backward()
+    (expected.square().mean() + 0.17 * expected_auxiliary).backward()
+    assert images.grad is not None
+    assert reference_images.grad is not None
+    torch.testing.assert_close(
+        actual=images.grad, expected=reference_images.grad
+    )
+    for parameter, reference_parameter in zip(
+        model.parameters(), reference.parameters(), strict=True
+    ):
+        if reference_parameter.grad is None:
+            assert parameter.grad is None
+        else:
+            assert parameter.grad is not None
+            torch.testing.assert_close(
+                actual=parameter.grad, expected=reference_parameter.grad
+            )
 
 
 def test_auxiliary_forward_returns_independent_layer_mean(

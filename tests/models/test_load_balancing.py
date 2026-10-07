@@ -7,10 +7,10 @@ from torch import Tensor
 
 from moe_experiments.models.load_balancing import load_balancing_loss
 from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import Top1Router
+from moe_experiments.models.router import Top1Router, TopKRouter
 
 
-def set_router_weights(router: Top1Router, device: torch.device) -> None:
+def set_router_weights(router: TopKRouter, device: torch.device) -> None:
     with torch.no_grad():
         router.proj.weight.copy_(
             other=torch.tensor(
@@ -284,4 +284,70 @@ def test_invalid_expert_indices_raise(
     with pytest.raises(expected_exception=RuntimeError):
         load_balancing_loss(
             router_probabilities=probabilities, expert_indices=indices
+        )
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3])
+def test_topk_balancing_hand_values_and_analytical_gradients(
+    device: torch.device, top_k: int
+) -> None:
+    logits = torch.tensor(
+        data=[
+            [
+                [math.log(0.6), math.log(0.3), math.log(0.1)],
+                [math.log(0.2), math.log(0.3), math.log(0.5)],
+            ]
+        ],
+        device=device,
+        requires_grad=True,
+    )
+    probabilities = logits.softmax(dim=-1)
+    indices = torch.tensor(data=[[[0, 1, 2], [2, 1, 0]]], device=device)[
+        :, :, :top_k
+    ]
+    fractions = torch.tensor(
+        data=[0.25, 0.5, 0.25] if top_k == 2 else [1 / 3] * 3,
+        device=device,
+    )
+    expected_probabilities = torch.tensor(
+        data=[[[0.6, 0.3, 0.1], [0.2, 0.3, 0.5]]], device=device
+    )
+    loss = load_balancing_loss(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+    assert loss.shape == ()
+    torch.testing.assert_close(
+        actual=loss,
+        expected=torch.tensor(
+            data=0.975 if top_k == 2 else 1.0, device=device
+        ),
+    )
+    loss.backward()
+    assert logits.grad is not None
+    expected_gradient = (
+        1.5
+        * expected_probabilities
+        * (
+            fractions
+            - (expected_probabilities * fractions).sum(dim=-1, keepdim=True)
+        )
+    )
+    torch.testing.assert_close(actual=logits.grad, expected=expected_gradient)
+    if top_k == 3:
+        torch.testing.assert_close(
+            actual=logits.grad, expected=torch.zeros_like(input=logits)
+        )
+
+
+def test_topk_balancing_rejects_empty_assignments(
+    device: torch.device,
+) -> None:
+    with pytest.raises(expected_exception=ValueError, match="nonempty"):
+        load_balancing_loss(
+            router_probabilities=torch.full(
+                size=(1, 2, 3), fill_value=1 / 3, device=device
+            ),
+            expert_indices=torch.empty(
+                size=(1, 2, 0), dtype=torch.int64, device=device
+            ),
         )

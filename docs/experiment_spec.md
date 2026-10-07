@@ -11,12 +11,12 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration, top-1 routing, independent experts and capacity-limited
+check. MoE configuration, parameterized top-k routing, independent experts and capacity-limited
 MoE FFN dispatch exist and are integrated into ViT and the training CLI.
 MoE training composes cross-entropy with the weighted mean of per-layer
 load-balancing losses; validation/test remain classification-only.
 Explicit per-layer routing-metric collection exists; S6.4's approved logging
-contract is below. Top-2 routing remains future work.
+contract is below. Routing supports every configured 1 <= top_k <= num_experts.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -158,7 +158,7 @@ does not collect auxiliary loss.
   d_model: int, num_layers: int, num_heads: int, ffn_hidden_dim: int,
   dropout: float, attention_dropout: float, cls_init_std: float,
   num_experts: int | None = None, expert_hidden_dim: int | None = None,
-  capacity_factor: float | None = None)` assembles
+  capacity_factor: float | None = None, top_k: int = 1)` assembles
   embedding, independent blocks, final default LayerNorm,
   CLS selection and a biased classifier. It maps images to raw logits `(B, N)`,
   `N=num_classes`; embedding errors propagate. Preserve component/default
@@ -166,11 +166,12 @@ does not collect auxiliary loss.
   config-to-model factory or configuration object is used.
   All three optional MoE settings omitted or `None` select DenseFFNs with
   the existing dense initialization order. All three supplied select fresh
-  top-1 MoEFFNs in every block; partial combinations raise `ValueError`.
+  MoEFFNs in every block; partial combinations raise `ValueError`.
+  `top_k` selects the number of experts per token and defaults to one.
   Experts use `expert_hidden_dim`; `ffn_hidden_dim` remains the dense-reference
   width and does not set expert width. Both FFN variants use the shared dropout.
   Orchestration extracts these primitive settings from validated configuration
-  and rejects `top_k != 1` before execution/tracking until S6.5.
+  and passes the configured `top_k`, supporting `1 <= top_k <= num_experts`.
   Ordinary forward returns logits only and computes no auxiliary loss.
 
 ### Explicit auxiliary-forward path
@@ -200,25 +201,27 @@ mean auxiliary loss (or `None` for dense models), and a dictionary of metrics
 keyed by zero-based MoE block index (empty for dense models).
 Ordinary and auxiliary-only forward interfaces remain unchanged.
 
-For top-1 routing over all `T = B * L` tokens, including CLS:
+For top-k routing over all `T = B * L` tokens, including CLS, with K=top_k:
 
 | Field | Shape/type | Definition |
 | --- | --- | --- |
-| `expert_fraction` | float `(E,)` | Pre-capacity assignment counts divided by T, including overflow. |
+| `expert_fraction` | float `(E,)` | Pre-capacity assignment counts divided by K * T, including overflow. |
 | `mean_router_prob` | float `(E,)` | Mean full softmax probability per expert over all tokens. |
 | `router_entropy` | float scalar | Mean per-token `-sum_i(p_i * log(p_i))`, in natural-log units; zero probabilities contribute zero. |
-| `tokens_dropped` | int64 scalar | Number of tokens actually rejected by dispatch. |
+| `tokens_dropped` | int64 scalar | Number of tokens with no retained assignment after dispatch. |
 | `capacity_overflow` | int64 `(E,)` | Number of assignments actually rejected per expert; sums to tokens_dropped for top-1. |
 | `aux_loss` | float scalar | Detached, unweighted pre-capacity balancing loss. |
 | `token_count` | Python int | T, for subsequent token-weighted aggregation. |
-| `capacity` | Python int | Per-expert capacity `ceil(T / E * capacity_factor)`. |
+| `capacity` | Python int | Per-expert assignment capacity `ceil(K * T / E * capacity_factor)`. |
 
 The differentiable auxiliary return is separate from its detached metric.
 Metrics are opt-in in both train and eval modes, including when the configured
 auxiliary weight is zero; S6.3 does not change the training objective or logging.
 Empty MoE inputs are rejected, as on the auxiliary-only path.
 S6.4's approved logging contract follows below.
-Top-2 metric and capacity semantics remain subject to S6.5 approval.
+For K>1, a token may retain only some selected assignments. Rejected-assignment
+counts can therefore exceed the fully dropped-token count. Mean probabilities
+and entropy still use the full softmax distribution over T tokens.
 
 ### Routing-metric logging (S6.4)
 
@@ -647,10 +650,10 @@ routing or combination logic. Registration, device movement, train/eval
 propagation and state dictionaries use standard PyTorch module behavior.
 
 `MoEFFN(*, d_model: int, num_experts: int, expert_hidden_dim: int,
-dropout: float, capacity_factor: float)` registers `router: Top1Router` and
-`experts: ExpertBank`.
+dropout: float, capacity_factor: float, top_k: int = 1)` registers a router and
+`experts: ExpertBank`. Top-1 uses `Top1Router`; larger K uses `TopKRouter`.
 `forward(x=...)` maps already-normalized `(B, L, D)` tokens to a single tensor
-of the same shape. Flatten `T = B * L` tokens, gather each expert's selected
+of the same shape. For top-1, flatten `T = B * L` tokens, gather each expert's selected
 tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
 selected probabilities and scatter back into original token order. Skip
 experts with no assignments. Noncontiguous inputs are supported. Width errors
@@ -677,10 +680,47 @@ Initially, routing has no added noise in training or evaluation. The owner
 intends to implement noisy routing in a future, separately approved step;
 its distribution, magnitude and train/evaluation policy remain undecided.
 
+### Approved parameterized top-k contract (S6.5)
+
+Support every validated `1 <= K = top_k <= E = num_experts`, not only top-2.
+The top-1 formulas and public `Top1Router` interface above remain unchanged.
+`TopKRouter(*, d_model: int, num_experts: int, top_k: int)` uses the same biased
+linear projection and default initialization. Its `forward(x=...)` returns full
+softmax probabilities `(B, L, E)`, selected int64 indices `(B, L, K)` and raw
+selected probabilities `(B, L, K)`. Select distinct experts in descending
+probability order; exact ties favor lower expert indices. Width errors propagate
+as for top-1. There is no noise, normalization or retained routing state.
+
+The FFN output for token t is
+`sum_{i in retained selected experts(t)} p[t, i] * Expert_i(x[t])`.
+Use raw softmax gates with no renormalization before or after capacity filtering.
+With identical experts and no dropping this is `sum_selected(p) * DenseFFN(x)`;
+at K=E it equals DenseFFN(x). Task gradients flow through retained gates and
+expert outputs, not discrete selection or capacity ranking.
+
+Per-expert capacity is `C = ceil(K * T / E * capacity_factor)` assignments in
+both training and evaluation. Pool all selection ranks for each expert and
+retain highest raw probabilities, breaking exact ties by earliest flattened
+batch/token position. Accept or reject each assignment independently; do not
+reserve capacity for first choices, reroute rejected assignments or normalize
+surviving gates. Execute an expert once for its retained tokens. A token with
+some retained assignments receives their weighted sum; a token with none
+receives zero FFN output. A capacity factor at least E/K ensures C>=T and no
+dropping. Preserve original token order and support noncontiguous inputs.
+
+For balancing and expert fractions, count all requested assignments before
+capacity filtering, including overflow, and divide by K*T. Mean router
+probabilities remain averages over T tokens. The loss is
+`E * sum_i(f_i * P_i)`; balanced fractions give one for every K. Counts are
+discrete and gradients flow only through probabilities. At K=E, every expert
+has fraction 1/E, so the auxiliary loss is identically one and its router
+gradient is zero. Task-loss gradients are tested independently.
+
 `load_balancing_loss(*, router_probabilities, expert_indices)` receives the
 router's original softmax probabilities `(B, L, E)` and corresponding int64
-top-1 indices `(B, L)`. It returns a scalar `E * sum_i(f_i * P_i)`, where
-`f_i` is the selected-token fraction and `P_i` the mean probability for expert
+top-1 indices `(B, L)` or top-k indices `(B, L, K)`. It returns a scalar
+`E * sum_i(f_i * P_i)`, where
+`f_i` is the requested-assignment fraction and `P_i` the mean probability for expert
 i, both computed over all `T = B * L` tokens before capacity filtering.
 Overflow tokens remain included. Counts are discrete; gradients flow only
 through probabilities. Empty inputs and incompatible token shapes are
@@ -695,10 +735,6 @@ path performs the mean; ClassificationModule applies the configured weight.
 Balanced fractions and probabilities give a per-layer loss of one. Balance
 loss gradients are tested separately from task-loss gradients, including
 router gradients from overflow tokens.
-
-Additional decisions remain open at their Plan gates:
-
-- S6.5: top-2 gate weighting/normalization and capacity accounting.
 
 Required sanity checks: approved-formula identical-expert output, selected/unselected
 expert task-loss gradients, approved-source router gradients, token order and a simple

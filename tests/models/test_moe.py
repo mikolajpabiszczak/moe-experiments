@@ -72,6 +72,373 @@ def reference_moe(layer: MoEFFN, x: Tensor) -> Tensor:
     return torch.stack(tensors=batches, dim=0)
 
 
+def reference_topk_moe(
+    *, layer: MoEFFN, x: Tensor, top_k: int
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    flat = x.reshape(shape=(-1, x.shape[-1]))
+    num_tokens = flat.shape[0]
+    num_experts = len(layer.experts)
+    probabilities = F.linear(
+        input=flat,
+        weight=layer.router.proj.weight,
+        bias=layer.router.proj.bias,
+    ).softmax(dim=-1)
+    choices = [
+        sorted(
+            range(num_experts),
+            key=lambda expert: (
+                -float(probabilities[token, expert].detach().item())
+            ),
+        )[:top_k]
+        for token in range(num_tokens)
+    ]
+    capacity = math.ceil(
+        top_k * num_tokens / num_experts * layer.capacity_factor
+    )
+    retained: set[tuple[int, int]] = set()
+    requested = [0] * num_experts
+    rejected = [0] * num_experts
+    for expert in range(num_experts):
+        positions = [
+            token for token in range(num_tokens) if expert in choices[token]
+        ]
+        requested[expert] = len(positions)
+        positions.sort(
+            key=lambda token: (
+                -float(probabilities[token, expert].detach().item())
+            )
+        )
+        retained.update((token, expert) for token in positions[:capacity])
+        rejected[expert] = max(0, len(positions) - capacity)
+    outputs: list[Tensor] = []
+    for token in range(num_tokens):
+        output = torch.zeros_like(input=flat[token])
+        for expert in choices[token]:
+            if (token, expert) in retained:
+                transformed = layer.experts[expert](
+                    x=flat[token].reshape(shape=(1, 1, -1))
+                )
+                output = (
+                    output + probabilities[token, expert] * transformed[0, 0]
+                )
+        outputs.append(output)
+    fractions = torch.tensor(
+        data=requested, dtype=x.dtype, device=x.device
+    ) / (top_k * num_tokens)
+    auxiliary = num_experts * (fractions * probabilities.mean(dim=0)).sum()
+    overflow = torch.tensor(data=rejected, device=x.device)
+    dropped = torch.tensor(
+        data=sum(
+            not any((token, expert) in retained for expert in choices[token])
+            for token in range(num_tokens)
+        ),
+        device=x.device,
+    )
+    return (
+        torch.stack(tensors=outputs).reshape(shape=x.shape),
+        auxiliary,
+        fractions,
+        overflow,
+        dropped,
+    )
+
+
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3, 4])
+@pytest.mark.parametrize(argnames="capacity_factor", argvalues=[0.35, 4.0])
+def test_topk_output_metrics_and_separate_backward_match_reference(
+    device: torch.device, seed: int, top_k: int, capacity_factor: float
+) -> None:
+    torch.manual_seed(seed=seed)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=4,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=capacity_factor,
+        top_k=top_k,
+    ).to(device=device)
+    reference = deepcopy(x=layer)
+    x = (
+        torch.randn(size=(2, 3, 4), device=device)
+        .transpose(dim0=0, dim1=1)
+        .requires_grad_()
+    )
+    reference_x = x.detach().clone().requires_grad_()
+    expected, loss, fractions, overflow, dropped = reference_topk_moe(
+        layer=reference, x=reference_x, top_k=top_k
+    )
+    actual, auxiliary, metrics = layer.forward_with_metrics(x=x)
+    assert actual.shape == x.shape
+    assert auxiliary.shape == ()
+    assert (
+        metrics.expert_fraction.shape
+        == metrics.capacity_overflow.shape
+        == (4,)
+    )
+    assert metrics.tokens_dropped.shape == ()
+    assert metrics.token_count == 6
+    assert metrics.capacity == math.ceil(top_k * 6 / 4 * capacity_factor)
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=auxiliary, expected=loss)
+    torch.testing.assert_close(
+        actual=metrics.expert_fraction, expected=fractions
+    )
+    torch.testing.assert_close(
+        actual=metrics.capacity_overflow, expected=overflow
+    )
+    torch.testing.assert_close(actual=metrics.tokens_dropped, expected=dropped)
+    for value in (
+        metrics.expert_fraction,
+        metrics.mean_router_prob,
+        metrics.router_entropy,
+        metrics.tokens_dropped,
+        metrics.capacity_overflow,
+        metrics.aux_loss,
+    ):
+        assert not value.requires_grad
+        assert value.grad_fn is None
+        assert value.device == x.device
+    for objective, expected_objective in (
+        (actual.square().sum(), expected.square().sum()),
+        (auxiliary, loss),
+    ):
+        gradients = torch.autograd.grad(
+            outputs=objective,
+            inputs=(x, *layer.parameters()),
+            retain_graph=True,
+            allow_unused=True,
+        )
+        expected_gradients = torch.autograd.grad(
+            outputs=expected_objective,
+            inputs=(reference_x, *reference.parameters()),
+            retain_graph=True,
+            allow_unused=True,
+        )
+        for gradient, expected_gradient in zip(
+            gradients, expected_gradients, strict=True
+        ):
+            if expected_gradient is None:
+                assert gradient is None
+            else:
+                assert gradient is not None
+                torch.testing.assert_close(
+                    actual=gradient, expected=expected_gradient
+                )
+
+
+def test_top2_pooled_capacity_partial_and_fully_dropped_tokens(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=0.375,
+        top_k=2,
+    ).to(device=device)
+    probabilities = torch.tensor(
+        data=[
+            [0.6, 0.3, 0.1],
+            [0.5, 0.1, 0.4],
+            [0.1, 0.7, 0.2],
+            [0.2, 0.5, 0.3],
+        ],
+        device=device,
+    )
+    with torch.no_grad():
+        layer.router.proj.weight.copy_(other=probabilities.log().T)
+        layer.router.proj.bias.zero_()
+    x = torch.eye(n=4, device=device).unsqueeze(dim=0).requires_grad_()
+    expected = torch.stack(
+        tensors=[
+            0.6 * layer.experts[0](x=x[:, 0:1])[0, 0],
+            0.4 * layer.experts[2](x=x[:, 1:2])[0, 0],
+            0.7 * layer.experts[1](x=x[:, 2:3])[0, 0],
+            torch.zeros(size=(4,), device=device),
+        ]
+    ).unsqueeze(dim=0)
+    output, auxiliary, metrics = layer.forward_with_metrics(x=x)
+    assert output.shape == (1, 4, 4)
+    assert metrics.capacity == 1
+    torch.testing.assert_close(actual=output, expected=expected)
+    torch.testing.assert_close(
+        actual=metrics.expert_fraction,
+        expected=torch.tensor(data=[2 / 8, 3 / 8, 3 / 8], device=device),
+    )
+    torch.testing.assert_close(
+        actual=metrics.mean_router_prob,
+        expected=torch.tensor(data=[0.35, 0.4, 0.25], device=device),
+    )
+    entropy = (
+        -sum(
+            float(probability) * math.log(float(probability))
+            for row in (
+                (0.6, 0.3, 0.1),
+                (0.5, 0.1, 0.4),
+                (0.1, 0.7, 0.2),
+                (0.2, 0.5, 0.3),
+            )
+            for probability in row
+        )
+        / 4
+    )
+    torch.testing.assert_close(
+        actual=metrics.router_entropy,
+        expected=torch.tensor(data=entropy, device=device),
+    )
+    torch.testing.assert_close(
+        actual=auxiliary, expected=torch.tensor(data=0.99375, device=device)
+    )
+    torch.testing.assert_close(
+        actual=metrics.capacity_overflow,
+        expected=torch.tensor(data=[1, 2, 2], device=device),
+    )
+    assert metrics.tokens_dropped.item() == 1
+    task_gradient = torch.autograd.grad(
+        outputs=output.square().sum(), inputs=x, retain_graph=True
+    )[0]
+    torch.testing.assert_close(
+        actual=task_gradient[:, 3],
+        expected=torch.zeros(size=(1, 4), device=device),
+    )
+    auxiliary_gradient = torch.autograd.grad(outputs=auxiliary, inputs=x)[0]
+    assert auxiliary_gradient[:, 3].abs().sum() > 0
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3, 4])
+def test_topk_identical_experts_follow_raw_gate_formula(
+    device: torch.device, top_k: int
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=4,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=4.0,
+        top_k=top_k,
+    ).to(device=device)
+    for index in range(1, len(layer.experts)):
+        layer.experts[index].load_state_dict(
+            state_dict=layer.experts[0].state_dict()
+        )
+    x = torch.randn(size=(2, 3, 4), device=device)
+    probabilities = F.linear(
+        input=x, weight=layer.router.proj.weight, bias=layer.router.proj.bias
+    ).softmax(dim=-1)
+    weights = (
+        probabilities.sort(dim=-1, descending=True)
+        .values[:, :, :top_k]
+        .sum(dim=-1, keepdim=True)
+    )
+    actual = layer(x=x)
+    assert actual.shape == x.shape
+    torch.testing.assert_close(
+        actual=actual, expected=weights * layer.experts[0](x=x)
+    )
+    if top_k == 4:
+        torch.testing.assert_close(
+            actual=actual, expected=layer.experts[0](x=x)
+        )
+
+
+def test_top2_tie_capacity_and_selective_expert_gradients(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=4,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=0.5,
+        top_k=2,
+    ).to(device=device)
+    with torch.no_grad():
+        layer.router.proj.weight.zero_()
+        layer.router.proj.bias.copy_(
+            other=torch.tensor(data=[0.4, 0.3, 0.2, 0.1], device=device).log()
+        )
+    x = torch.randn(size=(1, 4, 4), device=device, requires_grad=True)
+    output, _, metrics = layer.forward_with_metrics(x=x)
+    expected_first = 0.4 * layer.experts[0](x=x[:, :1]) + 0.3 * layer.experts[
+        1
+    ](x=x[:, :1])
+    torch.testing.assert_close(actual=output[:, :1], expected=expected_first)
+    torch.testing.assert_close(
+        actual=output[:, 1:], expected=torch.zeros_like(input=x[:, 1:])
+    )
+    assert metrics.capacity == 1
+    assert metrics.tokens_dropped.item() == 3
+    torch.testing.assert_close(
+        actual=metrics.capacity_overflow,
+        expected=torch.tensor(data=[3, 3, 0, 0], device=device),
+    )
+    output.square().sum().backward()
+    for index in range(2):
+        expert = layer.experts[index]
+        assert all(
+            parameter.grad is not None and parameter.grad.abs().sum() > 0
+            for parameter in expert.parameters()
+        )
+    for index in range(2, len(layer.experts)):
+        expert = layer.experts[index]
+        assert all(parameter.grad is None for parameter in expert.parameters())
+    assert layer.router.proj.bias.grad is not None
+    assert layer.router.proj.bias.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3])
+def test_topk_forward_paths_preserve_dropout_and_current_metrics(
+    device: torch.device, top_k: int
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.5,
+        capacity_factor=0.5,
+        top_k=top_k,
+    ).to(device=device)
+    for count in (4, 7):
+        x = torch.randn(size=(1, count, 4), device=device)
+        torch.manual_seed(seed=8)
+        ordinary = layer(x=x)
+        torch.manual_seed(seed=8)
+        auxiliary_output, auxiliary = layer.forward_with_aux_loss(x=x)
+        torch.manual_seed(seed=8)
+        output, metrics_auxiliary, metrics = layer.forward_with_metrics(x=x)
+        torch.testing.assert_close(actual=ordinary, expected=output)
+        torch.testing.assert_close(actual=auxiliary_output, expected=output)
+        torch.testing.assert_close(
+            actual=auxiliary, expected=metrics_auxiliary
+        )
+        torch.testing.assert_close(
+            actual=metrics.aux_loss, expected=auxiliary.detach()
+        )
+        assert metrics.token_count == count
+        assert metrics.capacity == math.ceil(top_k * count / 3 * 0.5)
+        _, expected_loss, fractions, overflow, dropped = reference_topk_moe(
+            layer=layer, x=x, top_k=top_k
+        )
+        torch.testing.assert_close(
+            actual=metrics_auxiliary, expected=expected_loss
+        )
+        torch.testing.assert_close(
+            actual=metrics.expert_fraction, expected=fractions
+        )
+        torch.testing.assert_close(
+            actual=metrics.capacity_overflow, expected=overflow
+        )
+        torch.testing.assert_close(
+            actual=metrics.tokens_dropped, expected=dropped
+        )
+
+
 def test_auxiliary_forward_includes_overflow_and_analytical_gradients(
     device: torch.device,
 ) -> None:

@@ -25,6 +25,7 @@ from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import JsonValue, build_mlflow_logger
+from tests.models.test_vit import make_small_moe_vit
 from tests.training.conftest import (
     loader_advisory,
     make_loader,
@@ -449,7 +450,8 @@ def test_fit_logs_reference_metrics_and_actual_learning_rates(
 
 
 class RoutingTrackingReference(Callback):
-    def __init__(self) -> None:
+    def __init__(self, *, top_k: int = 1) -> None:
+        self.top_k = top_k
         self.expected: dict[str, dict[int, list[tuple[float, int]]]] = {}
 
     def _prepare(
@@ -470,7 +472,7 @@ class RoutingTrackingReference(Callback):
             (0.1, 0.7, 0.2),
         )
         tokens = batch[0].shape[0] * 5  # Four patches plus CLS per image.
-        capacity = math.ceil(tokens * 0.75 / 3)
+        capacity = math.ceil(self.top_k * tokens * 0.75 / 3)
         stage_offset = {"train": 0, "val": 1, "test": 2}[stage]
         for layer, block in enumerate(module.model.blocks):
             assert isinstance(block, TransformerBlock)
@@ -478,7 +480,9 @@ class RoutingTrackingReference(Callback):
             probabilities = presets[
                 (layer + stage_offset + epoch + batch_idx) % 3
             ]
-            selected = max(range(3), key=probabilities.__getitem__)
+            selected = sorted(
+                range(3), key=lambda expert: -probabilities[expert]
+            )[: self.top_k]
             with torch.no_grad():
                 block.ffn.router.proj.weight.zero_()
                 block.ffn.router.proj.bias.copy_(
@@ -493,14 +497,22 @@ class RoutingTrackingReference(Callback):
                     -sum(p * math.log(p) for p in probabilities),
                     tokens,
                 ),
-                f"{prefix}aux_loss": (3 * probabilities[selected], tokens),
-                f"{prefix}tokens_dropped": (float(tokens - capacity), 1),
+                f"{prefix}aux_loss": (
+                    3
+                    * sum(probabilities[expert] for expert in selected)
+                    / self.top_k,
+                    tokens,
+                ),
+                f"{prefix}tokens_dropped": (
+                    float(max(0, tokens - capacity)),
+                    1,
+                ),
             }
             for expert, probability in enumerate(probabilities):
                 values.update(
                     {
                         f"{prefix}expert_fraction_expert_{expert}": (
-                            float(expert == selected),
+                            float(expert in selected) / self.top_k,
                             tokens,
                         ),
                         f"{prefix}mean_router_prob_expert_{expert}": (
@@ -509,7 +521,9 @@ class RoutingTrackingReference(Callback):
                         ),
                         f"{prefix}capacity_overflow_expert_{expert}": (
                             float(
-                                tokens - capacity if expert == selected else 0
+                                max(0, tokens - capacity)
+                                if expert in selected
+                                else 0
                             ),
                             1,
                         ),
@@ -571,15 +585,19 @@ class RoutingTrackingReference(Callback):
 
 
 @pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.2])
+@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
 def test_moe_epoch_metrics_round_trip_through_sqlite(
     device: torch.device,
     tmp_path: Path,
     resolved_config: dict[str, JsonValue],
     weight: float,
+    top_k: int,
 ) -> None:
     torch.manual_seed(seed=4)
     module = make_balanced_loss_module(device=device, weight=weight, lr=1e-30)
-    reference = RoutingTrackingReference()
+    if top_k != 1:
+        module.model = make_small_moe_vit(device=device, top_k=top_k)
+    reference = RoutingTrackingReference(top_k=top_k)
     logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
     run_id = get_run_id(logger=logger)
     trainer = make_trainer(

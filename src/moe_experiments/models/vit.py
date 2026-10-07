@@ -43,6 +43,8 @@ class ViT(nn.Module):
         capacity_factor: Positive finite expert-capacity multiplier from
             validated configuration. Required with num_experts and applied
             in both training and evaluation.
+        top_k: Expert selection count in [1, num_experts] from validated
+            configuration; used only for MoE FFNs.
 
     Raises:
         ValueError: If only some of the three MoE settings are supplied.
@@ -65,6 +67,7 @@ class ViT(nn.Module):
         num_experts: int | None = None,
         expert_hidden_dim: int | None = None,
         capacity_factor: float | None = None,
+        top_k: int = 1,
     ) -> None:
         super().__init__()
         if (
@@ -102,6 +105,7 @@ class ViT(nn.Module):
                             expert_hidden_dim=expert_hidden_dim,
                             dropout=dropout,
                             capacity_factor=capacity_factor,
+                            top_k=top_k,
                         )
                         if num_experts is not None
                         and expert_hidden_dim is not None

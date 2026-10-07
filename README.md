@@ -5,10 +5,11 @@ Mixture-of-Experts (MoE) variants on CIFAR-100, using PyTorch, Lightning and MLf
 Only the Transformer FFN slot changes between compared architectures.
 
 **Current status:** the dense model, data pipeline, training CLI and local
-tracking work, including a bounded real-data smoke check. Top-1 MoE is integrated
-into the model and training CLI, with training-only auxiliary-loss composition.
-Per-layer MoE metrics, top-2 routing, best-validation checkpoint
-selection and final official-test evaluation are not implemented yet.
+tracking work, including a bounded real-data smoke check. Parameterized top-k
+MoE is integrated into the model and training CLI, with training-only
+auxiliary-loss composition and per-layer routing metrics logged to MLflow.
+MoE comparison recipes, best-validation checkpoint selection and final
+official-test evaluation are not implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -125,9 +126,14 @@ split. It declares stage dependencies, inputs and checkpoint output; checksums
 skip unchanged successful work. Training seeds before model initialization and
 uses the YAML device, precision, budget, accumulation, clipping and logging cadence.
 It does not construct or evaluate the official-test dataset. A non-null
-`model.moe` constructs independent top-1 MoE FFNs in every block using the
-configured expert count, expert width and capacity factor. Only `top_k=1` is
-supported; other values fail before execution/tracking. MoE training minimizes
+`model.moe` constructs independent MoE FFNs in every block using the
+configured expert count, expert width, capacity factor and `top_k`.
+Every `1 <= top_k <= num_experts` is supported. Selected expert outputs use
+raw softmax gates without renormalization, including after overflow.
+Per-expert capacity is `ceil(top_k * T / num_experts * capacity_factor)`,
+where T is the batch's token count including CLS. All selection ranks compete
+for that capacity by raw probability; ties favor the earliest token position.
+Rejected assignments contribute zero without rerouting. MoE training minimizes
 cross-entropy plus `aux_loss_weight` times the **mean** per-layer balancing loss,
 including pre-capacity assignments for dropped tokens. Zero weight keeps the
 objective classification-only; routing diagnostics are still computed.
@@ -149,7 +155,11 @@ indices start at zero; stages are `train`, `val` and `test`.
 Fractions, mean probabilities, natural-log entropy and unweighted per-layer
 auxiliary loss use token-weighted epoch means, including CLS and overflow.
 Dropped tokens and per-expert capacity overflow use epoch sums (counts, not
-rates). Zero auxiliary weight still logs these diagnostics; dense steps emit
+rates). Expert fractions divide pre-capacity assignment counts by `top_k * T`,
+keeping balanced auxiliary loss at one for every top-k. A dropped token has
+no surviving assignment; capacity overflow counts rejected assignments,
+so its sum can exceed the dropped-token count when top-k is greater than one.
+Zero auxiliary weight still logs these diagnostics; dense steps emit
 none. Ordinary training does not evaluate the official test set.
 Experiment recipes remain future work.
 

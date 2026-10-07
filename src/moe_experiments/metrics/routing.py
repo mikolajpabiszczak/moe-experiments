@@ -12,15 +12,17 @@ class RoutingMetrics:
     """Describe one MoE layer's routing with detached, device-local tensors.
 
     Args:
-        expert_fraction: Pre-capacity top-1 assignment fractions shaped (E,).
+        expert_fraction: Pre-capacity assignment fractions shaped (E,),
+            normalized by top_k * B * L.
         mean_router_prob: Mean full softmax probabilities shaped (E,).
         router_entropy: Scalar mean per-token entropy in natural-log units.
-        tokens_dropped: Scalar int64 count of tokens rejected by dispatch.
+        tokens_dropped: Scalar int64 count of tokens with no retained
+            assignment.
         capacity_overflow: Int64 rejected-assignment counts shaped (E,).
         aux_loss: Scalar unweighted pre-capacity balancing loss, detached
             from the separate differentiable auxiliary-loss return.
         token_count: Total routed tokens B * L, including CLS and overflow.
-        capacity: Maximum accepted tokens per expert for this forward.
+        capacity: Maximum accepted assignments per expert for this forward.
     """
 
     expert_fraction: Float[Tensor, _EXPERT_SHAPE]

@@ -37,20 +37,23 @@ class MoEConfig(BaseModel):
         gt=0,
         description=(
             "Number of experts selected per token; an integer between "
-            "one and num_experts, inclusive."
+            "one and num_experts, inclusive. Selected outputs use raw "
+            "softmax gates without renormalization."
         ),
     )
     capacity_factor: float = Field(
         default=1.25,
         gt=0.0,
         description=(
-            "Positive finite multiplier for per-expert token capacity. "
-            "For top-1 routing, capacity is "
-            "ceil(T / num_experts * capacity_factor), where T is the "
+            "Positive finite multiplier for per-expert assignment capacity. "
+            "Capacity is ceil(top_k * T / num_experts * capacity_factor), "
+            "where T is the "
             "batch's total token count. Applied in training and evaluation. "
             "Overloaded experts retain the highest selected probabilities, "
-            "breaking ties by original token position; overflow tokens "
-            "produce zero FFN output."
+            "across all selection ranks, breaking ties by original token "
+            "position. Rejected assignments contribute zero without "
+            "rerouting; tokens with no retained assignments have zero "
+            "FFN output."
         ),
     )
     aux_loss_weight: float = Field(

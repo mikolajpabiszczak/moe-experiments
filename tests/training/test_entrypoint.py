@@ -284,18 +284,20 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     )
 
 
+@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
 def test_real_moe_cli_trains_logs_and_reloads(
     arguments: list[str],
     dataset_boundary: DatasetBoundary,
     device: torch.device,
     tmp_path: Path,
+    top_k: int,
 ) -> None:
     config_path = tmp_path / "recipe.yaml"
     values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
     values["model"]["moe"] = {
         "num_experts": 3,
         "expert_hidden_dim": 7,
-        "top_k": 1,
+        "top_k": top_k,
         "capacity_factor": 0.75,
         "aux_loss_weight": 0.01,
     }
@@ -361,6 +363,7 @@ def test_real_moe_cli_trains_logs_and_reloads(
             num_experts=3,
             expert_hidden_dim=7,
             capacity_factor=0.75,
+            top_k=top_k,
         )
     restored = ClassificationModule.load_from_checkpoint(
         checkpoint_path=checkpoint,
@@ -435,7 +438,7 @@ def test_real_moe_cli_trains_logs_and_reloads(
         ("checkpoint", FileExistsError),
         ("split", FileNotFoundError),
         ("data", RuntimeError),
-        ("top2", ValueError),
+        ("invalid_top_k", ValueError),
     ],
 )
 def test_cli_rejects_inputs_before_tracking(
@@ -461,7 +464,7 @@ def test_cli_rejects_inputs_before_tracking(
         values["model"]["moe"] = {
             "num_experts": 2,
             "expert_hidden_dim": 16,
-            "top_k": 2,
+            "top_k": 3,
         }
         config_path.write_text(
             data=yaml.safe_dump(data=values), encoding="utf-8"
@@ -469,8 +472,8 @@ def test_cli_rejects_inputs_before_tracking(
     result = CliRunner().invoke(app=app, args=arguments)
     assert result.exit_code != 0
     assert isinstance(result.exception, exception)
-    if failure == "top2":
-        assert "top_k=1" in str(result.exception)
+    if failure == "invalid_top_k":
+        assert "top_k must not exceed num_experts" in str(result.exception)
     assert not (tmp_path / "tracking" / "mlflow.db").exists()
     if failure == "checkpoint":
         assert checkpoint.read_bytes() == b"preserve me"

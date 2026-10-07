@@ -1317,3 +1317,32 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** RoutingMetrics keeps int64 counts. Only the scalar logging
   boundary converts them to the entropy tensor's floating-point dtype.
   Epoch sums remain counts; no warning suppression is added.
+
+### 2026-10-07 · Architecture · Parameterized raw-gated top-k routing
+- **Context:** S6.5 Plan gate; the owner expanded top-2 to every configured
+  `1 <= top_k <= num_experts`.
+- **Observation:** The approved output sums raw-gated retained assignments,
+  without renormalization or rerouting. Capacity scales with requested work:
+  `ceil(top_k * T / E * capacity_factor)`. All selection ranks compete by raw
+  probability; exact ties favor original token order. Requested fractions
+  divide counts by `top_k * T`, preserving balanced auxiliary loss of one.
+- **Evidence / reasoning:** Raw gates preserve the top-1 interpretation.
+  Scaling capacity avoids imposing a different capacity-to-work ratio on
+  top-2. Independent per-token output/backward references and hand-calculated
+  distributions check intermediate K and K=E as well as top-2 overflow.
+- **Consequence:** Top1Router keeps its public shapes and projection keys
+  while sharing routing with TopKRouter. A token can retain some assignments;
+  `tokens_dropped` counts only tokens with none, whereas `capacity_overflow`
+  counts rejected assignments. At K=E, auxiliary loss is identically one and
+  gives no router gradient; task-loss gradients remain a separate concern.
+
+### 2026-10-07 · Library · ExpertBank slicing invokes its constructor
+- **Context:** S6.5 tests for identical and selectively trained experts.
+- **Observation:** ModuleList slicing constructs `self.__class__(modules)`.
+  ExpertBank's explicit keyword-only constructor cannot accept that list,
+  so slicing raises TypeError even though ordinary integer indexing works.
+- **Evidence / reasoning:** Four new cases failed at bank slices before
+  reaching their assertions. The owner approved replacing the slices with
+  explicit integer indexing, without changing expectations.
+- **Consequence:** Tests use the bank's supported integer-index interface.
+  Production slicing behavior was not changed as part of routing integration.
