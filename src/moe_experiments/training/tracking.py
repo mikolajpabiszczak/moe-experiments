@@ -1,13 +1,60 @@
 import subprocess
 from pathlib import Path
+from typing import override
 
-from lightning.pytorch.loggers import MLFlowLogger
+from lightning.pytorch import Callback, LightningModule, Trainer
+from lightning.pytorch.loggers import MLFlowLogger as NativeMLFlowLogger
 from loguru import logger
 from mlflow.tracking.client import MlflowClient
 
 type JsonValue = (
     str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 )
+
+
+class MLFlowLogger(NativeMLFlowLogger):
+    """Log through Lightning, distinguishing intentional training interruption.
+
+    Constructor arguments are inherited from Lightning's native MLflow logger.
+    """
+
+    interrupted: bool = False
+
+    @override
+    def finalize(self, status: str = "success") -> None:
+        """Upload retained checkpoints and terminate with the correct status.
+
+        Args:
+            status: Lightning's completion status; only an interrupted failure
+                is translated to MLflow's KILLED status.
+        """
+        if self.interrupted and status == "failed":
+            status = "KILLED"
+        super().finalize(status=status)
+
+
+class MLFlowInterruptCallback(Callback):
+    """Identify Ctrl+C before Lightning finalizes its MLflow loggers."""
+
+    @override
+    def on_exception(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        exception: BaseException,
+    ) -> None:
+        """Record whether training ended through an intentional interruption.
+
+        Args:
+            trainer: Trainer whose loggers will be finalized after this hook.
+            pl_module: Training module associated with the exception.
+            exception: Exception that caused training to stop.
+        """
+        for tracking_logger in trainer.loggers:
+            if isinstance(tracking_logger, MLFlowLogger):
+                tracking_logger.interrupted = isinstance(
+                    exception, KeyboardInterrupt
+                )
 
 
 def _git_output(*, repository_path: Path, arguments: list[str]) -> str:
@@ -57,9 +104,9 @@ def build_mlflow_logger(
             Evaluation does not upload additional checkpoints.
 
     Returns:
-        Lightning's native logger for the new run, with synchronous metric
-        writes and, for training runs, retained checkpoint artifact upload
-        during finalization.
+        Interruption-aware Lightning logger for the new run, with synchronous
+        metric writes and, for training runs, retained checkpoint artifact
+        upload during finalization.
 
     Raises:
         ValueError: If an existing experiment uses another artifact location,

@@ -1,6 +1,7 @@
 import json
 import math
 import re
+import signal
 import subprocess
 import warnings
 from collections.abc import Iterator, Sequence
@@ -25,7 +26,11 @@ from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
 from moe_experiments.training.module import ClassificationModule
-from moe_experiments.training.tracking import JsonValue, build_mlflow_logger
+from moe_experiments.training.tracking import (
+    JsonValue,
+    MLFlowInterruptCallback,
+    build_mlflow_logger,
+)
 from tests.models.test_vit import make_small_moe_vit
 from tests.training.conftest import (
     loader_advisory,
@@ -858,3 +863,87 @@ def test_training_error_marks_run_failed(
             model=module, train_dataloaders=loader, val_dataloaders=loader
         )
     assert logger.experiment.get_run(run_id=run_id).info.status == "FAILED"
+
+
+@pytest.mark.parametrize(argnames="interrupt_epoch", argvalues=[0, 1])
+def test_keyboard_interrupt_marks_run_killed(
+    module: ClassificationModule,
+    device: torch.device,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    interrupt_epoch: int,
+) -> None:
+    # Lightning used to classify intentional Ctrl+C as a failed training run.
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    run_id = get_run_id(logger=logger)
+    checkpoint = tmp_path / "checkpoints" / "selected.ckpt"
+
+    class InterruptTraining(Callback):
+        @override
+        def on_train_epoch_start(
+            self, trainer: Trainer, pl_module: LightningModule
+        ) -> None:
+            if trainer.current_epoch == interrupt_epoch:
+                raise KeyboardInterrupt
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filterwarnings(
+            action="always",
+            message=r"GPU available but not used\.",
+            category=PossibleUserWarning,
+        )
+        trainer = Trainer(
+            accelerator=device.type,
+            devices=1,
+            default_root_dir=tmp_path,
+            max_epochs=2,
+            num_sanity_val_steps=0,
+            logger=logger,
+            log_every_n_steps=1,
+            callbacks=[
+                MLFlowInterruptCallback(),
+                InterruptTraining(),
+                ModelCheckpoint(
+                    dirpath=checkpoint.parent,
+                    filename=checkpoint.stem,
+                    monitor="val_accuracy",
+                    mode="max",
+                    save_top_k=1,
+                    save_on_train_epoch_end=False,
+                    enable_version_counter=False,
+                    auto_insert_metric_name=False,
+                ),
+            ],
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+    for warning in caught:
+        assert device.type == "cpu"
+        assert issubclass(warning.category, PossibleUserWarning)
+        assert str(warning.message).startswith("GPU available but not used.")
+    handler = signal.getsignal(signalnum=signal.SIGINT)
+    try:
+        with (
+            loader_advisory(stage="train"),
+            pytest.raises(expected_exception=SystemExit) as exit_info,
+        ):
+            trainer.fit(
+                model=module,
+                train_dataloaders=make_loader(device=device, labels=[0, 1, 2]),
+                val_dataloaders=make_loader(device=device, labels=[0, 0, 1]),
+            )
+    finally:
+        # Lightning ignores further Ctrl+C during teardown; restore pytest.
+        signal.signal(signalnum=signal.SIGINT, handler=handler)
+    assert exit_info.value.code == 1
+    assert logger.experiment.get_run(run_id=run_id).info.status == "KILLED"
+    assert checkpoint.exists() == (interrupt_epoch == 1)
+    if interrupt_epoch == 1:
+        destination = tmp_path / "retrieved"
+        destination.mkdir()
+        downloaded = logger.experiment.download_artifacts(
+            run_id=run_id,
+            path="selected/selected.ckpt",
+            dst_path=str(object=destination),
+        )
+        assert Path(downloaded).read_bytes() == checkpoint.read_bytes()
