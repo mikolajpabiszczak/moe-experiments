@@ -9,8 +9,9 @@ tracking work, including a bounded real-data smoke check. Parameterized top-k
 MoE is integrated into the model and training CLI, with training-only
 auxiliary-loss composition and per-layer routing metrics logged to MLflow.
 All five MoE comparison recipes are available, including matched-parameter
-and top-2 variants. Best-validation checkpoint selection and final
-official-test evaluation are not implemented yet.
+and top-2 variants. Training selects the best-validation-accuracy checkpoint
+and uploads it to the MLflow run. A separate final-evaluation command verifies
+that selection and evaluates the full official test set once per training run.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -120,7 +121,7 @@ With the dataset prepared, run from the repository root:
 task train \
   CONFIG=configs/dense_smoke.yaml ROOT=data/cifar100 \
   SPLIT=data/splits/cifar100-smoke.json \
-  CHECKPOINT=models/dense-smoke/final.ckpt \
+  CHECKPOINT=models/dense-smoke/best.ckpt \
   EXPERIMENT=dense-smoke TRACKING_DIR="$(pwd)/mlflow/smoke"
 ```
 
@@ -139,7 +140,7 @@ The baseline runs **200 epochs and all batches**. Agents do not launch this:
 task train \
   CONFIG=configs/dense.yaml ROOT=data/cifar100 \
   SPLIT=data/splits/cifar100.json \
-  CHECKPOINT=models/dense-seed1/final.ckpt \
+  CHECKPOINT=models/dense-seed1/best.ckpt \
   EXPERIMENT=cifar100-comparison
 ```
 
@@ -185,12 +186,176 @@ Zero auxiliary weight still logs these diagnostics; dense steps emit
 none. Ordinary training does not evaluate the official test set.
 Running the full comparison experiments remains future work.
 
+### Launching all six comparison variants
+
+Run from the repository root. Each row below supplies explicit inputs to
+`task train` and, after successful training, `task evaluate`. The tracked
+recipes use **seed 1, CPU, 200 epochs and all batches**; none is a smoke run.
+Use the same `ROOT=data/cifar100`, `SPLIT=data/splits/cifar100.json`,
+`EXPERIMENT=cifar100-comparison` and absolute `TRACKING_DIR` for the comparison.
+
+| Variant | Training `CONFIG` | Training `CHECKPOINT` | Evaluation `OUTPUT` |
+| --- | --- | --- | --- |
+| dense | [configs/dense.yaml](configs/dense.yaml) | `models/dense-seed1/best.ckpt` | `models/dense-seed1/test.json` |
+| moe2 | [configs/moe2.yaml](configs/moe2.yaml) | `models/moe2-seed1/best.ckpt` | `models/moe2-seed1/test.json` |
+| moe4 | [configs/moe4.yaml](configs/moe4.yaml) | `models/moe4-seed1/best.ckpt` | `models/moe4-seed1/test.json` |
+| moe8 | [configs/moe8.yaml](configs/moe8.yaml) | `models/moe8-seed1/best.ckpt` | `models/moe8-seed1/test.json` |
+| moe4_matched | [configs/moe4_matched.yaml](configs/moe4_matched.yaml) | `models/moe4_matched-seed1/best.ckpt` | `models/moe4_matched-seed1/test.json` |
+| moe4_top2 | [configs/moe4_top2.yaml](configs/moe4_top2.yaml) | `models/moe4_top2-seed1/best.ckpt` | `models/moe4_top2-seed1/test.json` |
+
+For example, launch the top-2 variant yourself when ready:
+
+```bash
+task train \
+  CONFIG=configs/moe4_top2.yaml ROOT=data/cifar100 \
+  SPLIT=data/splits/cifar100.json \
+  CHECKPOINT=models/moe4_top2-seed1/best.ckpt \
+  EXPERIMENT=cifar100-comparison TRACKING_DIR="$(pwd)/mlflow"
+```
+
+For another variant, substitute its `CONFIG` and `CHECKPOINT` from the table;
+keep the other inputs unchanged. Record the training run ID reported by
+Loguru. In the [tracking UI](#tracking-and-artifacts), confirm that this exact
+run is `FINISHED`, inspect `config/resolved.json` for the intended variant/seed,
+and confirm the native `best/best.ckpt` and `best/metadata.yaml` artifacts.
+Artifact presence alone does not prove that training succeeded.
+
+Once validation-based selection and all training settings are settled,
+evaluate that run's selected checkpoint:
+
+```bash
+task evaluate \
+  RUN_ID="<successful-moe4_top2-seed1-training-run-id>" \
+  CHECKPOINT_ARTIFACT=best/best.ckpt \
+  ROOT=data/cifar100 OUTPUT=models/moe4_top2-seed1/test.json \
+  TRACKING_DIR="$(pwd)/mlflow"
+```
+
+Replace the placeholder with the actual training run ID; use the row's
+`OUTPUT` for other variants. All examples name the checkpoint `best.ckpt`,
+so their run-relative artifact path is `best/best.ckpt`. Local checkpoint
+paths are not MLflow artifact paths. Evaluation reads the source run's saved
+configuration, not the current YAML file. Confirm the linked evaluation run
+is `FINISHED` and both its `evaluation/results.json` artifact and local JSON
+exist. See [final test evaluation](#final-test-evaluation-owner-launched)
+for the once-only reservation and failure policy.
+
+### Preparing seeds 2 and 3
+
+The final comparison is **six variants times three seeds: 18 training runs
+and one final evaluation per successful training run**. The six tracked
+recipes supply seed 1 only. Prepare standalone copies manually for seeds
+2 and 3; this documentation step does not add those recipes or generate them.
+There is no CLI seed/device override or YAML inheritance.
+
+For example, copy the complete top-2 recipe without overwriting existing copies:
+
+```bash
+cp -n configs/moe4_top2.yaml configs/moe4_top2_seed2.yaml
+cp -n configs/moe4_top2.yaml configs/moe4_top2_seed3.yaml
+```
+
+Edit the **existing** top-level `seed` field to `2` or `3`, respectively.
+Optionally edit `name` to `moe4_top2-seed2` or `moe4_top2-seed3` for clearer
+MLflow labels; names do not select behavior. Do not append duplicate keys.
+Keep every other field unchanged, especially `data.split_seed: 42`.
+Repeat for `dense`, `moe2`, `moe4`, `moe8` and `moe4_matched`, using
+`configs/<variant>_seed2.yaml` and `configs/<variant>_seed3.yaml`.
+These are explicit recipe files to preserve with your experiment records,
+not automatically discovered inputs.
+
+For a seed-2 top-2 run, the training inputs become:
+
+```bash
+task train \
+  CONFIG=configs/moe4_top2_seed2.yaml ROOT=data/cifar100 \
+  SPLIT=data/splits/cifar100.json \
+  CHECKPOINT=models/moe4_top2-seed2/best.ckpt \
+  EXPERIMENT=cifar100-comparison TRACKING_DIR="$(pwd)/mlflow"
+```
+
+Evaluate its actual successful run ID using
+`OUTPUT=models/moe4_top2-seed2/test.json`. Apply the same explicit substitutions
+for each variant and seed 3. Always use `CHECKPOINT_ARTIFACT=best/best.ckpt`
+and the same tracking directory as that training run.
+
+**Before launching each run:**
+
+- Verify prepared data and the shared 45,000/5,000 split; `train` verifies data
+  and refreshes the explicit split, but never downloads it.
+- Check the YAML seed against the intended output paths. Directory names do
+  not set the seed. Keep split seed 42 for every run.
+- Keep shared model/data/augmentation/optimizer/schedule settings, epochs,
+  batch size and accumulation identical across variants. Leave both batch
+  caps `null`; comparison recipes are full-budget, not bounded smoke recipes.
+- Use one device and software stack for all compared runs. If choosing MPS
+  or CUDA instead of CPU, edit `runtime.device` consistently in every recipe
+  before launching; do not change devices between seeds or for evaluation.
+  MPS MoE still has the [exact-replay limitation](#reproducibility-and-the-mps-limitation).
+- Choose unused checkpoint and result paths, including for retries after a
+  failed training run. Existing files/symlinks are protected; `--force` does
+  not enable overwrite, resume or repeat test evaluation.
+- Preserve each exact recipe, source/evaluation run IDs, git provenance and
+  resolved config. Back up the tracking database, artifacts and checkpoints.
+
+After the planned final evaluations, collect the 18 successful JSON results
+and report test-accuracy mean/std across seeds 1, 2, 3 for each variant.
+`test_accuracy` is a fraction; multiply by 100 when reporting percentages,
+including the standard deviation. Do not pool seeds across variants, replace
+missing results silently, or use test results to tune settings or choose
+checkpoints. Aggregation and additional compute/throughput/memory measurements
+are not automated by these launch commands.
+
+### Reproducibility and the MPS limitation
+
+Training seeds model initialization, augmentation and data loading from the
+recipe's `seed`. The independent `data.split_seed=42` keeps the shared
+train/validation partition unchanged. Final comparisons still use seeds 1, 2, 3;
+the small reproducibility tests use only seed 67.
+
+Lightning runs with `deterministic="warn"` and `benchmark=False`, equivalent
+to `torch.use_deterministic_algorithms(True, warn_only=True)` with cuDNN
+benchmarking disabled. Deterministic implementations are used where available;
+unsupported operations emit warnings and continue. Warnings are not suppressed
+in production, and there is no CPU indexing fallback or routing change.
+
+In the current PyTorch build, MPS MoE dispatch/indexing backward uses
+`index_put_with_accumulate_mps`, and top-k gather backward uses
+`scatter_reduce_mps`. Neither has a deterministic implementation. Warning-only
+mode lets MPS MoE training proceed, but **exact replay is not guaranteed**.
+Strict mode would instead stop those runs with a RuntimeError.
+
+Tests enforce exact fresh-run model-state and metric-history replay on CPU for
+dense, top-1 and top-2 models, and on MPS for the tiny dense model. Only the MPS
+MoE exact-replay cases are reported as expected failures without execution.
+Ordinary MPS MoE training tests still run and assert the specific backend warnings.
+Seeded loader/augmentation replay is checked with zero and one worker across
+two epochs. These bounded checks do not promise identical results across
+devices, hardware or library versions, or certify full-run reproducibility.
+
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change
-or with `task --force`. There is no overwrite or resume. The file contains the
-**final epoch**, not the best-validation checkpoint, including model/optimizer/
-scheduler state. A failed run can leave its last completed epoch's checkpoint;
-retry with a new path. Checkpoint bytes are not uploaded to MLflow yet.
+or with `task --force`. There is no overwrite or resume. After each validation
+epoch, a strictly higher sample-weighted `val_accuracy` replaces the same
+output. Ties keep the earliest best epoch; validation loss is not a
+selection criterion. All configured epochs still run, with no early stopping.
+The file contains the **best-validation epoch**, including model/optimizer/
+scheduler state, so its epoch/global step may precede training completion.
+The final in-memory model is not automatically restored to those weights.
+There is no separate last/final checkpoint (`save_last=False`).
+
+Training also shows Lightning's native model summary at startup and terminal
+progress bars for training and validation, so progress is visible without
+opening MLflow. Loss, accuracy and routing metrics remain epoch-only in MLflow.
+
+Native MLflow logging uploads the retained checkpoint during finalization.
+For `best.ckpt`, retrieve `best/best.ckpt` by run ID; `best/metadata.yaml`
+records the selected accuracy and callback settings, and `best/aliases.txt`
+contains native aliases. This is a checkpoint artifact, not a registered
+MLflow model. A failed run may retain/upload its best completed checkpoint;
+check run status and retry with a new local output path.
+Existing `final.ckpt` smoke outputs predate this selection policy and are
+not rewritten; the new smoke example uses `best.ckpt`.
 
 Task resolves relative paths from the repository root; direct Python CLIs use
 the caller's working directory. The direct training CLI requires prepared data
@@ -202,6 +367,50 @@ uv run python -m moe_experiments.training.entrypoint --help
 
 See the [training contract](docs/experiment_spec.md#dense-training) and
 [Taskfile](Taskfile.yml) for the stage interfaces.
+
+## Final test evaluation (owner-launched)
+
+After training finishes successfully, use its MLflow run ID and explicit
+best-checkpoint artifact path:
+
+```bash
+task evaluate \
+  RUN_ID="<training-run-id>" CHECKPOINT_ARTIFACT=best/best.ckpt \
+  ROOT=data/cifar100 OUTPUT=models/dense-seed1/test.json
+```
+
+Use the same absolute `TRACKING_DIR` as training if it was overridden.
+The task never launches training, creates a split or downloads data.
+The direct CLI is `uv run python -m moe_experiments.training.evaluate --help`.
+
+Evaluation loads the source run's resolved configuration and verifies native
+selection metadata, checkpoint state and validation history before inference.
+It uses the recorded seed/device/precision/batch size; there is no separate
+evaluation recipe or device fallback. It evaluates all **10,000** official
+test examples, retaining the final incomplete batch and ignoring
+training/validation batch caps. It does not construct an optimizer or load
+training/validation images.
+
+A separate evaluation run is linked to the training run. It records evaluation
+git provenance, the full resolved config, sample-weighted test cross-entropy
+and accuracy, and MoE routing diagnostics when applicable. The explicit new
+JSON output and `evaluation/results.json` artifact contain both run IDs,
+checkpoint artifact path/SHA-256, selected epoch/global step, actual sample
+count and all test metrics. Training checkpoint bytes and training metrics
+are not changed.
+
+**Once-only safety:** preflight failures do not consume evaluation. Before
+inference, the source run is reserved with its `evaluation_run_id` tag.
+After reservation, another output path or `task --force` cannot repeat testing.
+A later failure marks the evaluation run failed and retains the reservation;
+do not delete the tag to retry without an explicitly reviewed recovery decision.
+This guard assumes sequential, single-owner operation, not concurrent launches.
+Existing output files/symlinks are never overwritten. Check run status as well
+as result/artifact presence: success requires all result writes to complete.
+Task freshness keys include run ID, checkpoint artifact, output and tracking
+directory. The mutable tracking database is not a checksum source; dataset,
+code and toolchain inputs are. Unchanged successful Task work can be skipped,
+but freshness is not a substitute for the evaluation reservation.
 
 ## Tracking and artifacts
 

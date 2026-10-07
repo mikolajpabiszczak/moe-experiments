@@ -17,7 +17,9 @@ MoE training composes cross-entropy with the weighted mean of per-layer
 load-balancing losses; validation/test remain classification-only.
 Explicit per-layer routing-metric collection exists; S6.4's approved logging
 contract is below. Routing supports every configured 1 <= top_k <= num_experts.
-Best-validation checkpoint selection and final test evaluation remain future work.
+Best-validation checkpoint selection and run-linked checkpoint artifacts exist.
+A separate final-evaluation stage verifies and evaluates the selected checkpoint
+once over the full official test set.
 
 ## Goal and comparison
 
@@ -362,7 +364,7 @@ trusting file existence or checksum freshness alone.
 
 ### Lightning data integration
 
-`CIFAR100DataModule(*, root: Path, split_path: Path, seed: int, image_size: int,
+`CIFAR100DataModule(*, root: Path, split_path: Path | None, seed: int, image_size: int,
 in_channels: int, num_classes: int, dataset: Literal["cifar100"],
 train_size: int, val_size: int, split_seed: int, crop_padding: int,
 horizontal_flip_prob: float, batch_size: int, num_workers: int,
@@ -480,15 +482,34 @@ requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
   template braces. No overwrite, resume or version-suffixed output names.
 - Seeds from the run configuration before model initialization and iteration,
   then constructs components with explicit values.
+- Enables deterministic algorithms through Lightning's `deterministic="warn"`,
+  equivalent to `torch.use_deterministic_algorithms(True, warn_only=True)`,
+  with cuDNN benchmarking disabled. Unsupported deterministic operations emit
+  visible warnings and continue; no device fallback or CPU indexing is added.
+  Seeding and deterministic implementations improve reproducibility but do not
+  guarantee exact replay when nondeterministic operations execute.
 - Runs single-device fit with configured epochs, precision, clipping, accumulation,
   batch caps and cadence, plus native LR monitoring and checkpoint saving.
+- Enables Lightning's native terminal progress bar for training and validation
+  and prints its model summary at startup for both dense and MoE runs.
+  Terminal progress is independent of the epoch-only MLflow metric logging.
 
-An unmonitored native callback saves each completed epoch within fit, before
-successful run finalization. On success the explicit output contains the
-**final epoch's full checkpoint**, not the best-validation checkpoint. Failed
-runs may retain their last completed epoch; retries need a new path. No automatic
-checkpoint artifact upload. Fit never constructs/evaluates official-test images.
-Best-validation selection remains S7.2; final test evaluation remains S7.3.
+The native `ModelCheckpoint` callback monitors sample-weighted epoch
+`val_accuracy` with `mode="max"`, `save_top_k=1` and
+`save_on_train_epoch_end=False`. After each validation epoch, a strictly
+better accuracy replaces the same explicit output; ties retain the earliest
+best epoch. Validation loss and MoE diagnostics do not break ties or select
+checkpoints. All configured epochs still run: no early stopping or automatic
+reload of selected weights into the final in-memory model.
+
+The output is the **best-validation epoch's full checkpoint**, including model,
+optimizer, scheduler and callback state. Its epoch and global step belong to the
+selected epoch, not necessarily the completed training budget. `save_last=False`:
+no extra last/final files or version-suffixed outputs. A failed run may retain
+its best completed checkpoint; retries need a new path. Successful fit uploads
+the retained checkpoint through native MLflow finalization before marking the
+run finished. Fit never constructs/evaluates official-test images; final test
+evaluation is a separate S7.3 action.
 
 ### Real-data smoke contract
 
@@ -500,19 +521,23 @@ validation batches per epoch, accumulation 1. The split stays 45000/5000 with se
 
 Use prepared data without downloading; retain gitignored `data/splits/cifar100-smoke.json`,
 `models/dense-smoke/final.ckpt`, `mlflow/smoke/` and experiment `dense-smoke`.
-Verify epoch 1/global step 6, changed seeded parameters, reloadable finite `(2, 100)`
-logits, exact config/provenance, finite metrics and successful status. Unchanged
+The historical S4.7 smoke output verified final epoch 1/global step 6 before
+best-validation selection existed. New smoke runs retain six optimizer updates,
+but their output epoch/step follow S7.2 selection. Verify changed seeded parameters,
+reloadable finite `(2, 100)` logits, exact config/provenance, finite metrics,
+successful status and byte-identical checkpoint artifact retrieval. Unchanged
 Task inputs must preserve checkpoint bytes/mtime without a new run; changed inputs
-targeting it must fail without overwrite/new run. No test evaluation, checkpoint
-upload or full run. Smoke accuracy is not model-quality evidence; run details
-remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
+targeting it must fail without overwrite/new run. No test evaluation or full run.
+Existing smoke artifacts are not rewritten. Smoke accuracy is not model-quality
+evidence; run details remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
 
 ## Tracking
 
 ### Dense logging
 
 `build_mlflow_logger(*, database_path: Path, artifact_root: Path, experiment_name: str,
-run_name: str, repository_path: Path, resolved_config: dict[str, JsonValue]) -> MLFlowLogger`
+run_name: str, repository_path: Path, resolved_config: dict[str, JsonValue],
+source_run_id: str | None = None) -> MLFlowLogger`
 uses Lightning's native logger. `JsonValue` covers JSON primitives, lists and string-keyed
 dictionaries through a native recursive alias.
 
@@ -521,6 +546,8 @@ dictionaries through a native recursive alias.
   never infer paths from names or environment variables.
 - Create/reuse the named experiment at the supplied artifact location; reject
   mismatches rather than silently using older storage. Each call starts a new run.
+  The optional source run links/reserves a final evaluation and disables
+  checkpoint uploads; None preserves ordinary training behavior.
 - Preserve the full nested config as `config/resolved.json`, not flattened,
   stringified or truncated parameter strings.
 - If configuration upload or logger construction fails after run creation,
@@ -533,10 +560,85 @@ dictionaries through a native recursive alias.
 - Writes are synchronous. Lightning forwards epoch metrics and finalizes successful/
   failed fits. Native `LearningRateMonitor(logging_interval="step")` follows
   Trainer cadence, not a guarantee of one record per optimizer update.
-  Automatic checkpoint logging is disabled.
+  Native `MLFlowLogger(log_model=True)` uploads the retained top-1 checkpoint
+  during finalization, not every improvement during fit and not an MLflow model
+  registry entry. Upload/storage errors propagate; no successful completion
+  message is emitted after a failed fit/finalization.
 
-MoE metric logging follows S6.4 above. Checkpoint artifacts and the
-official-test evaluation entry point remain future work.
+For a checkpoint named `<stem>.ckpt`, native artifacts are
+`<stem>/<stem>.ckpt`, `<stem>/metadata.yaml` and `<stem>/aliases.txt`.
+This run-relative location derives from the explicit checkpoint filename,
+not the experiment name or an invented local path. Metadata records the
+selected validation score, original filename and callback settings; aliases
+are native descriptive metadata, not separate checkpoints.
+Retrieve checkpoint bytes by MLflow run ID and artifact path. On a failed
+fit, native finalization may also upload an already saved best checkpoint;
+inspect run status rather than treating artifact presence as success.
+
+MoE metric logging follows S6.4 above. The official-test evaluation entry point
+is specified below.
+
+### Final test evaluation (S7.3 approved contract)
+
+Evaluation is a separate, explicitly invoked stage. The Typer module
+[training.evaluate](../src/moe_experiments/training/evaluate.py) requires
+`--tracking-database`, `--run-id`, `--checkpoint-artifact`, `--root`,
+`--output` and `--repository`. The source training run must be successful.
+The explicit checkpoint artifact must be its native best-validation artifact;
+validate selection metadata, checkpoint callback state and validation history
+before test inference. Validation history must contain one valid accuracy
+record per configured epoch, with strictly increasing steps after sorting;
+duplicate steps cannot replace a missing epoch. Construct the model from that run's
+`config/resolved.json`, loading its checkpoint weights strictly. There is no
+independently editable evaluation recipe or device/batch-size override.
+
+Use the recorded seed, device, float32 precision and batch size, with
+warning-only deterministic algorithms and cuDNN benchmarking disabled.
+Run one test epoch over all 10000 official examples in original order, using
+normalization-only transforms and retaining the incomplete final batch.
+Training/validation caps do not limit testing. Count actual evaluated examples;
+never fit, configure an optimizer, generate a split or download data. Test-only
+data setup does not read the training/validation split.
+`CIFAR100DataModule` keeps `split_path` as a required constructor keyword but
+accepts `None` for test-only use; fit/validate reject a missing split path
+explicitly. Evaluation passes `None`, never a dummy path.
+
+Create a separate evaluation run in the source experiment, linked through
+`mlflow.parentRunId` and `source_run_id`. Both the CLI and
+`build_mlflow_logger(source_run_id=...)` reject evaluation children carrying
+`source_run_id` as sources, before creating another run or reservation.
+Preserve the full source resolved
+configuration and evaluation git commit/dirty provenance. Before test inference,
+reserve the source run with its `evaluation_run_id` tag. Reject any later attempt,
+including another output path or `task --force`. This is a sequential,
+single-owner contract, not an atomic concurrent/distributed guarantee.
+Preflight failures do not reserve the run. Once reserved, failures remain
+visible as a failed evaluation run and do not release the reservation or retry
+automatically; recovery requires a separately approved policy.
+
+Reuse sample-weighted `test_loss`/`test_accuracy` and the existing per-layer
+test routing metrics. The test loss is cross-entropy, not the training
+auxiliary objective. Persist a new explicit `.json` output without overwriting
+files or symlinks, and log the same payload as `evaluation/results.json`.
+It contains source/evaluation run IDs, checkpoint artifact path and SHA-256,
+selected epoch/global step, actual sample count and all test metrics.
+Mark success only after metric, artifact and local-result writes succeed;
+errors propagate and the evaluation run is marked failed. Neither source
+checkpoint bytes nor the completed training run's status/metrics are changed.
+
+The Task `evaluate` requires explicit `RUN_ID`, `CHECKPOINT_ARTIFACT`, `ROOT`
+and `OUTPUT`, using `TRACKING_DIR` for the existing local database. It declares
+inputs and result output but has no train, split or download dependencies.
+Checksum sources are immutable dataset/code/toolchain inputs, not the database
+that evaluation itself updates. The Task label includes run ID, checkpoint
+artifact, output and tracking directory so stage identities have separate
+freshness keys. Hash the quoted identity into a bounded label rather than
+using long paths as checksum filenames. The database remains an explicit
+CLI input.
+Unchanged successful work can be skipped by Task freshness; changed inputs
+or forced execution still cannot bypass the reservation/no-overwrite guards.
+Agents verify only tiny synthetic models and temporary local tracking, never
+evaluate the actual official test set during implementation.
 
 ### Pipeline and local artifact contract
 
@@ -605,6 +707,12 @@ Compatibility allowances do not weaken the global warnings-as-errors policy:
 - Tracking/CLI tests capture only SQLAlchemy's exact `noload` strategy deprecation
   from MLflow's `sql_trace_metrics_utils` initialization, checking text/category/
   source. Compose warning handling in one collector per integration scope.
+- MPS MoE CLI tests capture and assert only the known warning-only determinism
+  messages for `index_put_with_accumulate_mps` and `scatter_reduce_mps`, from
+  MoE dispatch and PyTorch autograd. Ordinary MPS training tests still execute.
+  Only MPS MoE exact-replay cases are expected failures without execution,
+  because the backend cannot guarantee deterministic indexing/reduction.
+  CPU replay, dense MPS replay and loader replay remain enforced.
 - Six line-specific `# ty: ignore[missing-argument]` annotations cover verified
   false missing-self diagnostics on wrapped TorchMetrics `update`/`compute`
   calls. No other type rules are suppressed.
@@ -765,8 +873,28 @@ per-token reference. Do not assume exact dense equivalence.
   with MoE load-balancing loss at fixed `aux_loss_weight=0.01` for all MoE variants.
 - Seed initialization, augmentation and loaders from config. Exploration may use
   one seed; final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
-  Basic entry-point seeding exists; S7.1 retains deterministic-execution checks
-  and multi-seed comparisons.
+  S7.1 verifies reproducible execution with seed 67, not a multi-seed comparison.
+  Fresh bounded CPU runs must replay model state and classification/routing metric
+  histories exactly on the same software stack; dense MPS replay is also checked.
+  MPS MoE exact-replay checks are expected failures: this PyTorch build lacks
+  deterministic implementations of `index_put_with_accumulate_mps` (dispatch and
+  indexing backward) and `scatter_reduce_mps` (top-k gather backward). Warning-only
+  mode permits training but does not certify exact MPS MoE reproducibility. Loader
+  shuffle and augmentation streams replay across runs and advance across epochs,
+  including worker loading. This is not a guarantee across devices, hardware or
+  library versions. Seeds 1, 2, 3 remain the final comparison protocol; explicit
+  multi-seed recipe preparation is documented in S7.4.
+- S7.4 documents launches for dense, moe2, moe4, moe8, moe4_matched and
+  moe4_top2 in the [launch guide](../README.md#launching-all-six-comparison-variants).
+  The tracked complete recipes provide seed 1. Prepare standalone seed-2 and
+  seed-3 copies manually, changing only the top-level run seed and optionally
+  the descriptive name; do not change split seed 42 or other settings.
+  Any owner-selected device change must apply consistently to all comparison
+  recipes before launching. There are no seed/device CLI overrides or automatic
+  recipe discovery. Supply each recipe and distinct checkpoint/result paths
+  explicitly, sharing the prepared dataset, persisted split and tracking store.
+  Preserve the recipes with experiment records. This is launch documentation,
+  not a recipe generator, multi-run scheduler or results-aggregation tool.
 - Select the best-validation-accuracy checkpoint per run (S7.2), then evaluate
   it once on the official test set (S7.3). Ordinary training never invokes this.
 - Log full resolved config, git commit/dirty flag, classification metrics and

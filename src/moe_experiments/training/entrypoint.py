@@ -23,7 +23,7 @@ def train(
     root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
     split: Annotated[Path, typer.Option(help="Persisted split JSON input.")],
     checkpoint: Annotated[
-        Path, typer.Option(help="New final-epoch .ckpt output.")
+        Path, typer.Option(help="New best-validation-accuracy .ckpt output.")
     ],
     tracking_database: Annotated[
         Path, typer.Option(help="SQLite metadata file.")
@@ -46,7 +46,8 @@ def train(
         config: Experiment YAML path; numerical settings come only from YAML.
         root: Already prepared dataset root; never downloaded by this command.
         split: Existing persisted train/validation partition.
-        checkpoint: New `.ckpt` path without filename template braces.
+        checkpoint: New best-validation-accuracy `.ckpt` path without
+            filename template braces.
         tracking_database: Explicit SQLite metadata file.
         artifact_root: Explicit experiment artifact directory.
         experiment_name: Descriptive MLflow experiment name.
@@ -148,6 +149,8 @@ def train(
         accelerator=device,
         devices=1,
         precision=experiment.runtime.precision,
+        deterministic="warn",
+        benchmark=False,
         default_root_dir=checkpoint.parent,
         max_epochs=optim.epochs,
         accumulate_grad_batches=optim.accumulate_grad_batches,
@@ -163,21 +166,23 @@ def train(
             ModelCheckpoint(
                 dirpath=checkpoint.parent,
                 filename=checkpoint.stem,
-                monitor=None,
+                monitor="val_accuracy",
+                mode="max",
                 save_top_k=1,
+                save_last=False,
                 save_weights_only=False,
                 every_n_epochs=1,
-                save_on_train_epoch_end=True,
+                save_on_train_epoch_end=False,
                 enable_version_counter=False,
                 auto_insert_metric_name=False,
             ),
         ],
-        enable_progress_bar=False,
-        enable_model_summary=False,
+        enable_progress_bar=True,
+        enable_model_summary=True,
     )
     trainer.fit(model=module, datamodule=data_module)
     logger.info(
-        "Saved final-epoch checkpoint to {}; MLflow run {}",
+        "Saved best-validation checkpoint to {}; MLflow run {}",
         checkpoint,
         tracking_logger.run_id,
     )

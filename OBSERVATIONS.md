@@ -1359,3 +1359,160 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Validate probability rank 3 and index rank 2 or 3 before
   shape checks and flattening. Valid top-1/top-k formulas remain unchanged;
   annotation checks alone do not verify production input validation.
+
+### 2026-10-07 · Library · Warning-only determinism preserves MPS MoE training
+- **Context:** S7.1 planning, seed-67 replay tests and MPS investigation.
+- **Observation:** Strict deterministic execution passed the tiny CPU replay
+  checks and dense MPS replay, but MPS MoE failed at
+  `index_put_with_accumulate_mps`. Isolated backward probes also exposed
+  unsupported deterministic `index_select`/advanced indexing and top-k gather's
+  `scatter_reduce_mps`. The owner approved warning-only determinism instead of
+  routing changes or CPU indexing transfers.
+- **Evidence / reasoning:** Lightning's installed implementation maps
+  `deterministic="warn"` to
+  `torch.use_deterministic_algorithms(True, warn_only=True)`. Real MPS MoE
+  forward/backward probes completed in that mode and emitted the named
+  UserWarnings. Revised warning-only policy tests first failed in all three
+  CPU model cases. Verification then passed 41 related CPU cases and 37 MPS
+  cases, with only the two approved MPS MoE replay cases expected failures.
+  Native row-selection/scatter alternatives and complete CPU
+  indexing round-trips worked in isolated probes, but moving only accumulation
+  to CPU still failed during MPS indexing backward; neither alternative was
+  implemented or benchmarked end-to-end.
+- **Consequence:** Training requests deterministic implementations with cuDNN
+  benchmarking disabled, without suppressing unsupported-operation warnings.
+  Exact MPS MoE replay is not guaranteed; only its exact-replay tests are
+  expected failures without execution. Ordinary MPS MoE integration tests
+  remain active with narrowly asserted warning text/category/source. Replay
+  checks use seed 67; final comparison seeds remain 1, 2, 3. No routing or
+  checkpoint-selection contract changed.
+
+### 2026-10-07 · Library · Best-validation checkpoint selection without stale last
+- **Context:** S7.2; owner reported stale `save_last=True` checkpoints in an
+  earlier project and requested checks of native Lightning behavior.
+- **Observation:** The installed Lightning 2.6.6 callback updates `last` at
+  epoch/validation end only if a checkpoint was saved at that global step
+  (or `save_last="link"` has a previous checkpoint). It is not an independent
+  final-epoch guarantee. S7.2 instead uses `val_accuracy`, maximization,
+  top-1 retention and explicit validation-end saving, with `save_last=False`.
+  Strict improvement replaces the same explicit output; ties retain the
+  earliest best epoch. Native `log_model=True` uploads that retained file
+  during finalization, with score/settings metadata, before run completion.
+- **Evidence / reasoning:** Read the installed callback/logger implementation.
+  Twelve bounded dense/top-1/top-2 CLI cases independently count validation
+  accuracy for worsening, improving-then-worsening and tied histories; real
+  classifier logits deliberately disagree with loss-based selection.
+  Before implementation all twelve saved epoch 2 rather than expected epoch
+  0 or 1; the thirteenth tracking case could not retrieve an artifact.
+  After implementation all thirteen passed. Related verification passed
+  122 CPU cases and 43 MPS cases; only the two existing S7.1 MoE exact-replay
+  cases were expected failures. Saved model, optimizer and scheduler state
+  match independently captured selected-epoch state exactly, and retrieved
+  artifact bytes match the local output.
+- **Consequence:** Select by checkpoint contents and validation history, not
+  filename or native aliases such as `latest`. Training still completes its
+  budget; the saved epoch/global step can be earlier. Existing final-epoch
+  smoke artifacts remain unchanged. For exact checkpoint-state comparisons,
+  preserve original tensor placement: blanket MPS remapping incorrectly
+  moves AdamW's normally CPU-resident scalar step counter. Separate reload
+  checks still verify inference on the requested device.
+
+### 2026-10-07 · Implementation · Final evaluation reserves the source run
+- **Context:** S7.3; approved separate evaluation stage and linked MLflow run.
+- **Observation:** Evaluation uses the successful source run's resolved config
+  and verified best-validation checkpoint, not a new recipe or final in-memory
+  weights. Before inference, the source receives an `evaluation_run_id`
+  reservation. Later failures keep that reservation and mark the child failed;
+  automatic retries could expose the test set repeatedly and are not allowed.
+- **Evidence / reasoning:** Twenty-three initial evaluation/Task cases failed
+  because their interfaces were absent; three additional test-only split cases
+  failed at the constructor annotation. The final affected suite passed 107
+  CPU cases and six selected MPS cases. Twenty-seven new cases cover independent
+  classification/routing expectations, exact selected weights, all 10000
+  synthetic examples in batches 4096/4096/1808, linked results/provenance,
+  invalid preflight, failed result writes, repeat prevention and forced Task
+  no-overwrite protection. Approved test-harness repairs preserve values and
+  assertions; model-state comparisons normalize placement only, not values.
+- **Consequence:** Test-only data setup accepts an explicit None split path;
+  fit/validate reject it. Tracking finalization happens after metric, artifact
+  and local JSON writes, not at Lightning test-loop completion. Inspect run
+  status as well as files. The reservation assumes sequential single-owner
+  execution, not atomic concurrent launches. No official-test evaluation,
+  dataset download, dependency change or full training ran in this step.
+
+### 2026-10-07 · Library · Native selection metadata omits epoch cadence
+- **Context:** S7.3 checkpoint-artifact verification with Lightning 2.6.6.
+- **Observation:** Native MLflow metadata contains monitor, mode, save_last,
+  save_top_k, save_weights_only and `_every_n_train_steps`, but omits the
+  logger's requested `_every_n_val_epochs` attribute in this version.
+- **Evidence / reasoning:** Read the installed logger and actual metadata
+  from a real temporary training run. Requiring the absent field rejected all
+  valid evaluation fixtures. Selection checks instead use the available
+  metadata, checkpoint callback state and complete epoch validation history,
+  retaining the earliest maximum and matching its epoch/global step.
+- **Consequence:** Do not invent missing native metadata or rely on aliases
+  such as latest. Model weights load strictly from the verified artifact;
+  optimizer/scheduler states are retained in the source but not restored for
+  inference. Ordinary MPS MoE evaluation still visibly warns about unsupported
+  deterministic indexing; tests assert the existing warning, not exact replay.
+
+### 2026-10-07 · Library · Task freshness must exclude its mutable database
+- **Context:** S7.3 evaluate task, with an approved freshness correction.
+- **Observation:** Task stores source checksums from before command execution.
+  A stage that changes a checksum source reruns on the next unchanged call.
+  Evaluation necessarily changes its tracking database.
+- **Evidence / reasoning:** A real Task probe changed its own source: first
+  and second calls executed, while the third skipped. Removing the mutable
+  input and using identity labels made the second identical call skip and a
+  different identity execute. Native `sha256sum` templates support bounded
+  labels; plain path labels become checksum filenames and can be too long.
+- **Consequence:** The database remains an explicit evaluation CLI input but
+  is not a Task checksum source. Immutable dataset/code/toolchain files are.
+  A hash of quoted run ID, checkpoint artifact, output and tracking directory
+  separates stage freshness keys without delimiter ambiguity or long filenames.
+  Freshness never replaces reservation/no-overwrite checks on forced execution.
+
+### 2026-10-07 · Implementation · Explicit recipes for the comparison seeds
+- **Context:** S7.4; approved documentation-only experiment launch guide.
+- **Observation:** The six complete comparison recipes contain seed 1.
+  The owner approved manually preparing standalone copies for seeds 2 and 3,
+  changing only the run seed and optionally the descriptive name, rather than
+  adding twelve tracked recipes or introducing generation/override machinery.
+- **Evidence / reasoning:** The existing training interface reads numerical
+  settings from one YAML recipe and receives stage paths explicitly.
+  Evaluation uses the source run's resolved config and verified native artifact.
+  A seed in an output directory name cannot change the configured seed.
+- **Consequence:** Document explicit per-variant inputs, shared split seed 42,
+  consistent devices/settings and distinct per-seed outputs. Preserve recipes
+  and run IDs with experiment records. The final comparison requires 18
+  successful train/evaluate pairs; launch documentation neither executes that
+  comparison nor automates aggregation or additional compute measurements.
+
+### 2026-10-07 · Error · Evaluation source preflight must verify source identity
+- **Context:** Approved maintenance addressing both review comments on PR #9.
+- **Observation:** Two validation records at the same MLflow step satisfied
+  the epoch-count check and authorized evaluation with a missing epoch.
+  The public tracking helper also accepted a finished evaluation child as
+  a training source, allowing nested evaluation reservations.
+- **Evidence / reasoning:** Regressions used real temporary MLflow storage,
+  a two-record duplicate-step history and a finished linked evaluation child.
+  Both initially failed with `DID NOT RAISE ValueError`. After the guards were
+  added, all 42 evaluation/tracking CPU cases passed.
+- **Consequence:** Sorted validation steps must be strictly increasing.
+  Both the CLI and tracking helper reject sources carrying `source_run_id`.
+  Rejection precedes inference, child-run creation and source reservation;
+  valid training sources and the sequential single-owner policy are unchanged.
+
+### 2026-10-07 · Library · Native Lightning terminal feedback uses Rich
+- **Context:** Approved maintenance enabling training progress and model summaries.
+- **Observation:** With Rich available, the installed Lightning version chooses
+  `RichProgressBar` and `RichModelSummary` for its native callbacks.
+  Captured non-interactive CLI output retains the final progress snapshot,
+  rather than every intermediate training and validation bar.
+- **Evidence / reasoning:** The native callback connector selects Rich when
+  available. Tiny dense and MoE CLI runs emit `Epoch 1/1` with `3/3` completed
+  batches; the Rich summary prints to the console rather than the logger.
+- **Consequence:** Enable both Trainer flags without custom callbacks or new
+  dependencies. CLI tests check the final completed epoch and printed summary,
+  not tqdm-specific percentages or transient validation bars. MLflow metrics
+  retain their epoch-only logging contract.

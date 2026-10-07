@@ -27,7 +27,7 @@ class CIFAR100DataModule(LightningDataModule):
     Args:
         root: Explicit root of the already prepared official dataset.
         split_path: Explicit persisted training/validation JSON path.
-            Test-only setup does not read this file.
+            Test-only setup does not read this file and accepts None.
         seed: Run seed in `[0, 4294967295]` for independent loader generators.
         image_size: Model image size; must be 32 for native CIFAR-100.
         in_channels: Model channel count; must be 3.
@@ -52,7 +52,7 @@ class CIFAR100DataModule(LightningDataModule):
         self,
         *,
         root: Path,
-        split_path: Path,
+        split_path: Path | None,
         seed: int,
         image_size: int,
         in_channels: int,
@@ -117,6 +117,8 @@ class CIFAR100DataModule(LightningDataModule):
         verify_cifar100(root=self.root)
 
     def _load_split(self) -> DataSplit:
+        if self.split_path is None:
+            raise ValueError("Fit/validate requires an explicit split path")
         if self._split is None:
             split = load_split(path=self.split_path)
             for field, actual, expected in (

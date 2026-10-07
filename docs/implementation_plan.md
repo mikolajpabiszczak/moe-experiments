@@ -275,7 +275,45 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 7: Reproducibility and evaluation
 
-- [ ] **S7.1** Deterministic seeding (seeds 1, 2, 3).
-- [ ] **S7.2** Best-validation checkpoint selection.
-- [ ] **S7.3** Single final evaluation on the test set.
-- [ ] **S7.4** Documentation: how to launch each experiment.
+- [x] **S7.1** Deterministic seeding and reproducible execution.
+  - Approved: warning-only deterministic algorithms with cuDNN benchmarking
+    disabled; seed-67 replay checks. Final comparison seeds remain 1, 2, 3.
+    Routing is unchanged, with no CPU indexing fallback.
+  - Verified: 41 related CPU cases and 37 MPS cases passed. Only the two MPS
+    MoE exact-replay cases are expected failures because deterministic
+    indexing/reduction is unsupported; ordinary MPS MoE training remains tested
+    with narrowly asserted warnings. Quality checks pass; review approved.
+- [x] **S7.2** Best-validation checkpoint selection.
+  - Approved: maximize sample-weighted epoch val_accuracy, retaining the
+    earliest best epoch on ties. Save one full checkpoint at the explicit
+    output after validation; no last/final output, early stopping or resume.
+    Native MLflow finalization uploads the retained checkpoint and metadata.
+  - Verified: 13 new selection/artifact cases failed before implementation.
+    Related checks passed 122 CPU cases and 43 MPS cases, with only the two
+    existing S7.1 MoE exact-replay expected failures. Independent accuracy
+    histories, exact selected model/optimizer/scheduler state, reload logits
+    and byte-identical artifact retrieval pass. Quality checks pass; review
+    approved. No downloads, full training or official-test evaluation.
+- [x] **S7.3** Single final evaluation on the test set.
+  - Approved: separate CLI/Task verifies the successful source run's native
+    best-validation artifact and uses its resolved config for all 10000 test
+    examples. A linked evaluation run records provenance, metrics and JSON
+    results; a persistent source reservation prevents automatic repeats after
+    inference or failure. Test-only split_path=None and identity-based Task
+    freshness were separately approved; no concurrent-launch guarantee.
+  - Verified: 26 new cases failed before implementation; 27 new cases and
+    affected regressions passed in 107 CPU cases, with six selected MPS cases.
+    Independent loss/routing references, exact selected weights, full/tail
+    coverage, artifact/provenance round-trips, failed writes, repeat and forced
+    no-overwrite protection pass. Quality checks and real Task freshness probes
+    pass; review approved. No downloads, official-test evaluation or full
+    training.
+- [x] **S7.4** Documentation: how to launch each experiment.
+  - Approved: documentation-only launch guide for all six variants and seeds
+    1, 2, 3. Prepare standalone seed-2/seed-3 recipes manually; keep split
+    seed 42 and shared comparison settings unchanged. Explicit per-run outputs,
+    successful-run/artifact checks and once-only evaluation remain required.
+  - Verified: eight existing train/evaluate Task tests and twelve seed-1
+    launch/evaluation dry-runs passed; quality and whitespace checks pass.
+    No code, recipes, dependencies, downloads, experiment training or
+    official-test evaluation changed or ran; review approved.
