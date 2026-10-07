@@ -284,13 +284,161 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     )
 
 
+@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
+def test_real_moe_cli_trains_logs_and_reloads(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+    top_k: int,
+) -> None:
+    config_path = tmp_path / "recipe.yaml"
+    values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
+    values["model"]["moe"] = {
+        "num_experts": 3,
+        "expert_hidden_dim": 7,
+        "top_k": top_k,
+        "capacity_factor": 0.75,
+        "aux_loss_weight": 0.01,
+    }
+    config_path.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
+    observed: list[ClassificationModule] = []
+    initial: dict[str, torch.Tensor] = {}
+
+    def observe(
+        module: torch.nn.Module,
+        name: str,
+        child: torch.nn.Module | None,
+    ) -> None:
+        if (
+            isinstance(module, ClassificationModule)
+            and name == "model"
+            and isinstance(child, ViT)
+            and not observed
+        ):
+            observed.append(module)
+            initial.update(
+                {
+                    name: tensor.detach().clone()
+                    for name, tensor in child.state_dict().items()
+                }
+            )
+
+    handle = torch.nn.modules.module.register_module_module_registration_hook(
+        hook=observe
+    )
+    try:
+        invoke(arguments=arguments, device=device)
+    finally:
+        handle.remove()
+    assert dataset_boundary.calls == [True, True]
+    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
+    state = torch.load(f=checkpoint, map_location=device, weights_only=True)
+    assert state["epoch"] == 1
+    assert state["global_step"] == 4
+    observed[0].to(device=device)
+    final = observed[0].model.state_dict()
+    assert not torch.equal(
+        input=final["blocks.0.ffn.router.proj.weight"],
+        other=initial["blocks.0.ffn.router.proj.weight"],
+    )
+    assert any(
+        not torch.equal(input=value, other=initial[name])
+        for name, value in final.items()
+        if ".experts." in name
+    )
+    with device:
+        model = ViT(
+            image_size=32,
+            patch_size=16,
+            in_channels=3,
+            num_classes=100,
+            d_model=8,
+            num_layers=1,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=0.0,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+            num_experts=3,
+            expert_hidden_dim=7,
+            capacity_factor=0.75,
+            top_k=top_k,
+        )
+    restored = ClassificationModule.load_from_checkpoint(
+        checkpoint_path=checkpoint,
+        model=model,
+        lr=0.0003,
+        weight_decay=0.05,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=1,
+        min_lr=1e-6,
+        map_location=device,
+        weights_only=True,
+    )
+    observed[0].eval()
+    restored.to(device=device).eval()
+    images = torch.randn(size=(2, 3, 32, 32), device=device)
+    with torch.no_grad():
+        assert restored(x=images).shape == (2, 100)
+        torch.testing.assert_close(
+            actual=restored(x=images), expected=observed[0](x=images)
+        )
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.info.status == "FINISHED"
+    assert {
+        "train_loss",
+        "train_accuracy",
+        "val_loss",
+        "val_accuracy",
+        "lr-AdamW",
+    } <= run.data.metrics.keys()
+    assert "test_accuracy" not in run.data.metrics
+    downloaded = client.download_artifacts(
+        run_id=run.info.run_id, path="config/resolved.json"
+    )
+    assert (
+        json.loads(s=Path(downloaded).read_text(encoding="utf-8"))["model"][
+            "moe"
+        ]
+        == values["model"]["moe"]
+    )
+    assert {"train_classification_loss", "train_aux_loss"} <= (
+        run.data.metrics.keys()
+    )
+    total = client.get_metric_history(run_id=run.info.run_id, key="train_loss")
+    classification = client.get_metric_history(
+        run_id=run.info.run_id, key="train_classification_loss"
+    )
+    auxiliary = client.get_metric_history(
+        run_id=run.info.run_id, key="train_aux_loss"
+    )
+    assert len(total) == len(classification) == len(auxiliary) == 2
+    for combined, task, balancing in zip(
+        total, classification, auxiliary, strict=True
+    ):
+        assert combined.step == task.step == balancing.step
+        assert balancing.value > 0.0
+        assert combined.value == pytest.approx(
+            expected=task.value + 0.01 * balancing.value
+        )
+
+
 @pytest.mark.parametrize(
     argnames=("failure", "exception"),
     argvalues=[
         ("checkpoint", FileExistsError),
         ("split", FileNotFoundError),
         ("data", RuntimeError),
-        ("moe", ValueError),
+        ("invalid_top_k", ValueError),
     ],
 )
 def test_cli_rejects_inputs_before_tracking(
@@ -313,13 +461,19 @@ def test_cli_rejects_inputs_before_tracking(
     else:
         config_path = tmp_path / "recipe.yaml"
         values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
-        values["model"]["moe"] = {"num_experts": 2, "expert_hidden_dim": 16}
+        values["model"]["moe"] = {
+            "num_experts": 2,
+            "expert_hidden_dim": 16,
+            "top_k": 3,
+        }
         config_path.write_text(
             data=yaml.safe_dump(data=values), encoding="utf-8"
         )
     result = CliRunner().invoke(app=app, args=arguments)
     assert result.exit_code != 0
     assert isinstance(result.exception, exception)
+    if failure == "invalid_top_k":
+        assert "top_k must not exceed num_experts" in str(result.exception)
     assert not (tmp_path / "tracking" / "mlflow.db").exists()
     if failure == "checkpoint":
         assert checkpoint.read_bytes() == b"preserve me"

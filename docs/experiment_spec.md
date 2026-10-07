@@ -11,10 +11,12 @@ guess. Completed-stage sections describe current contracts, not decision history
 
 **Implemented:** validated configuration, dense ViT, data preparation/loading,
 Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration, top-1 routing, independent experts and capacity-limited
-MoE FFN dispatch exist; MoE model integration is not implemented.
-The stateless per-layer load-balancing loss exists; training-loss composition
-remains S6.2.
+check. MoE configuration, parameterized top-k routing, independent experts and capacity-limited
+MoE FFN dispatch exist and are integrated into ViT and the training CLI.
+MoE training composes cross-entropy with the weighted mean of per-layer
+load-balancing losses; validation/test remain classification-only.
+Explicit per-layer routing-metric collection exists; S6.4's approved logging
+contract is below. Routing supports every configured 1 <= top_k <= num_experts.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -82,6 +84,23 @@ Tracked [recipes](../configs/) include baseline settings and seed 1 in
 [dense.yaml](../configs/dense.yaml). Numbers come from YAML; dataset/split/checkpoint/
 tracking/repository paths are explicit CLI/Task inputs, not recipes or environment overrides.
 
+S6.6 adds complete explicit [moe2.yaml](../configs/moe2.yaml),
+[moe4.yaml](../configs/moe4.yaml) and [moe8.yaml](../configs/moe8.yaml) recipes.
+They differ from the dense baseline only in `name` and `model.moe`: two/four/eight
+experts, width 768, top-k 1, capacity factor 1.25 and auxiliary weight 0.01.
+Seed 1 and all shared model, data, optimization and runtime settings remain
+identical, including CPU, 200 epochs and no batch caps.
+
+S6.7 adds complete explicit [moe4_matched.yaml](../configs/moe4_matched.yaml)
+and [moe4_top2.yaml](../configs/moe4_top2.yaml) recipes with the same shared
+baseline settings, capacity factor 1.25 and auxiliary weight 0.01. Both use
+four experts: matched uses width 192/top-k 1; top-2 uses width 768/top-k 2.
+Dense-reference `ffn_hidden_dim` remains 768 in both. Expert linear-weight
+ratios to dense are 1x total/0.25x nominal active for matched and 4x total/2x
+nominal active for top-2, excluding biases/routers and capacity dropping.
+Whole-model parameter counts are 2,719,036 and 8,041,276, respectively;
+matched is only approximately parameter-matched once biases/routers are included.
+
 `load_config(path: Path) -> ExperimentConfig` reads UTF-8 YAML safely and requires
 a top-level mapping. Partial recipes use schema defaults. Duplicate keys at any
 depth, merge-key inheritance, includes and arbitrary Python-object construction
@@ -135,7 +154,8 @@ output = y + ffn(norm2(y))
 The independent LayerNorms normalize D with `eps=1e-5`, learnable scale/bias.
 The block forwards attention settings; its `dropout` controls attention output,
 not the independently configured FFN. Components own dropout. No internal FFN
-selection/registry, extra dropout, final norm, classifier or auxiliary collection.
+selection/registry, extra dropout, final norm or classifier. Ordinary forward
+does not collect auxiliary loss.
 
 ### Embedding and ViT
 
@@ -153,13 +173,105 @@ selection/registry, extra dropout, final norm, classifier or auxiliary collectio
   start at zero and remain learnable.
 - `ViT(*, image_size: int, patch_size: int, in_channels: int, num_classes: int,
   d_model: int, num_layers: int, num_heads: int, ffn_hidden_dim: int,
-  dropout: float, attention_dropout: float, cls_init_std: float)` assembles
-  embedding, independent blocks with DenseFFNs, final default LayerNorm,
+  dropout: float, attention_dropout: float, cls_init_std: float,
+  num_experts: int | None = None, expert_hidden_dim: int | None = None,
+  capacity_factor: float | None = None, top_k: int = 1)` assembles
+  embedding, independent blocks, final default LayerNorm,
   CLS selection and a biased classifier. It maps images to raw logits `(B, N)`,
   `N=num_classes`; embedding errors propagate. Preserve component/default
   classifier initialization without reinitializing the model. No softmax,
-  config-to-model factory or MoE settings in this constructor. Dense/MoE
-  selection remains S6.1.
+  config-to-model factory or configuration object is used.
+  All three optional MoE settings omitted or `None` select DenseFFNs with
+  the existing dense initialization order. All three supplied select fresh
+  MoEFFNs in every block; partial combinations raise `ValueError`.
+  `top_k` selects the number of experts per token and defaults to one.
+  Experts use `expert_hidden_dim`; `ffn_hidden_dim` remains the dense-reference
+  width and does not set expert width. Both FFN variants use the shared dropout.
+  Orchestration extracts these primitive settings from validated configuration
+  and passes the configured `top_k`, supporting `1 <= top_k <= num_experts`.
+  Ordinary forward returns logits only and computes no auxiliary loss.
+
+### Explicit auxiliary-forward path
+
+`MoEFFN.forward_with_aux_loss(x)` returns transformed `(B, L, D)` tokens and
+the scalar pre-capacity balancing loss from the same router execution.
+`TransformerBlock.forward_with_aux_loss(x)` returns residual-updated tokens
+and that scalar, or `None` for a dense FFN.
+`ViT.forward_with_aux_loss(x)` returns logits `(B, N)` and the unweighted
+mean of the MoE-layer losses, or `None` when there are no MoE layers.
+All ordinary forwards remain tensor-only. Shared implementation preserves
+dispatch/backbone behavior and executes each router/expert only once.
+Losses travel through explicit return values; no hooks, cached losses,
+retained routing state or detached training-loss tensors are used.
+
+### Explicit routing-metrics path (S6.3)
+
+`MoEFFN.forward_with_metrics(x)` returns transformed `(B, L, D)` tokens,
+the differentiable unweighted scalar auxiliary loss, and a frozen
+`RoutingMetrics` dataclass. Router execution and capacity selection happen
+once, shared with the output computation. Metrics contain detached tensors on
+the input device; no routing state is retained on modules.
+`TransformerBlock.forward_with_metrics(x)` returns residual-updated tokens,
+the auxiliary loss and metrics, with both latter values `None` for dense FFNs.
+`ViT.forward_with_metrics(x)` returns logits, the differentiable unweighted
+mean auxiliary loss (or `None` for dense models), and a dictionary of metrics
+keyed by zero-based MoE block index (empty for dense models).
+Ordinary and auxiliary-only forward interfaces remain unchanged.
+
+For top-k routing over all `T = B * L` tokens, including CLS, with K=top_k:
+
+| Field | Shape/type | Definition |
+| --- | --- | --- |
+| `expert_fraction` | float `(E,)` | Pre-capacity assignment counts divided by K * T, including overflow. |
+| `mean_router_prob` | float `(E,)` | Mean full softmax probability per expert over all tokens. |
+| `router_entropy` | float scalar | Mean per-token `-sum_i(p_i * log(p_i))`, in natural-log units; zero probabilities contribute zero. |
+| `tokens_dropped` | int64 scalar | Number of tokens with no retained assignment after dispatch. |
+| `capacity_overflow` | int64 `(E,)` | Number of assignments actually rejected per expert; sums to tokens_dropped for top-1. |
+| `aux_loss` | float scalar | Detached, unweighted pre-capacity balancing loss. |
+| `token_count` | Python int | T, for subsequent token-weighted aggregation. |
+| `capacity` | Python int | Per-expert assignment capacity `ceil(K * T / E * capacity_factor)`. |
+
+The differentiable auxiliary return is separate from its detached metric.
+Metrics are opt-in in both train and eval modes, including when the configured
+auxiliary weight is zero; S6.3 does not change the training objective or logging.
+Empty MoE inputs are rejected, as on the auxiliary-only path.
+S6.4's approved logging contract follows below.
+For K>1, a token may retain only some selected assignments. Rejected-assignment
+counts can therefore exceed the fully dropped-token count. Mean probabilities
+and entropy still use the full softmax distribution over T tokens.
+
+### Routing-metric logging (S6.4)
+
+Classification steps collect metrics from the same forward as their logits,
+in training, validation and explicitly invoked test evaluation. Ordinary
+training still never evaluates the official test set. Dense steps retain
+ordinary forward and emit no routing metrics. No new configuration is needed.
+
+Log epoch-only scalars through Lightning's native MLflow logger:
+`{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}` appended for
+`expert_fraction`, `mean_router_prob` and `capacity_overflow` entries.
+Stage is `train`, `val` or `test`; block and expert indices are zero-based.
+For example, `train_moe_layer_0_expert_fraction_expert_0` and
+`val_moe_layer_1_tokens_dropped`.
+
+- `expert_fraction`, `mean_router_prob`, `router_entropy` and per-layer
+  `aux_loss` use epoch means weighted by each forward's `token_count`.
+  Include CLS and overflow tokens in that denominator.
+- `tokens_dropped` and per-expert `capacity_overflow` use epoch sums:
+  they remain counts, not rates or batch means.
+- Per-layer `aux_loss` is detached and unweighted. Its epoch mean averages
+  forward-level balancing losses, not a loss recomputed from pooled epoch
+  assignment fractions and probabilities.
+- Lightning resets aggregation between epochs and keeps stages independent.
+  Token-count and capacity metadata are not additional logged metrics.
+
+Diagnostics are collected even when `aux_loss_weight=0` and during evaluation.
+This supersedes S6.2's zero-weight auxiliary-computation bypass: the metrics
+path computes an auxiliary loss, but only positive-weight training adds its
+differentiable layer mean to the objective. Validation/test and zero-weight
+training remain classification-only. Existing classification metric names and
+sample weighting, including enabled training's `train_aux_loss`, are unchanged.
+Routers and experts execute once per step; no routing state is cached.
 
 ### Dense parameter accounting
 
@@ -284,15 +396,27 @@ automatic split generation or evaluation.
 `classification_loss(*, logits: Float[Tensor, "B N"], targets: Int[Tensor, "B"])
 -> Float[Tensor, ""]` takes raw logits and int64 indices in `[0, N)`, returning
 differentiable scalar batch-mean cross-entropy without prior softmax, class weights
-or label smoothing. MoE auxiliary composition remains S6.2, using the approved
-mean of per-layer balancing losses; no unused auxiliary argument.
+or label smoothing.
 
 `ClassificationModule(*, model: ViT, lr: float, weight_decay: float,
-betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float)`
+betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float,
+aux_loss_weight: float = 0.0)`
 wraps an explicitly constructed ViT. `forward(x)` maps images `(B, C, IH, IW)`
 to raw logits `(B, N)`. Train/validation/test steps accept tuple or default-collated
 list batches of images and int64 labels `(B,)`, plus Lightning's batch index.
 One private helper returns scalar mean loss without detaching it.
+
+The entry point passes the configured MoE auxiliary weight (default 0.01),
+or zero for dense training. MoE steps use the explicit metrics
+forward; positive weight enables the training objective
+`train_loss = cross_entropy + aux_loss_weight *
+mean(layer_aux_losses)`. Apply the weight once, not in the model or each layer.
+Zero-weight MoE training computes diagnostics but does not add balancing loss.
+Dense training remains classification-only and uses ordinary forward.
+Validation/test report cross-entropy regardless of auxiliary weight.
+Enabled MoE training additionally logs `train_classification_loss` and
+`train_aux_loss` (the unweighted layer mean), using the same batch-size-weighted
+epoch aggregation as total loss. Per-layer routing metrics follow S6.4 above.
 
 Log epoch-only `train_loss`, `train_accuracy`, `val_loss`, `val_accuracy`,
 `test_loss`, `test_accuracy`. Loss is batch-size-weighted so every example has
@@ -344,7 +468,12 @@ The Typer module [training.entrypoint](../src/moe_experiments/training/entrypoin
 requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
 `--artifact-root`, `--experiment-name`, `--repository`. It:
 
-- Takes numerical settings only from YAML and rejects MoE recipes until integration.
+- Takes numerical settings only from YAML and constructs dense or top-k MoE
+  FFNs in every block, supporting every validated `1 <= top_k <= num_experts`.
+  Invalid top-k values are rejected during configuration validation, before
+  execution or tracking. MoE training applies the configured auxiliary weight;
+  zero disables its objective contribution, not routing diagnostics or their
+  auxiliary-loss computation. Validation/test loss remains cross-entropy.
 - Verifies prepared data and the persisted split without downloading/generating it.
 - Checks device availability and output safety before creating an MLflow run.
   Rejects existing paths, including symlinks; requires `.ckpt` without filename
@@ -406,7 +535,8 @@ dictionaries through a native recursive alias.
   Trainer cadence, not a guarantee of one record per optimizer update.
   Automatic checkpoint logging is disabled.
 
-Checkpoint artifacts, MoE metrics and official-test logging remain future work.
+MoE metric logging follows S6.4 above. Checkpoint artifacts and the
+official-test evaluation entry point remain future work.
 
 ### Pipeline and local artifact contract
 
@@ -539,14 +669,14 @@ routing or combination logic. Registration, device movement, train/eval
 propagation and state dictionaries use standard PyTorch module behavior.
 
 `MoEFFN(*, d_model: int, num_experts: int, expert_hidden_dim: int,
-dropout: float, capacity_factor: float)` registers `router: Top1Router` and
-`experts: ExpertBank`.
+dropout: float, capacity_factor: float, top_k: int = 1)` registers a router and
+`experts: ExpertBank`. Top-1 uses `Top1Router`; larger K uses `TopKRouter`.
 `forward(x=...)` maps already-normalized `(B, L, D)` tokens to a single tensor
-of the same shape. Flatten `T = B * L` tokens, gather each expert's selected
+of the same shape. For top-1, flatten `T = B * L` tokens, gather each expert's selected
 tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
 selected probabilities and scatter back into original token order. Skip
 experts with no assignments. Noncontiguous inputs are supported. Width errors
-propagate from the router. The module adds no normalization, residual,
+propagate from the router. Ordinary forward adds no normalization, residual,
 auxiliary loss, metrics or retained routing state. Expert dropout follows the
 existing FFN contract.
 
@@ -569,10 +699,47 @@ Initially, routing has no added noise in training or evaluation. The owner
 intends to implement noisy routing in a future, separately approved step;
 its distribution, magnitude and train/evaluation policy remain undecided.
 
+### Approved parameterized top-k contract (S6.5)
+
+Support every validated `1 <= K = top_k <= E = num_experts`, not only top-2.
+The top-1 formulas and public `Top1Router` interface above remain unchanged.
+`TopKRouter(*, d_model: int, num_experts: int, top_k: int)` uses the same biased
+linear projection and default initialization. Its `forward(x=...)` returns full
+softmax probabilities `(B, L, E)`, selected int64 indices `(B, L, K)` and raw
+selected probabilities `(B, L, K)`. Select distinct experts in descending
+probability order; exact ties favor lower expert indices. Width errors propagate
+as for top-1. There is no noise, normalization or retained routing state.
+
+The FFN output for token t is
+`sum_{i in retained selected experts(t)} p[t, i] * Expert_i(x[t])`.
+Use raw softmax gates with no renormalization before or after capacity filtering.
+With identical experts and no dropping this is `sum_selected(p) * DenseFFN(x)`;
+at K=E it equals DenseFFN(x). Task gradients flow through retained gates and
+expert outputs, not discrete selection or capacity ranking.
+
+Per-expert capacity is `C = ceil(K * T / E * capacity_factor)` assignments in
+both training and evaluation. Pool all selection ranks for each expert and
+retain highest raw probabilities, breaking exact ties by earliest flattened
+batch/token position. Accept or reject each assignment independently; do not
+reserve capacity for first choices, reroute rejected assignments or normalize
+surviving gates. Execute an expert once for its retained tokens. A token with
+some retained assignments receives their weighted sum; a token with none
+receives zero FFN output. A capacity factor at least E/K ensures C>=T and no
+dropping. Preserve original token order and support noncontiguous inputs.
+
+For balancing and expert fractions, count all requested assignments before
+capacity filtering, including overflow, and divide by K*T. Mean router
+probabilities remain averages over T tokens. The loss is
+`E * sum_i(f_i * P_i)`; balanced fractions give one for every K. Counts are
+discrete and gradients flow only through probabilities. At K=E, every expert
+has fraction 1/E, so the auxiliary loss is identically one and its router
+gradient is zero. Task-loss gradients are tested independently.
+
 `load_balancing_loss(*, router_probabilities, expert_indices)` receives the
 router's original softmax probabilities `(B, L, E)` and corresponding int64
-top-1 indices `(B, L)`. It returns a scalar `E * sum_i(f_i * P_i)`, where
-`f_i` is the selected-token fraction and `P_i` the mean probability for expert
+top-1 indices `(B, L)` or top-k indices `(B, L, K)`. It returns a scalar
+`E * sum_i(f_i * P_i)`, where
+`f_i` is the requested-assignment fraction and `P_i` the mean probability for expert
 i, both computed over all `T = B * L` tokens before capacity filtering.
 Overflow tokens remain included. Counts are discrete; gradients flow only
 through probabilities. Empty inputs and incompatible token shapes are
@@ -582,15 +749,11 @@ the device so invalid MPS scatter indices cannot fail asynchronously at shutdown
 
 For the training objective, average the per-layer losses across MoE layers
 and apply `aux_loss_weight` once to that mean. This aggregation keeps the
-coefficient's scale independent of model depth. S6.2 implements composition
-with classification loss; S5.5 adds no averaging wrapper or training wiring.
+coefficient's scale independent of model depth. The explicit ViT auxiliary
+path performs the mean; ClassificationModule applies the configured weight.
 Balanced fractions and probabilities give a per-layer loss of one. Balance
 loss gradients are tested separately from task-loss gradients, including
 router gradients from overflow tokens.
-
-Additional decisions remain open at their Plan gates:
-
-- S6.5: top-2 gate weighting/normalization and capacity accounting.
 
 Required sanity checks: approved-formula identical-expert output, selected/unselected
 expert task-loss gradients, approved-source router gradients, token order and a simple

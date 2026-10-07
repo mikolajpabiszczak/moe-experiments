@@ -20,14 +20,18 @@ from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import JsonValue, build_mlflow_logger
+from tests.models.test_vit import make_small_moe_vit
 from tests.training.conftest import (
     loader_advisory,
     make_loader,
     make_trainer,
 )
+from tests.training.test_module import make_balanced_loss_module
 
 _REPOSITORY_PATH: Path = Path(__file__).resolve().parents[2]
 _SQLALCHEMY_DEPRECATION: str = (
@@ -268,6 +272,10 @@ def test_config_artifact_and_explicit_storage(
     )
     logger.finalize(status="success")
     assert client.get_run(run_id=run_id).info.status == "FINISHED"
+    assert not any(
+        "_moe_layer_" in name
+        for name in client.get_run(run_id=run_id).data.metrics
+    )
 
 
 def test_git_provenance_matches_read_only_git(
@@ -439,6 +447,252 @@ def test_fit_logs_reference_metrics_and_actual_learning_rates(
     assert {
         artifact.path for artifact in client.list_artifacts(run_id=run_id)
     } == {"config"}
+
+
+class RoutingTrackingReference(Callback):
+    def __init__(self, *, top_k: int = 1) -> None:
+        self.top_k = top_k
+        self.expected: dict[str, dict[int, list[tuple[float, int]]]] = {}
+
+    def _prepare(
+        self,
+        *,
+        module: LightningModule,
+        batch: Sequence[Tensor],
+        stage: Literal["train", "val", "test"],
+        epoch: int,
+        batch_idx: int,
+    ) -> None:
+        assert isinstance(module, ClassificationModule)
+        # Real routers with constant logits give independent, hand-calculated
+        # distributions; vary them across batches, layers, stages and epochs.
+        presets = (
+            (0.6, 0.3, 0.1),
+            (0.2, 0.3, 0.5),
+            (0.1, 0.7, 0.2),
+        )
+        tokens = batch[0].shape[0] * 5  # Four patches plus CLS per image.
+        capacity = math.ceil(self.top_k * tokens * 0.75 / 3)
+        stage_offset = {"train": 0, "val": 1, "test": 2}[stage]
+        for layer, block in enumerate(module.model.blocks):
+            assert isinstance(block, TransformerBlock)
+            assert isinstance(block.ffn, MoEFFN)
+            probabilities = presets[
+                (layer + stage_offset + epoch + batch_idx) % 3
+            ]
+            selected = sorted(
+                range(3), key=lambda expert: -probabilities[expert]
+            )[: self.top_k]
+            with torch.no_grad():
+                block.ffn.router.proj.weight.zero_()
+                block.ffn.router.proj.bias.copy_(
+                    other=torch.tensor(
+                        data=probabilities,
+                        device=block.ffn.router.proj.bias.device,
+                    ).log()
+                )
+            prefix = f"{stage}_moe_layer_{layer}_"
+            values = {
+                f"{prefix}router_entropy": (
+                    -sum(p * math.log(p) for p in probabilities),
+                    tokens,
+                ),
+                f"{prefix}aux_loss": (
+                    3
+                    * sum(probabilities[expert] for expert in selected)
+                    / self.top_k,
+                    tokens,
+                ),
+                f"{prefix}tokens_dropped": (
+                    float(max(0, tokens - capacity)),
+                    1,
+                ),
+            }
+            for expert, probability in enumerate(probabilities):
+                values.update(
+                    {
+                        f"{prefix}expert_fraction_expert_{expert}": (
+                            float(expert in selected) / self.top_k,
+                            tokens,
+                        ),
+                        f"{prefix}mean_router_prob_expert_{expert}": (
+                            probability,
+                            tokens,
+                        ),
+                        f"{prefix}capacity_overflow_expert_{expert}": (
+                            float(
+                                max(0, tokens - capacity)
+                                if expert in selected
+                                else 0
+                            ),
+                            1,
+                        ),
+                    }
+                )
+            for name, value in values.items():
+                by_epoch = self.expected.setdefault(name, {})
+                by_epoch.setdefault(epoch, []).append(value)
+
+    @override
+    def on_train_batch_start(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Sequence[Tensor],
+        batch_idx: int,
+    ) -> None:
+        self._prepare(
+            module=pl_module,
+            batch=batch,
+            stage="train",
+            epoch=trainer.current_epoch,
+            batch_idx=batch_idx,
+        )
+
+    @override
+    def on_validation_batch_start(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Sequence[Tensor],
+        batch_idx: int,
+        dataloader_idx: int = 0,
+    ) -> None:
+        self._prepare(
+            module=pl_module,
+            batch=batch,
+            stage="val",
+            epoch=trainer.current_epoch,
+            batch_idx=batch_idx,
+        )
+
+    @override
+    def on_test_batch_start(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        batch: Sequence[Tensor],
+        batch_idx: int,
+        dataloader_idx: int = 0,
+    ) -> None:
+        self._prepare(
+            module=pl_module,
+            batch=batch,
+            stage="test",
+            epoch=trainer.current_epoch,
+            batch_idx=batch_idx,
+        )
+
+
+@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.2])
+@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
+def test_moe_epoch_metrics_round_trip_through_sqlite(
+    device: torch.device,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    weight: float,
+    top_k: int,
+) -> None:
+    torch.manual_seed(seed=4)
+    module = make_balanced_loss_module(device=device, weight=weight, lr=1e-30)
+    if top_k != 1:
+        module.model = make_small_moe_vit(device=device, top_k=top_k)
+    reference = RoutingTrackingReference(top_k=top_k)
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    run_id = get_run_id(logger=logger)
+    trainer = make_trainer(
+        device=device,
+        tmp_path=tmp_path,
+        epochs=2,
+        callbacks=[reference],
+        logger=logger,
+        log_every_n_steps=1,
+    )
+    train_loader = make_loader(device=device, labels=[0, 1, 2, 0, 1])
+    val_loader = make_loader(device=device, labels=[2, 1, 0, 2])
+    with loader_advisory(stage="train"):
+        trainer.fit(
+            model=module,
+            train_dataloaders=train_loader,
+            val_dataloaders=val_loader,
+        )
+    # Fit must not emit test-stage metrics.
+    assert not any(
+        name.startswith("test_")
+        for name in logger.experiment.get_run(run_id=run_id).data.metrics
+    )
+    with loader_advisory(stage="test"):
+        trainer.test(
+            model=module,
+            dataloaders=make_loader(
+                device=device, labels=[1, 2, 0, 1, 2, 0, 1]
+            ),
+            verbose=False,
+        )
+
+    # Reopen storage with a fresh client, not Lightning's callback caches.
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
+    )
+    run = client.get_run(run_id=run_id)
+    routing_names = {
+        name for name in run.data.metrics if "_moe_layer_" in name
+    }
+    assert routing_names == set(reference.expected)
+    assert len(routing_names) == 3 * 2 * (3 * 3 + 3)
+    for name, epochs in reference.expected.items():
+        history = client.get_metric_history(run_id=run_id, key=name)
+        assert len(history) == len(epochs)
+        expected: list[float] = []
+        for samples in epochs.values():
+            total = math.fsum(value * count for value, count in samples)
+            is_count = "tokens_dropped" in name or "capacity_overflow" in name
+            expected.append(
+                total
+                if is_count
+                else total / sum(count for _, count in samples)
+            )
+        torch.testing.assert_close(
+            actual=torch.tensor(
+                data=[item.value for item in history], device=device
+            ),
+            expected=torch.tensor(data=expected, device=device),
+        )
+        if name.startswith(("train_", "val_")):
+            assert history[0].step < history[1].step
+    for stage in ("train", "val", "test"):
+        assert f"{stage}_loss" in run.data.metrics
+        assert f"{stage}_accuracy" in run.data.metrics
+    assert ("train_aux_loss" in run.data.metrics) == (weight > 0.0)
+    assert ("train_classification_loss" in run.data.metrics) == (weight > 0.0)
+    assert not {"val_aux_loss", "test_aux_loss"} & run.data.metrics.keys()
+
+
+@pytest.mark.parametrize(argnames="stage", argvalues=["val", "test"])
+def test_dense_evaluation_logs_only_classification_to_sqlite(
+    module: ClassificationModule,
+    device: torch.device,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    stage: Literal["val", "test"],
+) -> None:
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    trainer = make_trainer(device=device, tmp_path=tmp_path, logger=logger)
+    loader = make_loader(device=device, labels=[0, 1, 2, 1])
+    with loader_advisory(stage=stage):
+        if stage == "val":
+            trainer.validate(model=module, dataloaders=loader, verbose=False)
+        else:
+            trainer.test(model=module, dataloaders=loader, verbose=False)
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
+    )
+    run = client.get_run(run_id=get_run_id(logger=logger))
+    assert set(run.data.metrics) == {
+        f"{stage}_loss",
+        f"{stage}_accuracy",
+        "epoch",
+    }
 
 
 def test_training_error_marks_run_failed(

@@ -5,9 +5,12 @@ Mixture-of-Experts (MoE) variants on CIFAR-100, using PyTorch, Lightning and MLf
 Only the Transformer FFN slot changes between compared architectures.
 
 **Current status:** the dense model, data pipeline, training CLI and local
-tracking work, including a bounded real-data smoke check. MoE integration,
-best-validation checkpoint selection and final official-test evaluation are
-not implemented yet.
+tracking work, including a bounded real-data smoke check. Parameterized top-k
+MoE is integrated into the model and training CLI, with training-only
+auxiliary-loss composition and per-layer routing metrics logged to MLflow.
+All five MoE comparison recipes are available, including matched-parameter
+and top-2 variants. Best-validation checkpoint selection and final
+official-test evaluation are not implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -45,6 +48,27 @@ Hooks include quality/secret checks and a commit-message check for
 Recipes live in [configs/](configs/). [dense.yaml](configs/dense.yaml) lists the
 baseline defaults: a 2,710,948-parameter ViT, batch size 128 and 200 epochs.
 [dense_smoke.yaml](configs/dense_smoke.yaml) is explicitly bounded for smoke use.
+
+The top-1 comparison recipes [moe2.yaml](configs/moe2.yaml),
+[moe4.yaml](configs/moe4.yaml) and [moe8.yaml](configs/moe8.yaml) use two,
+four and eight experts per block, respectively. Each expert has hidden width
+768; capacity factor is 1.25 and auxiliary-loss weight is 0.01. All shared
+settings match the dense baseline, including seed 1, CPU and the full 200-epoch
+budget. These are not smoke recipes. Total expert linear weights are 2x/4x/8x
+the dense FFN weights, while nominal selected expert weights per token are 1x;
+these ratios exclude biases, routers, shared attention and capacity dropping.
+
+[moe4_matched.yaml](configs/moe4_matched.yaml) uses four width-192 experts with
+top-k 1: total expert linear weights match dense exactly, but nominal selected
+expert weights per token are only 0.25x. Its 2,719,036 whole-model parameters
+slightly exceed dense because of expert biases and the router.
+[moe4_top2.yaml](configs/moe4_top2.yaml) uses four width-768 experts with top-k 2:
+total expert linear weights are 4x dense and nominal selected weights are 2x.
+It has the same 8,041,276 parameters as top-1 `moe4`; top-k changes dispatch,
+not stored parameters. Both recipes retain the same capacity factor,
+auxiliary-loss weight and shared baseline settings above. Dense-reference
+`ffn_hidden_dim` stays 768; `expert_hidden_dim` sets the actual expert width.
+The same weight-ratio caveats apply, and neither recipe is bounded for smoke use.
 
 - Each recipe requires `name` and a run `seed`. The independent
   `data.split_seed=42` fixes the shared 45,000/5,000 train/validation partition.
@@ -123,8 +147,43 @@ Task verifies prepared data without downloading and creates/refreshes the explic
 split. It declares stage dependencies, inputs and checkpoint output; checksums
 skip unchanged successful work. Training seeds before model initialization and
 uses the YAML device, precision, budget, accumulation, clipping and logging cadence.
-It does not construct or evaluate the official-test dataset. MoE recipes fail
-explicitly until integration is implemented.
+It does not construct or evaluate the official-test dataset. A non-null
+`model.moe` constructs independent MoE FFNs in every block using the
+configured expert count, expert width, capacity factor and `top_k`.
+Every `1 <= top_k <= num_experts` is supported. Selected expert outputs use
+raw softmax gates without renormalization, including after overflow.
+Per-expert capacity is `ceil(top_k * T / num_experts * capacity_factor)`,
+where T is the batch's token count including CLS. All selection ranks compete
+for that capacity by raw probability; ties favor the earliest token position.
+Rejected assignments contribute zero without rerouting. MoE training minimizes
+cross-entropy plus `aux_loss_weight` times the **mean** per-layer balancing loss,
+including pre-capacity assignments for dropped tokens. Zero weight keeps the
+objective classification-only; routing diagnostics are still computed.
+Validation/test loss remains cross-entropy.
+Enabled MoE training logs `train_classification_loss` and unweighted
+`train_aux_loss` alongside the combined `train_loss`; dense/zero-weight
+classification metric names remain unchanged. All classification loss metrics
+use sample-weighted epoch aggregation.
+The ordinary model forward still returns logits only; the explicit
+`forward_with_aux_loss` path returns logits and the unweighted mean loss
+without cached routing state. When reconstructing a training module for
+checkpoint loading, pass the recipe's auxiliary weight along with its other
+explicit training settings. Resume remains unsupported by the CLI.
+MoE train/validation steps and explicitly invoked test steps log all six
+per-layer routing metrics from the same forward as their logits. Epoch-only
+names use `{stage}_moe_layer_{block}_{metric}`, appending `_expert_{i}` for
+`expert_fraction`, `mean_router_prob` and `capacity_overflow`. Block/expert
+indices start at zero; stages are `train`, `val` and `test`.
+Fractions, mean probabilities, natural-log entropy and unweighted per-layer
+auxiliary loss use token-weighted epoch means, including CLS and overflow.
+Dropped tokens and per-expert capacity overflow use epoch sums (counts, not
+rates). Expert fractions divide pre-capacity assignment counts by `top_k * T`,
+keeping balanced auxiliary loss at one for every top-k. A dropped token has
+no surviving assignment; capacity overflow counts rejected assignments,
+so its sum can exceed the dropped-token count when top-k is greater than one.
+Zero auxiliary weight still logs these diagnostics; dense steps emit
+none. Ordinary training does not evaluate the official test set.
+Running the full comparison experiments remains future work.
 
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change

@@ -1,16 +1,20 @@
 import math
-from typing import override
+from typing import Final, override
 
 import torch
-from jaxtyping import Float
+from jaxtyping import Float, Int
 from torch import Tensor, nn
 
+from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.experts import ExpertBank
-from moe_experiments.models.router import Top1Router
+from moe_experiments.models.load_balancing import load_balancing_loss
+from moe_experiments.models.router import Top1Router, TopKRouter
+
+_EXPERT_SHAPE: Final[str] = "E"
 
 
 class MoEFFN(nn.Module):
-    """Transform tokens with raw-gated top-1 experts and per-expert capacity.
+    """Transform tokens with raw-gated top-k experts and per-expert capacity.
 
     Args:
         d_model: Positive input and output embedding width from validated
@@ -22,8 +26,11 @@ class MoEFFN(nn.Module):
         dropout: Probability in [0, 1] from validated configuration, applied
             by each expert after GELU and after its output linear map.
         capacity_factor: Positive finite multiplier from validated
-            configuration for capacity ceil(B * L / num_experts * factor).
-            Applied in both training and evaluation.
+            configuration for capacity
+            ceil(top_k * B * L / num_experts * factor), applied in both
+            training and evaluation.
+        top_k: Expert selection count in [1, num_experts] from validated
+            configuration.
     """
 
     def __init__(
@@ -34,10 +41,18 @@ class MoEFFN(nn.Module):
         expert_hidden_dim: int,
         dropout: float,
         capacity_factor: float,
+        top_k: int = 1,
     ) -> None:
         super().__init__()
         self.capacity_factor = capacity_factor
-        self.router = Top1Router(d_model=d_model, num_experts=num_experts)
+        self.top_k = top_k
+        self.router = (
+            Top1Router(d_model=d_model, num_experts=num_experts)
+            if top_k == 1
+            else TopKRouter(
+                d_model=d_model, num_experts=num_experts, top_k=top_k
+            )
+        )
         self.experts = ExpertBank(
             d_model=d_model,
             num_experts=num_experts,
@@ -47,7 +62,7 @@ class MoEFFN(nn.Module):
 
     @override
     def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:
-        """Return each selected expert's output weighted by its raw gate.
+        """Return the sum of retained expert outputs weighted by raw gates.
 
         Args:
             x: Already-normalized floating-point tokens shaped (B, L, D),
@@ -55,31 +70,150 @@ class MoEFFN(nn.Module):
 
         Returns:
             Transformed tokens shaped (B, L, D) in original token order.
-            Each expert retains at most ceil(B * L / num_experts *
-            capacity_factor) tokens, prioritizing highest raw gates and then
-            earliest token positions on exact ties. Overflow returns zero.
+            Each expert retains at most ceil(top_k * B * L / num_experts *
+            capacity_factor) assignments, prioritizing highest raw gates
+            across all choices and then earliest token positions on ties.
+            Rejected assignments contribute zero, without rerouting.
             No normalization, residual or auxiliary loss is added.
 
         Raises:
             ValueError: If the input embedding width differs from d_model.
         """
         _, indices, gates = self.router(x=x)
+        output, _, _, _ = self._dispatch(
+            x=x, expert_indices=indices, gates=gates, with_metrics=False
+        )
+        return output
+
+    def forward_with_aux_loss(
+        self, x: Float[Tensor, "B L D"]
+    ) -> tuple[Float[Tensor, "B L D"], Float[Tensor, ""]]:
+        """Return transformed tokens and pre-capacity load-balancing loss.
+
+        Args:
+            x: Already-normalized tokens shaped (B, L, D), with D=d_model.
+
+        Returns:
+            Tokens shaped (B, L, D) and an unweighted scalar balancing loss.
+            Both use the same router execution; overflow remains in the loss.
+            Gradients through the loss flow through router probabilities.
+
+        Raises:
+            ValueError: If embedding width differs from d_model or input is
+                empty.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        probabilities, indices, gates = self.router(x=x)
+        output, _, _, _ = self._dispatch(
+            x=x, expert_indices=indices, gates=gates, with_metrics=False
+        )
+        auxiliary = load_balancing_loss(
+            router_probabilities=probabilities, expert_indices=indices
+        )
+        return output, auxiliary
+
+    def forward_with_metrics(
+        self, x: Float[Tensor, "B L D"]
+    ) -> tuple[Float[Tensor, "B L D"], Float[Tensor, ""], RoutingMetrics]:
+        """Return tokens, differentiable auxiliary loss and routing metrics.
+
+        Args:
+            x: Already-normalized tokens shaped (B, L, D), with D=d_model.
+
+        Returns:
+            Tokens shaped (B, L, D), the unweighted scalar balancing loss
+            and detached metrics from the same router and dispatch execution.
+            Fractions, probabilities, entropy and loss include overflow;
+            rejection counts come from actual capacity filtering.
+
+        Raises:
+            ValueError: If embedding width differs from d_model or input is
+                empty.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        probabilities, indices, gates = self.router(x=x)
+        auxiliary = load_balancing_loss(
+            router_probabilities=probabilities, expert_indices=indices
+        )
+        output, capacity, overflow, dropped = self._dispatch(
+            x=x, expert_indices=indices, gates=gates, with_metrics=True
+        )
+        assert overflow is not None
+        assert dropped is not None
+        probabilities = probabilities.detach()
+        fractions = torch.stack(
+            tensors=[
+                (indices == index).to(dtype=probabilities.dtype).mean()
+                for index in range(len(self.experts))
+            ]
+        )  # (E,)
+        # Replace only log(0)'s input: zero probabilities contribute zero.
+        log_probabilities = torch.where(
+            condition=probabilities > 0, input=probabilities, other=1.0
+        ).log()
+        entropy = -(probabilities * log_probabilities).sum(dim=-1).mean()
+        metrics = RoutingMetrics(
+            expert_fraction=fractions,
+            mean_router_prob=probabilities.mean(dim=(0, 1)),  # (E,)
+            router_entropy=entropy,
+            tokens_dropped=dropped,
+            capacity_overflow=overflow,
+            aux_loss=auxiliary.detach(),
+            token_count=x.shape[0] * x.shape[1],
+            capacity=capacity,
+        )
+        return output, auxiliary, metrics
+
+    def _dispatch(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        expert_indices: Int[Tensor, "B L"] | Int[Tensor, "B L K"],
+        gates: Float[Tensor, "B L"] | Float[Tensor, "B L K"],
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"],
+        int,
+        Int[Tensor, _EXPERT_SHAPE] | None,
+        Int[Tensor, ""] | None,
+    ]:
         tokens = x.reshape(shape=(-1, x.shape[-1]))  # (T, D), T = B * L
-        indices = indices.reshape(shape=(-1,))  # (T,)
-        gates = gates.reshape(shape=(-1,))  # (T,)
+        indices = expert_indices.reshape(shape=(-1, self.top_k))  # (T, K)
+        gates = gates.reshape(shape=(-1, self.top_k))  # (T, K)
         output = torch.zeros_like(input=tokens)
         capacity = math.ceil(
-            tokens.shape[0] / len(self.experts) * self.capacity_factor
+            self.top_k
+            * tokens.shape[0]
+            / len(self.experts)
+            * self.capacity_factor
+        )
+        overflow = (
+            torch.zeros(
+                size=(len(self.experts),), dtype=torch.int64, device=x.device
+            )
+            if with_metrics
+            else None
+        )
+        accepted = (
+            torch.zeros(
+                size=(tokens.shape[0],), dtype=torch.bool, device=x.device
+            )
+            if with_metrics
+            else None
         )
 
         for index, expert in enumerate(self.experts):
-            positions = (indices == index).nonzero(as_tuple=True)[0]
+            # Distinct choices give at most one assignment per token/expert.
+            positions, choices = (indices == index).nonzero(as_tuple=True)
             if positions.numel() == 0:
                 continue
+            selected_gates = gates[positions, choices]  # (requested_tokens,)
             if positions.numel() > capacity:
+                if overflow is not None:
+                    overflow[index] = positions.numel() - capacity
                 # Stable sorting preserves original positions on equal gates.
                 ranking = torch.argsort(
-                    input=gates.index_select(dim=0, index=positions),
+                    input=selected_gates,
                     dim=0,
                     descending=True,
                     stable=True,
@@ -87,6 +221,12 @@ class MoEFFN(nn.Module):
                 positions = positions.index_select(
                     dim=0, index=ranking[:capacity]
                 )
+                selected_gates = selected_gates.index_select(
+                    dim=0, index=ranking[:capacity]
+                )
+
+            if accepted is not None:
+                accepted[positions] = True
 
             selected = tokens.index_select(
                 dim=0, index=positions
@@ -95,12 +235,16 @@ class MoEFFN(nn.Module):
             transformed = expert(x=selected).squeeze(
                 dim=0
             )  # (selected_tokens, D)
-            weights = gates.index_select(dim=0, index=positions).unsqueeze(
-                dim=-1
-            )  # (selected_tokens, 1)
-            # Only retained positions receive outputs; overflow stays zero.
+            weights = selected_gates.unsqueeze(dim=-1)  # (selected_tokens, 1)
+            # Multiple retained experts add to the same original token.
             output = output.index_add(
                 dim=0, index=positions, source=weights * transformed
             )
 
-        return output.reshape(shape=x.shape)  # (B, L, D)
+        dropped = (~accepted).sum() if accepted is not None else None  # scalar
+        return (
+            output.reshape(shape=x.shape),
+            capacity,
+            overflow,
+            dropped,
+        )  # (B, L, D)

@@ -1211,3 +1211,151 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Invalid indices raise `RuntimeError` consistently.
   Checking the boolean reduction with `.item()` adds one device
   synchronization per loss call, an approved correctness trade-off.
+
+### 2026-10-07 · Architecture · ViT owns dense and MoE FFN construction
+- **Context:** S6.1 Plan gate and implementation.
+- **Observation:** The owner chose explicit primitive MoE settings in ViT
+  rather than injecting a sequence of preconstructed FFNs. All three settings
+  (`num_experts`, `expert_hidden_dim`, `capacity_factor`) supplied select fresh
+  top-1 MoE FFNs in every block; all None preserve dense construction.
+  Partial combinations raise an explicit error.
+- **Evidence / reasoning:** Keeping complete model construction in ViT is
+  easier to follow for this small project and limits construction to uniform
+  dense or MoE architectures. The entry point interprets validated config and
+  passes primitive settings, not a config object. Dense initialization order
+  remains unchanged; expert width is explicit, not the dense-reference width.
+- **Consequence:** Unsupported top-k values fail before execution/tracking.
+  S6.1 training remains classification-only; auxiliary-loss composition is
+  S6.2, and routing metrics are S6.3/S6.4. This intermediate support is not
+  permission to launch the planned comparison experiments.
+
+### 2026-10-07 · Library · Compare resolved tensor devices in tests
+- **Context:** S6.1 MPS verification.
+- **Observation:** The device fixture returns `torch.device("mps")`, while
+  tensors and parameters created on it report `torch.device("mps:0")`.
+  These device objects compare unequal despite selecting the same backend.
+- **Evidence / reasoning:** The first MPS run passed reference-gradient and
+  CLI training tests but failed four cases at the new direct fixture-device
+  comparisons. The owner approved comparing against the input tensor's
+  resolved device instead.
+- **Consequence:** Check exact device/index equality against a real tensor
+  allocated on the fixture, not just the device type. No production behavior,
+  numerical expectations or tolerances changed.
+
+### 2026-10-07 · Architecture · Explicit auxiliary returns and training-only loss
+- **Context:** S6.2 Plan gate and implementation.
+- **Observation:** The owner selected explicit `forward_with_aux_loss` methods
+  through MoEFFN, TransformerBlock and ViT instead of scoped router hooks or
+  cached losses. ViT averages layer losses; training applies the configured
+  weight once. Validation/test remain cross-entropy only.
+- **Evidence / reasoning:** Explicit returns make the differentiable data
+  flow visible and avoid retained computation graphs, stale-batch state and
+  hook lifecycle management. Shared execution uses the same routing decisions,
+  includes overflow in the loss and does not execute routers/experts twice.
+  Separate evaluation cross-entropy preserves dense/MoE comparability.
+- **Consequence:** Ordinary forwards remain tensor-only. Zero weight skips
+  auxiliary computation. Enabled MoE training logs classification loss and
+  unweighted mean auxiliary loss beside the total objective; per-layer routing
+  metrics remain S6.3/S6.4. Reference tests use a tensor-zero start for Python
+  sum, as approved by the owner, to avoid ty inferring a Tensor/integer union.
+
+### 2026-10-07 · Library · Lightning fit teardown moves callback metrics to CPU
+- **Context:** S6.2 sample-weighted training-metric test on MPS.
+- **Observation:** After fit, the retrieved callback-metric tensors were on
+  CPU even though training ran on MPS. Comparing them directly with expected
+  tensors allocated on the MPS fixture failed the device check.
+- **Evidence / reasoning:** The first affected-suite MPS run passed 129 cases
+  and failed only that comparison. The owner approved moving retrieved metric
+  tensors to the device fixture before comparison.
+- **Consequence:** Keep expected tensors on the fixture and normalize the
+  returned metric device explicitly. Do not disable device checks, change
+  numerical tolerances or change production logging.
+
+### 2026-10-07 · Architecture · Explicit routing metrics from actual dispatch
+- **Context:** S6.3 Plan gate and implementation.
+- **Observation:** The owner approved explicit metrics-forward methods returning
+  detached per-layer metrics beside the differentiable auxiliary loss. Load
+  fractions and mean probabilities include pre-capacity assignments; entropy
+  is the mean per-token natural-log entropy. Dropped tokens are a scalar count,
+  and capacity overflow is a rejected-assignment count per expert.
+- **Evidence / reasoning:** Pre-capacity fractions agree with the balancing
+  objective; exact rejection counts are collected inside dispatch rather than
+  inferred from zero-valued expert outputs. Token count and capacity metadata
+  preserve denominators for subsequent logging decisions. Explicit returns
+  avoid stale-batch state, cached computation graphs and repeated routing.
+- **Consequence:** Ordinary and auxiliary-only forwards remain unchanged.
+  Metrics include CLS and overflow and are available in train/eval modes.
+  S6.4 retains approval of stage coverage, logging names and epoch aggregation;
+  top-2 semantics remain S6.5 work.
+
+### 2026-10-07 · Architecture · Token-weighted routing diagnostics in MLflow
+- **Context:** S6.4 Plan gate and implementation.
+- **Observation:** The owner approved epoch-only per-layer routing metrics for
+  train, validation and explicitly invoked test, using zero-based layer/expert
+  names. Fractions, probabilities, entropy and auxiliary loss use token-weighted
+  means; dropped-token and per-expert overflow counts use sums.
+- **Evidence / reasoning:** Unequal final batches need their actual routed-token
+  denominator, including CLS and overflow. Summing rejection counts preserves
+  S6.3 definitions. Averaging forward-level auxiliary losses is not equivalent
+  to recomputing balancing loss from pooled epoch distributions.
+- **Consequence:** All MoE classification steps use the metrics-forward path
+  once. Zero auxiliary weight still computes diagnostics, superseding S6.2's
+  computation bypass; only positive-weight training adds auxiliary loss to the
+  objective. Dense steps keep ordinary forward and no routing metric names.
+  Lightning owns epoch aggregation/reset; no additional routing cache or
+  tracking backend is introduced. Official-test orchestration remains S7.3.
+
+### 2026-10-07 · Library · Lightning reductions require floating-point counts
+- **Context:** S6.4 targeted logging tests.
+- **Observation:** Logging int64 dispatch counts through `self.log` with epoch
+  reduction emits a UserWarning before Lightning converts them to float32.
+  The strict warning policy therefore rejected the initial implementation.
+- **Evidence / reasoning:** Real Trainer/SQLite tests failed on
+  `tokens_dropped` and `capacity_overflow`; direct floating-point conversion
+  before logging uses Lightning's expected reduction input without filtering
+  the warning or changing count-versus-rate semantics.
+- **Consequence:** RoutingMetrics keeps int64 counts. Only the scalar logging
+  boundary converts them to the entropy tensor's floating-point dtype.
+  Epoch sums remain counts; no warning suppression is added.
+
+### 2026-10-07 · Architecture · Parameterized raw-gated top-k routing
+- **Context:** S6.5 Plan gate; the owner expanded top-2 to every configured
+  `1 <= top_k <= num_experts`.
+- **Observation:** The approved output sums raw-gated retained assignments,
+  without renormalization or rerouting. Capacity scales with requested work:
+  `ceil(top_k * T / E * capacity_factor)`. All selection ranks compete by raw
+  probability; exact ties favor original token order. Requested fractions
+  divide counts by `top_k * T`, preserving balanced auxiliary loss of one.
+- **Evidence / reasoning:** Raw gates preserve the top-1 interpretation.
+  Scaling capacity avoids imposing a different capacity-to-work ratio on
+  top-2. Independent per-token output/backward references and hand-calculated
+  distributions check intermediate K and K=E as well as top-2 overflow.
+- **Consequence:** Top1Router keeps its public shapes and projection keys
+  while sharing routing with TopKRouter. A token can retain some assignments;
+  `tokens_dropped` counts only tokens with none, whereas `capacity_overflow`
+  counts rejected assignments. At K=E, auxiliary loss is identically one and
+  gives no router gradient; task-loss gradients remain a separate concern.
+
+### 2026-10-07 · Library · ExpertBank slicing invokes its constructor
+- **Context:** S6.5 tests for identical and selectively trained experts.
+- **Observation:** ModuleList slicing constructs `self.__class__(modules)`.
+  ExpertBank's explicit keyword-only constructor cannot accept that list,
+  so slicing raises TypeError even though ordinary integer indexing works.
+- **Evidence / reasoning:** Four new cases failed at bank slices before
+  reaching their assertions. The owner approved replacing the slices with
+  explicit integer indexing, without changing expectations.
+- **Consequence:** Tests use the bank's supported integer-index interface.
+  Production slicing behavior was not changed as part of routing integration.
+
+### 2026-10-07 · Error · Annotation hooks can mask production rank-validation gaps
+- **Context:** PR #8 review-comment maintenance.
+- **Observation:** The balancing loss checked only the first two dimensions,
+  accepting rank-4 indices and rank-2/rank-4 probabilities outside pytest's
+  annotation hook. Malformed inputs could return plausible scalar losses.
+- **Evidence / reasoning:** A direct production call returned 1.0 for rank-4
+  indices and for rank-2 probabilities. Six subprocess regression cases
+  failed before the fix; subprocesses exercise the real public function
+  without pytest's test-only annotation hook and use the selected test device.
+- **Consequence:** Validate probability rank 3 and index rank 2 or 3 before
+  shape checks and flattening. Valid top-1/top-k formulas remain unchanged;
+  annotation checks alone do not verify production input validation.

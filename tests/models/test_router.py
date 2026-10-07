@@ -4,6 +4,7 @@ import pytest
 import torch
 from torch import Tensor
 
+from moe_experiments.models import router as router_module
 from moe_experiments.models.router import Top1Router
 
 
@@ -40,6 +41,97 @@ def example_probabilities(device: torch.device) -> Tensor:
         ],
         device=device,
     )
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
+def test_topk_router_hand_calculated_selection_and_gradients(
+    device: torch.device, top_k: int
+) -> None:
+    layer = router_module.TopKRouter(d_model=2, num_experts=3, top_k=top_k).to(
+        device=device
+    )
+    layer.proj.load_state_dict(
+        state_dict=example_router(device=device).proj.state_dict()
+    )
+    x = example_tokens(device=device).requires_grad_()
+    probabilities, indices, gates = layer(x=x)
+    expected_indices = torch.tensor(
+        data=[[[0, 2, 1], [1, 2, 0], [2, 0, 1]]], device=device
+    )[:, :, :top_k]
+    expected_probabilities = example_probabilities(device=device)
+    expected_gates = expected_probabilities.gather(
+        dim=-1, index=expected_indices
+    )
+
+    assert probabilities.shape == (1, 3, 3)
+    assert indices.shape == gates.shape == (1, 3, top_k)
+    assert indices.dtype == torch.int64
+    assert not indices.requires_grad
+    torch.testing.assert_close(
+        actual=probabilities, expected=expected_probabilities
+    )
+    torch.testing.assert_close(actual=indices, expected=expected_indices)
+    torch.testing.assert_close(actual=gates, expected=expected_gates)
+    # Unequal coefficients avoid a constant objective when K equals E.
+    coefficients = torch.arange(
+        start=1, end=top_k + 1, dtype=x.dtype, device=device
+    )
+    (gates * coefficients).sum().backward()
+    weights = torch.zeros_like(input=expected_probabilities)
+    weights.scatter_(
+        dim=-1, index=expected_indices, src=coefficients.expand_as(other=gates)
+    )
+    logits_gradient = expected_probabilities * (
+        weights - (weights * expected_probabilities).sum(dim=-1, keepdim=True)
+    )
+    assert x.grad is not None
+    assert layer.proj.weight.grad is not None
+    assert layer.proj.bias.grad is not None
+    torch.testing.assert_close(
+        actual=x.grad, expected=logits_gradient @ layer.proj.weight.detach()
+    )
+    torch.testing.assert_close(
+        actual=layer.proj.weight.grad,
+        expected=logits_gradient.reshape(shape=(-1, 3)).T
+        @ x.detach().reshape(shape=(-1, 2)),
+    )
+    torch.testing.assert_close(
+        actual=layer.proj.bias.grad, expected=logits_gradient.sum(dim=(0, 1))
+    )
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 4])
+def test_topk_router_ties_and_noncontiguous_inputs(
+    device: torch.device, top_k: int
+) -> None:
+    layer = router_module.TopKRouter(d_model=3, num_experts=4, top_k=top_k).to(
+        device=device
+    )
+    with torch.no_grad():
+        layer.proj.weight.zero_()
+        layer.proj.bias.zero_()
+    x = torch.randn(size=(2, 3, 3), device=device).transpose(dim0=0, dim1=1)
+    assert not x.is_contiguous()
+    probabilities, indices, gates = layer(x=x)
+    assert probabilities.shape == (3, 2, 4)
+    assert gates.shape == indices.shape == (3, 2, top_k)
+    torch.testing.assert_close(
+        actual=indices,
+        expected=torch.arange(end=top_k, device=device).expand(
+            size=(3, 2, top_k)
+        ),
+    )
+    torch.testing.assert_close(
+        actual=gates, expected=torch.full_like(input=gates, fill_value=0.25)
+    )
+
+
+def test_topk_router_rejects_wrong_width(device: torch.device) -> None:
+    layer = router_module.TopKRouter(d_model=3, num_experts=4, top_k=2).to(
+        device=device
+    )
+    with pytest.raises(expected_exception=ValueError, match="embedding width"):
+        layer(x=torch.zeros(size=(1, 2, 4), device=device))
 
 
 @pytest.mark.parametrize(

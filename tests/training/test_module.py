@@ -6,8 +6,11 @@ import pytest
 import torch
 from torchmetrics.classification import MulticlassAccuracy
 
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
+from tests.models.test_vit import make_small_moe_vit
 from tests.training.conftest import (
     assert_accuracy_reset,
     loader_advisory,
@@ -22,6 +25,188 @@ def expected_loss(*, labels: list[int]) -> float:
     return log_partition - sum(
         [2.0, 0.0, -1.0][label] for label in labels
     ) / len(labels)
+
+
+def make_balanced_loss_module(
+    *,
+    device: torch.device,
+    weight: float,
+    lr: float = 0.03,
+) -> ClassificationModule:
+    model = make_small_moe_vit(device=device)
+    with torch.no_grad():
+        model.head.weight.zero_()
+        model.head.bias.copy_(
+            other=torch.tensor(data=[2.0, 0.0, -1.0, -2.0, 1.0], device=device)
+        )
+        for block, probabilities in zip(
+            model.blocks,
+            ([0.6, 0.3, 0.1], [0.2, 0.3, 0.5]),
+            strict=True,
+        ):
+            assert isinstance(block, TransformerBlock)
+            assert isinstance(block.ffn, MoEFFN)
+            block.ffn.router.proj.weight.zero_()
+            block.ffn.router.proj.bias.copy_(
+                other=torch.tensor(data=probabilities, device=device).log()
+            )
+    with device:
+        return ClassificationModule(
+            model=model,
+            lr=lr,
+            weight_decay=0.05,
+            betas=(0.9, 0.999),
+            eps=1e-8,
+            warmup_epochs=0,
+            min_lr=0.003,
+            aux_loss_weight=weight,
+        )
+
+
+@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.01, 0.2])
+@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+def test_auxiliary_objective_and_stage_separation(
+    device: torch.device,
+    weight: float,
+    stage: str,
+) -> None:
+    torch.manual_seed(seed=0)
+    module = make_balanced_loss_module(device=device, weight=weight)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    targets = torch.tensor(data=[0, 1], device=device)
+    classification = (
+        math.log(sum(math.exp(value) for value in (2.0, 0.0, -1.0, -2.0, 1.0)))
+        - 1.0
+    )
+    # Losses are 3*.6 and 3*.5; their mean is 1.65, regardless of overflow.
+    expected = classification + (weight * 1.65 if stage == "train" else 0.0)
+    step = {
+        "train": module.training_step,
+        "val": module.validation_step,
+        "test": module.test_step,
+    }[stage]
+    ordinary_calls: list[int] = []
+
+    def observe(
+        model: torch.nn.Module, inputs: tuple[object, ...], output: object
+    ) -> None:
+        ordinary_calls.append(id(model))
+
+    handle = module.model.register_forward_hook(hook=observe)
+    try:
+        with pytest.warns(
+            expected_warning=UserWarning,
+            match="self.trainer.*not registered",
+        ):
+            actual = step(batch=[images, targets], batch_idx=0)
+    finally:
+        handle.remove()
+
+    assert len(ordinary_calls) == 0
+    assert actual.shape == ()
+    torch.testing.assert_close(
+        actual=actual, expected=torch.tensor(data=expected, device=device)
+    )
+    if stage == "train":
+        actual.backward()
+        for block, probabilities, selected in zip(
+            module.model.blocks,
+            ([0.6, 0.3, 0.1], [0.2, 0.3, 0.5]),
+            (0, 2),
+            strict=True,
+        ):
+            assert isinstance(block, TransformerBlock)
+            assert isinstance(block.ffn, MoEFFN)
+            p = torch.tensor(data=probabilities, device=device)
+            indicator = torch.zeros(size=(3,), device=device)
+            indicator[selected] = 1.0
+            expected_gradient = weight * 1.5 * p * (indicator - p[selected])
+            assert block.ffn.router.proj.bias.grad is not None
+            torch.testing.assert_close(
+                actual=block.ffn.router.proj.bias.grad,
+                expected=expected_gradient,
+            )
+
+
+def test_auxiliary_training_metrics_weight_examples(
+    device: torch.device,
+    tmp_path: Path,
+) -> None:
+    # A negligible positive LR preserves the hand-calculated reference.
+    module = make_balanced_loss_module(device=device, weight=0.2, lr=1e-30)
+    loader = make_loader(device=device, labels=[0, 0, 0, 1, 2])
+    trainer = make_trainer(device=device, tmp_path=tmp_path)
+
+    with loader_advisory(stage="train"):
+        trainer.fit(
+            model=module, train_dataloaders=loader, val_dataloaders=loader
+        )
+
+    metrics = {
+        name: value.to(device=device)
+        for name, value in trainer.callback_metrics.items()
+    }
+    assert {"train_loss", "train_classification_loss", "train_aux_loss"} <= (
+        metrics.keys()
+    )
+    torch.testing.assert_close(
+        actual=metrics["train_loss"],
+        expected=metrics["train_classification_loss"]
+        + 0.2 * metrics["train_aux_loss"],
+    )
+    classification = (
+        math.log(sum(math.exp(value) for value in (2.0, 0.0, -1.0, -2.0, 1.0)))
+        - 1.0
+    )
+    torch.testing.assert_close(
+        actual=metrics["train_classification_loss"],
+        expected=torch.tensor(data=classification, device=device),
+    )
+    torch.testing.assert_close(
+        actual=metrics["train_aux_loss"],
+        expected=torch.tensor(data=1.65, device=device),
+    )
+
+
+@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.2])
+@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+def test_routing_diagnostics_execute_each_router_and_expert_once(
+    device: torch.device,
+    weight: float,
+    stage: str,
+) -> None:
+    torch.manual_seed(seed=3)
+    module = make_balanced_loss_module(device=device, weight=weight)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    targets = torch.tensor(data=[0, 1], device=device)
+    calls: list[int] = []
+
+    def observe(
+        model: torch.nn.Module, inputs: tuple[object, ...], output: object
+    ) -> None:
+        calls.append(id(model))
+
+    watched: list[torch.nn.Module] = []
+    for block, selected in zip(module.model.blocks, (0, 2), strict=True):
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        watched.extend((block.ffn.router, block.ffn.experts[selected]))
+    handles = [model.register_forward_hook(hook=observe) for model in watched]
+    step = {
+        "train": module.training_step,
+        "val": module.validation_step,
+        "test": module.test_step,
+    }[stage]
+    try:
+        with pytest.warns(
+            expected_warning=UserWarning,
+            match="self.trainer.*not registered",
+        ):
+            step(batch=[images, targets], batch_idx=0)
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert sorted(calls) == sorted(id(model) for model in watched)
 
 
 @pytest.mark.parametrize(argnames="batch_size", argvalues=[1, 3])

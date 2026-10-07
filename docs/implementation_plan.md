@@ -190,15 +190,88 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 6: Integration and experiments
 
-- [ ] **S6.1** Choose dense FFN or MoE from the config.
-- [ ] **S6.2** Add the auxiliary loss to the training loss (fixed weight 0.01).
-- [ ] **S6.3** Collect per-layer MoE metrics: expert_fraction,
+- [x] **S6.1** Choose dense FFN or MoE from the config.
+  - Approved: ViT constructs fresh FFNs from explicit primitive MoE settings;
+    all None preserves dense construction, partial settings raise an error.
+    The CLI supports top-1 and rejects other top-k values before tracking.
+    MoE training remains classification-only until S6.2.
+  - Verified: 292 model/training/Task regression cases on CPU, 40 ViT/CLI
+    cases on MPS, per-token reference logits and task gradients, independent
+    parameters, dense initialization preservation and real offline MoE
+    training/checkpoint/MLflow checks; quality checks pass.
+- [x] **S6.2** Add the auxiliary loss to the training loss (fixed weight 0.01).
+  - Approved: explicit auxiliary-forward methods preserve ordinary tensor-only
+    forwards, use pre-capacity assignments and average MoE-layer losses.
+    Training applies the configured weight once (0.01 for comparisons);
+    zero weight skips auxiliary computation. Validation/test remain
+    cross-entropy. Enabled training logs total, classification and unweighted
+    mean auxiliary loss without retained routing state.
+  - Verified: 308 model/training/Task cases on CPU and 130 affected cases on
+    MPS, analytical overflow/weighted router gradients, independent loss/mean
+    references, dropout/execution preservation, stage/zero-weight bypass,
+    sample-weighted metrics and real offline CLI/MLflow checks; quality checks
+    pass, with 100% MoEFFN/TransformerBlock/ViT statement coverage.
+- [x] **S6.3** Collect per-layer MoE metrics: expert_fraction,
   mean_router_prob, router_entropy, tokens_dropped, capacity_overflow,
   aux_loss.
-- [ ] **S6.4** Log the MoE metrics to MLflow.
-- [ ] **S6.5** Top-2 routing.
-- [ ] **S6.6** Experiment configs: moe2, moe4, moe8.
-- [ ] **S6.7** Experiment configs: moe4_matched, moe4_top2.
+  - Approved: explicit metrics-forward methods return detached per-layer
+    tensors alongside differentiable auxiliary losses, without cached state.
+    Fractions/probabilities include pre-capacity assignments; entropy uses
+    natural-log units. Actual dispatch supplies scalar dropped-token and
+    per-expert overflow counts, with token-count/capacity metadata.
+    Logging names, stage coverage and epoch aggregation remain S6.4.
+  - Verified: 19 new cases failed before implementation; 327 model/training/
+    Task regression cases passed on CPU and 118 affected cases on MPS.
+    Hand-calculated metrics, repeated-forward/layer identity, dense behavior,
+    dropout/execution and gradient preservation pass, with 100% statement
+    coverage of metrics/MoEFFN/TransformerBlock/ViT; quality checks pass.
+- [x] **S6.4** Log the MoE metrics to MLflow.
+  - Approved: epoch-only zero-based layer/expert names for train, validation
+    and explicitly invoked test. Fractions, probabilities, entropy and
+    auxiliary loss use token-weighted means; dropped/overflow counts use sums.
+    Zero-weight MoE steps still collect diagnostics, without adding auxiliary
+    loss to classification-only objectives. Dense steps remain unchanged.
+  - Verified: 95 training/CLI/Task cases on CPU and 54 affected cases on MPS.
+    Real temporary SQLite round-trips match independent names/values across
+    unequal batches, layers, stages and epochs; objective/router gradients,
+    single execution, dense behavior and checkpoint regressions pass.
+    Quality checks pass; review approved. The CLI observation-hook update
+    was separately approved and preserves its existing assertions.
+- [x] **S6.5** Top-2 routing, generalized to parameterized top-k.
+  - Approved: support every 1 <= top_k <= num_experts with raw softmax
+    gates and no renormalization or rerouting. Capacity is
+    ceil(top_k * T / E * capacity_factor); all selection ranks compete by
+    probability, with original token order breaking ties. Requested fractions
+    divide by top_k * T; dropped tokens have no retained assignment, while
+    per-expert overflow counts rejected assignments. Top-1 interfaces and
+    checkpoint parameter names remain unchanged.
+  - Verified: 48 selected cases failed before implementation; 438 model/
+    training/Task/MoE-config cases passed on CPU and 201 affected cases on MPS.
+    Independent output/backward references cover top-2, intermediate K and
+    K=E; capacity, selective expert gradients, auxiliary overflow gradients,
+    detached current metrics, offline CLI/checkpoint and real SQLite epoch
+    aggregation checks pass. Quality checks pass, with 100% statement coverage
+    of router/MoEFFN/balancing loss/TransformerBlock/ViT. Test compatibility
+    repairs were separately approved without changing expected values;
+    review approved.
+- [x] **S6.6** Experiment configs: moe2, moe4, moe8.
+  - Approved: complete explicit top-1 recipes with expert width 768,
+    capacity factor 1.25 and auxiliary weight 0.01. Only name and model.moe
+    differ from dense; seed 1 and all shared settings remain identical.
+  - Verified: 82 configuration/parameter-count regressions passed before
+    and after. Actual raw/resolved recipes match independent expectations;
+    constructed whole-model totals are 4,488,496 / 8,041,276 / 15,146,836,
+    with expert-weight ratios 2x/4x/8x total and 1x nominal active.
+    Quality checks pass; review approved. No training or downloads.
+- [x] **S6.7** Experiment configs: moe4_matched, moe4_top2.
+  - Approved: complete explicit four-expert recipes with width 192/top-k 1
+    for matched and width 768/top-k 2 for top-2. Capacity factor 1.25,
+    auxiliary weight 0.01 and all shared dense settings remain unchanged.
+  - Verified: 82 configuration/parameter-count regressions passed before
+    and after. All six comparison recipes match raw/resolved expectations
+    and shared settings; whole-model totals are 2,719,036 / 8,041,276,
+    with expert-weight ratios 1x/4x total and 0.25x/2x nominal active.
+    Quality checks pass; review approved. No training or downloads.
 
 ## Phase 7: Reproducibility and evaluation
 

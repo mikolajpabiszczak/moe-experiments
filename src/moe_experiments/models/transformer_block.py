@@ -3,7 +3,9 @@ from typing import override
 from jaxtyping import Float
 from torch import Tensor, nn
 
+from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.attention import MultiHeadSelfAttention
+from moe_experiments.models.moe import MoEFFN
 
 
 class TransformerBlock(nn.Module):
@@ -58,10 +60,79 @@ class TransformerBlock(nn.Module):
         Raises:
             ValueError: If the input embedding width differs from d_model.
         """
+        output, _, _ = self._forward(
+            x=x, with_aux_loss=False, with_metrics=False
+        )
+        return output
+
+    def forward_with_aux_loss(
+        self, x: Float[Tensor, "B L D"]
+    ) -> tuple[Float[Tensor, "B L D"], Float[Tensor, ""] | None]:
+        """Return residual-updated tokens and the FFN's auxiliary loss.
+
+        Args:
+            x: Tokens shaped (B, L, D), with D=d_model.
+
+        Returns:
+            Tokens shaped (B, L, D) and the unweighted scalar balancing loss
+            for a MoE FFN, or None for a dense FFN.
+
+        Raises:
+            ValueError: If embedding width differs from d_model or a MoE
+                input is empty.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        output, auxiliary, _ = self._forward(
+            x=x, with_aux_loss=True, with_metrics=False
+        )
+        return output, auxiliary
+
+    def forward_with_metrics(
+        self, x: Float[Tensor, "B L D"]
+    ) -> tuple[
+        Float[Tensor, "B L D"], Float[Tensor, ""] | None, RoutingMetrics | None
+    ]:
+        """Return residual-updated tokens, auxiliary loss and FFN metrics.
+
+        Args:
+            x: Tokens shaped (B, L, D), with D=d_model.
+
+        Returns:
+            Tokens shaped (B, L, D), the differentiable unweighted scalar
+            balancing loss and detached routing metrics. Both latter values
+            are None for dense FFNs.
+
+        Raises:
+            ValueError: If embedding width differs from d_model or a MoE
+                input is empty.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        return self._forward(x=x, with_aux_loss=True, with_metrics=True)
+
+    def _forward(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        with_aux_loss: bool,
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"], Float[Tensor, ""] | None, RoutingMetrics | None
+    ]:
         if x.shape[-1] != self.d_model:
             raise ValueError(
                 f"Expected embedding width {self.d_model}, got {x.shape[-1]}"
             )
 
         x = x + self.attention(x=self.norm1(input=x))
-        return x + self.ffn(x=self.norm2(input=x))
+        normalized = self.norm2(input=x)
+        if with_metrics and isinstance(self.ffn, MoEFFN):
+            transformed, auxiliary, metrics = self.ffn.forward_with_metrics(
+                x=normalized
+            )
+            return x + transformed, auxiliary, metrics
+        if with_aux_loss and isinstance(self.ffn, MoEFFN):
+            transformed, auxiliary = self.ffn.forward_with_aux_loss(
+                x=normalized
+            )
+            return x + transformed, auxiliary, None
+        return x + self.ffn(x=normalized), None, None
