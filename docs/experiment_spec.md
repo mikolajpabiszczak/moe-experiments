@@ -480,6 +480,12 @@ requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
   template braces. No overwrite, resume or version-suffixed output names.
 - Seeds from the run configuration before model initialization and iteration,
   then constructs components with explicit values.
+- Enables deterministic algorithms through Lightning's `deterministic="warn"`,
+  equivalent to `torch.use_deterministic_algorithms(True, warn_only=True)`,
+  with cuDNN benchmarking disabled. Unsupported deterministic operations emit
+  visible warnings and continue; no device fallback or CPU indexing is added.
+  Seeding and deterministic implementations improve reproducibility but do not
+  guarantee exact replay when nondeterministic operations execute.
 - Runs single-device fit with configured epochs, precision, clipping, accumulation,
   batch caps and cadence, plus native LR monitoring and checkpoint saving.
 
@@ -605,6 +611,12 @@ Compatibility allowances do not weaken the global warnings-as-errors policy:
 - Tracking/CLI tests capture only SQLAlchemy's exact `noload` strategy deprecation
   from MLflow's `sql_trace_metrics_utils` initialization, checking text/category/
   source. Compose warning handling in one collector per integration scope.
+- MPS MoE CLI tests capture and assert only the known warning-only determinism
+  messages for `index_put_with_accumulate_mps` and `scatter_reduce_mps`, from
+  MoE dispatch and PyTorch autograd. Ordinary MPS training tests still execute.
+  Only MPS MoE exact-replay cases are expected failures without execution,
+  because the backend cannot guarantee deterministic indexing/reduction.
+  CPU replay, dense MPS replay and loader replay remain enforced.
 - Six line-specific `# ty: ignore[missing-argument]` annotations cover verified
   false missing-self diagnostics on wrapped TorchMetrics `update`/`compute`
   calls. No other type rules are suppressed.
@@ -765,8 +777,17 @@ per-token reference. Do not assume exact dense equivalence.
   with MoE load-balancing loss at fixed `aux_loss_weight=0.01` for all MoE variants.
 - Seed initialization, augmentation and loaders from config. Exploration may use
   one seed; final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
-  Basic entry-point seeding exists; S7.1 retains deterministic-execution checks
-  and multi-seed comparisons.
+  S7.1 verifies reproducible execution with seed 67, not a multi-seed comparison.
+  Fresh bounded CPU runs must replay model state and classification/routing metric
+  histories exactly on the same software stack; dense MPS replay is also checked.
+  MPS MoE exact-replay checks are expected failures: this PyTorch build lacks
+  deterministic implementations of `index_put_with_accumulate_mps` (dispatch and
+  indexing backward) and `scatter_reduce_mps` (top-k gather backward). Warning-only
+  mode permits training but does not certify exact MPS MoE reproducibility. Loader
+  shuffle and augmentation streams replay across runs and advance across epochs,
+  including worker loading. This is not a guarantee across devices, hardware or
+  library versions. Seeds 1, 2, 3 remain the final comparison protocol; explicit
+  multi-seed recipe preparation is documented in S7.4.
 - Select the best-validation-accuracy checkpoint per run (S7.2), then evaluate
   it once on the official test set (S7.3). Ordinary training never invokes this.
 - Log full resolved config, git commit/dirty flag, classification metrics and

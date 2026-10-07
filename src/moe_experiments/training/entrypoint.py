@@ -148,6 +148,8 @@ def train(
         accelerator=device,
         devices=1,
         precision=experiment.runtime.precision,
+        deterministic="warn",
+        benchmark=False,
         default_root_dir=checkpoint.parent,
         max_epochs=optim.epochs,
         accumulate_grad_batches=optim.accumulate_grad_batches,

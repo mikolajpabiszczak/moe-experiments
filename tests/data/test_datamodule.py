@@ -370,6 +370,48 @@ def test_workers_reproduce_augmentation_without_resetting_epochs(
     assert not torch.equal(input=epoch[0][0], other=following[0][0])
 
 
+@pytest.mark.parametrize(argnames="num_workers", argvalues=[0, 1])
+def test_seed_67_replays_augmented_batches_across_epochs(
+    make_module: Callable[..., CIFAR100DataModule],
+    device: torch.device,
+    num_workers: int,
+) -> None:
+    data = DataConfig(
+        train_size=4,
+        val_size=49996,
+        batch_size=2,
+        num_workers=num_workers,
+    )
+    replays: list[list[list[tuple[torch.Tensor, torch.Tensor]]]] = []
+    for _ in range(2):
+        torch.manual_seed(seed=67)
+        module = make_module(data=data, seed=67)
+        module.setup(stage="fit")
+        replays.append(
+            [
+                [
+                    (images.to(device=device), labels.to(device=device))
+                    for images, labels in module.train_dataloader()
+                ]
+                for _ in range(2)
+            ]
+        )
+    for first_epoch, second_epoch in zip(replays[0], replays[1], strict=True):
+        assert len(first_epoch) == len(second_epoch) == 2
+        for first_batch, second_batch in zip(
+            first_epoch, second_epoch, strict=True
+        ):
+            for actual, expected in zip(
+                first_batch, second_batch, strict=True
+            ):
+                torch.testing.assert_close(
+                    actual=actual, expected=expected, rtol=0.0, atol=0.0
+                )
+    assert not torch.equal(
+        input=replays[0][0][0][0], other=replays[0][1][0][0]
+    )
+
+
 @pytest.mark.parametrize(argnames="pin_memory", argvalues=[False, True])
 def test_configured_loader_controls_are_used(
     make_module: Callable[..., CIFAR100DataModule], pin_memory: bool

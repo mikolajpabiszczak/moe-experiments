@@ -275,7 +275,14 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 7: Reproducibility and evaluation
 
-- [ ] **S7.1** Deterministic seeding (seeds 1, 2, 3).
+- [x] **S7.1** Deterministic seeding and reproducible execution.
+  - Approved: warning-only deterministic algorithms with cuDNN benchmarking
+    disabled; seed-67 replay checks. Final comparison seeds remain 1, 2, 3.
+    Routing is unchanged, with no CPU indexing fallback.
+  - Verified: 41 related CPU cases and 37 MPS cases passed. Only the two MPS
+    MoE exact-replay cases are expected failures because deterministic
+    indexing/reduction is unsupported; ordinary MPS MoE training remains tested
+    with narrowly asserted warnings. Quality checks pass; review approved.
 - [ ] **S7.2** Best-validation checkpoint selection.
 - [ ] **S7.3** Single final evaluation on the test set.
 - [ ] **S7.4** Documentation: how to launch each experiment.

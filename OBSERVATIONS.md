@@ -1359,3 +1359,30 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Validate probability rank 3 and index rank 2 or 3 before
   shape checks and flattening. Valid top-1/top-k formulas remain unchanged;
   annotation checks alone do not verify production input validation.
+
+### 2026-10-07 · Library · Warning-only determinism preserves MPS MoE training
+- **Context:** S7.1 planning, seed-67 replay tests and MPS investigation.
+- **Observation:** Strict deterministic execution passed the tiny CPU replay
+  checks and dense MPS replay, but MPS MoE failed at
+  `index_put_with_accumulate_mps`. Isolated backward probes also exposed
+  unsupported deterministic `index_select`/advanced indexing and top-k gather's
+  `scatter_reduce_mps`. The owner approved warning-only determinism instead of
+  routing changes or CPU indexing transfers.
+- **Evidence / reasoning:** Lightning's installed implementation maps
+  `deterministic="warn"` to
+  `torch.use_deterministic_algorithms(True, warn_only=True)`. Real MPS MoE
+  forward/backward probes completed in that mode and emitted the named
+  UserWarnings. Revised warning-only policy tests first failed in all three
+  CPU model cases. Verification then passed 41 related CPU cases and 37 MPS
+  cases, with only the two approved MPS MoE replay cases expected failures.
+  Native row-selection/scatter alternatives and complete CPU
+  indexing round-trips worked in isolated probes, but moving only accumulation
+  to CPU still failed during MPS indexing backward; neither alternative was
+  implemented or benchmarked end-to-end.
+- **Consequence:** Training requests deterministic implementations with cuDNN
+  benchmarking disabled, without suppressing unsupported-operation warnings.
+  Exact MPS MoE replay is not guaranteed; only its exact-replay tests are
+  expected failures without execution. Ordinary MPS MoE integration tests
+  remain active with narrowly asserted warning text/category/source. Replay
+  checks use seed 67; final comparison seeds remain 1, 2, 3. No routing or
+  checkpoint-selection contract changed.

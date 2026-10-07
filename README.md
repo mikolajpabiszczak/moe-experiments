@@ -185,6 +185,33 @@ Zero auxiliary weight still logs these diagnostics; dense steps emit
 none. Ordinary training does not evaluate the official test set.
 Running the full comparison experiments remains future work.
 
+### Reproducibility and the MPS limitation
+
+Training seeds model initialization, augmentation and data loading from the
+recipe's `seed`. The independent `data.split_seed=42` keeps the shared
+train/validation partition unchanged. Final comparisons still use seeds 1, 2, 3;
+the small reproducibility tests use only seed 67.
+
+Lightning runs with `deterministic="warn"` and `benchmark=False`, equivalent
+to `torch.use_deterministic_algorithms(True, warn_only=True)` with cuDNN
+benchmarking disabled. Deterministic implementations are used where available;
+unsupported operations emit warnings and continue. Warnings are not suppressed
+in production, and there is no CPU indexing fallback or routing change.
+
+In the current PyTorch build, MPS MoE dispatch/indexing backward uses
+`index_put_with_accumulate_mps`, and top-k gather backward uses
+`scatter_reduce_mps`. Neither has a deterministic implementation. Warning-only
+mode lets MPS MoE training proceed, but **exact replay is not guaranteed**.
+Strict mode would instead stop those runs with a RuntimeError.
+
+Tests enforce exact fresh-run model-state and metric-history replay on CPU for
+dense, top-1 and top-2 models, and on MPS for the tiny dense model. Only the MPS
+MoE exact-replay cases are reported as expected failures without execution.
+Ordinary MPS MoE training tests still run and assert the specific backend warnings.
+Seeded loader/augmentation replay is checked with zero and one worker across
+two epochs. These bounded checks do not promise identical results across
+devices, hardware or library versions, or certify full-run reproducibility.
+
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change
 or with `task --force`. There is no overwrite or resume. The file contains the

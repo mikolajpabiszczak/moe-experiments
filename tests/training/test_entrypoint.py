@@ -26,6 +26,20 @@ from tests.training.test_tracking import (
 )
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
+_MPS_DETERMINISM_WARNING: str = (
+    r"(index_put_with_accumulate_mps|scatter_reduce_mps)"
+    + re.escape(
+        pattern=(
+            " does not have a deterministic implementation, but you set "
+            "'torch.use_deterministic_algorithms(True, warn_only=True)'. "
+            "You can file an issue at "
+            "https://github.com/pytorch/pytorch/issues "
+            "to help us prioritize adding deterministic support for this "
+            "operation."
+        )
+    )
+    + r" \(Triggered internally at [^\n]+/aten/src/ATen/Context\.cpp:\d+\.\)$"
+)
 
 
 @pytest.fixture
@@ -109,7 +123,12 @@ def make_model(*, device: torch.device) -> ViT:
         )
 
 
-def invoke(*, arguments: list[str], device: torch.device) -> None:
+def invoke(
+    *,
+    arguments: list[str],
+    device: torch.device,
+    expect_mps_determinism_warnings: bool = False,
+) -> None:
     deprecation = (
         "`isinstance(treespec, LeafSpec)` is deprecated, use "
         "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
@@ -118,33 +137,57 @@ def invoke(*, arguments: list[str], device: torch.device) -> None:
         "The 'train_dataloader' does not have many workers",
         "The 'val_dataloader' does not have many workers",
     )
-    with warnings.catch_warnings(record=True) as caught:
-        if device.type == "cpu":
+    previous_determinism = torch.are_deterministic_algorithms_enabled()
+    previous_warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    previous_benchmark = torch.backends.cudnn.benchmark
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            if expect_mps_determinism_warnings and device.type == "mps":
+                warnings.filterwarnings(
+                    action="always",
+                    message=_MPS_DETERMINISM_WARNING,
+                    category=UserWarning,
+                    module=(
+                        r"^(moe_experiments\.models\.moe"
+                        r"|torch\.autograd\.graph)$"
+                    ),
+                )
+            if device.type == "cpu":
+                warnings.filterwarnings(
+                    action="always",
+                    message=r"GPU available but not used\.",
+                    category=PossibleUserWarning,
+                )
+            for message in loader_messages:
+                warnings.filterwarnings(
+                    action="always",
+                    message=message,
+                    category=PossibleUserWarning,
+                )
             warnings.filterwarnings(
                 action="always",
-                message=r"GPU available but not used\.",
-                category=PossibleUserWarning,
+                message=f"{re.escape(pattern=deprecation)}$",
+                category=FutureWarning,
+                module=(
+                    r"(lightning\.pytorch\.utilities\._pytree"
+                    r"|torch\.utils\._pytree)$"
+                ),
             )
-        for message in loader_messages:
             warnings.filterwarnings(
-                action="always", message=message, category=PossibleUserWarning
+                action="always",
+                message=f"{re.escape(pattern=_SQLALCHEMY_DEPRECATION)}$",
+                category=DeprecationWarning,
+                module=(
+                    r"mlflow\.store\.tracking\.utils\.sql_trace_metrics_utils$"
+                ),
             )
-        warnings.filterwarnings(
-            action="always",
-            message=f"{re.escape(pattern=deprecation)}$",
-            category=FutureWarning,
-            module=(
-                r"(lightning\.pytorch\.utilities\._pytree"
-                r"|torch\.utils\._pytree)$"
-            ),
+            result = CliRunner().invoke(app=app, args=arguments)
+    finally:
+        torch.use_deterministic_algorithms(
+            mode=previous_determinism, warn_only=previous_warn_only
         )
-        warnings.filterwarnings(
-            action="always",
-            message=f"{re.escape(pattern=_SQLALCHEMY_DEPRECATION)}$",
-            category=DeprecationWarning,
-            module=r"mlflow\.store\.tracking\.utils\.sql_trace_metrics_utils$",
-        )
-        result = CliRunner().invoke(app=app, args=arguments)
+        torch.backends.cudnn.benchmark = previous_benchmark
+    mps_operations: set[str] = set()
     for warning in caught:
         if warning.category.__name__ == "SADeprecationWarning":
             assert warning.category.__module__ == "sqlalchemy.exc"
@@ -160,6 +203,23 @@ def invoke(*, arguments: list[str], device: torch.device) -> None:
                     "/torch/utils/_pytree.py",
                 )
             )
+        elif warning.category is UserWarning:
+            assert expect_mps_determinism_warnings
+            assert device.type == "mps"
+            match = re.fullmatch(
+                pattern=_MPS_DETERMINISM_WARNING, string=str(warning.message)
+            )
+            assert match is not None
+            operation = match.group(1)
+            mps_operations.add(operation)
+            assert warning.filename.endswith(
+                (
+                    "/moe_experiments/models/moe.py",
+                    "/torch/autograd/graph.py",
+                )
+            )
+            if operation == "scatter_reduce_mps":
+                assert warning.filename.endswith("/torch/autograd/graph.py")
         else:
             assert issubclass(warning.category, PossibleUserWarning)
             if str(warning.message).startswith("GPU available but not used."):
@@ -167,6 +227,8 @@ def invoke(*, arguments: list[str], device: torch.device) -> None:
             else:
                 assert str(warning.message).startswith(loader_messages)
     assert result.exit_code == 0, (result.output, result.exception)
+    if expect_mps_determinism_warnings and device.type == "mps":
+        assert "index_put_with_accumulate_mps" in mps_operations
 
 
 def test_real_cli_seeds_trains_logs_and_reloads(
@@ -328,7 +390,11 @@ def test_real_moe_cli_trains_logs_and_reloads(
         hook=observe
     )
     try:
-        invoke(arguments=arguments, device=device)
+        invoke(
+            arguments=arguments,
+            device=device,
+            expect_mps_determinism_warnings=True,
+        )
     finally:
         handle.remove()
     assert dataset_boundary.calls == [True, True]
@@ -429,6 +495,145 @@ def test_real_moe_cli_trains_logs_and_reloads(
         assert balancing.value > 0.0
         assert combined.value == pytest.approx(
             expected=task.value + 0.01 * balancing.value
+        )
+
+
+@pytest.mark.parametrize(argnames="top_k", argvalues=[None, 1, 2])
+def test_seed_67_replays_training_with_warning_only_determinism(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+    top_k: int | None,
+) -> None:
+    if device.type == "mps" and top_k is not None:
+        pytest.xfail(
+            reason=(
+                "MPS MoE indexing/reduction lacks deterministic "
+                "implementations; warning-only mode cannot guarantee "
+                "exact replay"
+            )
+        )
+    config_path = tmp_path / "recipe.yaml"
+    values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
+    values["seed"] = 67
+    values["model"]["dropout"] = 0.2
+    values["model"]["attention_dropout"] = 0.2
+    if top_k is not None:
+        values["model"]["moe"] = {
+            "num_experts": 3,
+            "expert_hidden_dim": 7,
+            "top_k": top_k,
+            "capacity_factor": 0.75,
+            "aux_loss_weight": 0.01,
+        }
+    config_path.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
+    initial: list[dict[str, torch.Tensor]] = []
+    states: list[dict[str, torch.Tensor]] = []
+    previous_determinism = torch.are_deterministic_algorithms_enabled()
+    previous_warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    previous_benchmark = torch.backends.cudnn.benchmark
+
+    def observe(
+        module: torch.nn.Module,
+        name: str,
+        child: torch.nn.Module | None,
+    ) -> None:
+        if isinstance(module, ClassificationModule) and name == "model":
+            assert isinstance(child, ViT)
+            initial.append(
+                {
+                    key: tensor.detach().clone()
+                    for key, tensor in child.state_dict().items()
+                }
+            )
+
+    def check_policy(
+        module: torch.nn.Module, inputs: tuple[object, ...]
+    ) -> None:
+        if isinstance(module, torch.nn.Linear):
+            assert torch.are_deterministic_algorithms_enabled()
+            assert torch.is_deterministic_algorithms_warn_only_enabled()
+            assert not torch.backends.cudnn.benchmark
+
+    registration = (
+        torch.nn.modules.module.register_module_module_registration_hook(
+            hook=observe
+        )
+    )
+    forward = torch.nn.modules.module.register_module_forward_pre_hook(
+        hook=check_policy
+    )
+    try:
+        for replay in range(2):
+            # Fresh runs must seed themselves regardless of caller RNG state.
+            torch.rand(size=(replay + 1,), device=device)
+            checkpoint = tmp_path / f"replay-{replay}" / "final.ckpt"
+            arguments[arguments.index("--checkpoint") + 1] = str(
+                object=checkpoint
+            )
+            invoke(arguments=arguments, device=device)
+            state = torch.load(
+                f=checkpoint, map_location=device, weights_only=True
+            )
+            assert state["epoch"] == 1
+            assert state["global_step"] == 4
+            states.append(state["state_dict"])
+    finally:
+        registration.remove()
+        forward.remove()
+        torch.use_deterministic_algorithms(
+            mode=previous_determinism, warn_only=previous_warn_only
+        )
+        torch.backends.cudnn.benchmark = previous_benchmark
+    assert len(initial) == 2
+    assert initial[0].keys() == initial[1].keys()
+    for name, tensor in initial[0].items():
+        torch.testing.assert_close(
+            actual=tensor, expected=initial[1][name], rtol=0.0, atol=0.0
+        )
+    assert states[0].keys() == states[1].keys()
+    for name, tensor in states[0].items():
+        torch.testing.assert_close(
+            actual=tensor, expected=states[1][name], rtol=0.0, atol=0.0
+        )
+    assert any(
+        not torch.equal(input=tensor, other=states[0][f"model.{name}"])
+        for name, tensor in initial[0].items()
+    )
+    assert dataset_boundary.calls == [True, True, True, True]
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 2
+    assert all(run.info.status == "FINISHED" for run in runs)
+    assert runs[0].data.metrics.keys() == runs[1].data.metrics.keys()
+    assert "test_accuracy" not in runs[0].data.metrics
+    assert any("moe_layer" in key for key in runs[0].data.metrics) == (
+        top_k is not None
+    )
+    for key in runs[0].data.metrics:
+        histories = [
+            [
+                (metric.step, metric.value)
+                for metric in client.get_metric_history(
+                    run_id=run.info.run_id, key=key
+                )
+            ]
+            for run in runs
+        ]
+        assert histories[0]
+        assert histories[0] == histories[1], key
+    for run in runs:
+        downloaded = client.download_artifacts(
+            run_id=run.info.run_id, path="config/resolved.json"
+        )
+        assert (
+            json.loads(s=Path(downloaded).read_text(encoding="utf-8"))
+            == values
         )
 
 
