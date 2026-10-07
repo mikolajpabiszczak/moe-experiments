@@ -129,17 +129,29 @@ It does not construct or evaluate the official-test dataset. A non-null
 configured expert count, expert width and capacity factor. Only `top_k=1` is
 supported; other values fail before execution/tracking. MoE training minimizes
 cross-entropy plus `aux_loss_weight` times the **mean** per-layer balancing loss,
-including pre-capacity assignments for dropped tokens. Zero weight disables
-auxiliary computation. Validation/test loss remains cross-entropy.
+including pre-capacity assignments for dropped tokens. Zero weight keeps the
+objective classification-only; routing diagnostics are still computed.
+Validation/test loss remains cross-entropy.
 Enabled MoE training logs `train_classification_loss` and unweighted
-`train_aux_loss` alongside the combined `train_loss`; dense/zero-weight metric
-names remain unchanged. All loss metrics use sample-weighted epoch aggregation.
+`train_aux_loss` alongside the combined `train_loss`; dense/zero-weight
+classification metric names remain unchanged. All classification loss metrics
+use sample-weighted epoch aggregation.
 The ordinary model forward still returns logits only; the explicit
 `forward_with_aux_loss` path returns logits and the unweighted mean loss
 without cached routing state. When reconstructing a training module for
 checkpoint loading, pass the recipe's auxiliary weight along with its other
 explicit training settings. Resume remains unsupported by the CLI.
-Per-layer metrics and experiment recipes remain future work.
+MoE train/validation steps and explicitly invoked test steps log all six
+per-layer routing metrics from the same forward as their logits. Epoch-only
+names use `{stage}_moe_layer_{block}_{metric}`, appending `_expert_{i}` for
+`expert_fraction`, `mean_router_prob` and `capacity_overflow`. Block/expert
+indices start at zero; stages are `train`, `val` and `test`.
+Fractions, mean probabilities, natural-log entropy and unweighted per-layer
+auxiliary loss use token-weighted epoch means, including CLS and overflow.
+Dropped tokens and per-expert capacity overflow use epoch sums (counts, not
+rates). Zero auxiliary weight still logs these diagnostics; dense steps emit
+none. Ordinary training does not evaluate the official test set.
+Experiment recipes remain future work.
 
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change

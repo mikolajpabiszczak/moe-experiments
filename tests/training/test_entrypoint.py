@@ -303,17 +303,26 @@ def test_real_moe_cli_trains_logs_and_reloads(
     observed: list[ClassificationModule] = []
     initial: dict[str, torch.Tensor] = {}
 
-    def observe(module: torch.nn.Module, inputs: tuple[object, ...]) -> None:
-        if isinstance(module, ClassificationModule) and not observed:
+    def observe(
+        module: torch.nn.Module,
+        name: str,
+        child: torch.nn.Module | None,
+    ) -> None:
+        if (
+            isinstance(module, ClassificationModule)
+            and name == "model"
+            and isinstance(child, ViT)
+            and not observed
+        ):
             observed.append(module)
             initial.update(
                 {
                     name: tensor.detach().clone()
-                    for name, tensor in module.model.state_dict().items()
+                    for name, tensor in child.state_dict().items()
                 }
             )
 
-    handle = torch.nn.modules.module.register_module_forward_pre_hook(
+    handle = torch.nn.modules.module.register_module_module_registration_hook(
         hook=observe
     )
     try:

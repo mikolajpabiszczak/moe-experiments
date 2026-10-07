@@ -8,6 +8,9 @@ from torch import Tensor
 from torch.optim import AdamW
 from torchmetrics.classification import MulticlassAccuracy
 
+from moe_experiments.metrics.routing import RoutingMetrics
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.loss import classification_loss
 from moe_experiments.training.schedule import build_lr_scheduler
@@ -18,6 +21,7 @@ class ClassificationModule(LightningModule):
 
     Lightning computes and resets the logged, stage-specific accuracy objects
     at epoch boundaries. Loss uses batch-size-weighted tensor logging.
+    MoE diagnostics use token-weighted means or sums for rejection counts.
 
     Args:
         model: Explicitly constructed ViT returning raw classification logits.
@@ -31,7 +35,8 @@ class ClassificationModule(LightningModule):
         min_lr: Finite nonnegative final learning rate, no greater than lr.
         aux_loss_weight: Finite nonnegative auxiliary weight from validated
             configuration. Positive values add the weighted mean MoE loss
-            during training only; zero skips auxiliary computation.
+            during training only; zero keeps classification-only training
+            while still computing routing diagnostics.
     """
 
     def __init__(
@@ -127,6 +132,40 @@ class ClassificationModule(LightningModule):
         """
         return self.model(x=x)
 
+    def _log_routing_metrics(
+        self,
+        *,
+        stage: Literal["train", "val", "test"],
+        layer_metrics: dict[int, RoutingMetrics],
+    ) -> None:
+        for layer, metrics in layer_metrics.items():
+            means = {
+                "router_entropy": metrics.router_entropy,
+                "aux_loss": metrics.aux_loss,
+            }
+            counts = {"tokens_dropped": metrics.tokens_dropped}
+            for expert in range(metrics.expert_fraction.numel()):
+                means[f"expert_fraction_expert_{expert}"] = (
+                    metrics.expert_fraction[expert]  # scalar
+                )
+                means[f"mean_router_prob_expert_{expert}"] = (
+                    metrics.mean_router_prob[expert]  # scalar
+                )
+                counts[f"capacity_overflow_expert_{expert}"] = (
+                    metrics.capacity_overflow[expert]  # scalar
+                )
+            for values, reduction in ((means, "mean"), (counts, "sum")):
+                for name, value in values.items():
+                    self.log(
+                        name=f"{stage}_moe_layer_{layer}_{name}",
+                        # Lightning reductions require floating-point counts.
+                        value=value.to(dtype=metrics.router_entropy.dtype),
+                        on_step=False,
+                        on_epoch=True,
+                        reduce_fx=reduction,
+                        batch_size=metrics.token_count,
+                    )
+
     def _step(
         self,
         *,
@@ -136,13 +175,24 @@ class ClassificationModule(LightningModule):
     ) -> Float[Tensor, ""]:
         images, targets = batch
         auxiliary: Tensor | None = None
-        if stage == "train" and self._aux_loss_weight > 0.0:
-            logits, auxiliary = self.model.forward_with_aux_loss(x=images)
+        if any(
+            isinstance(block, TransformerBlock)
+            and isinstance(block.ffn, MoEFFN)
+            for block in self.model.blocks
+        ):
+            logits, auxiliary, layer_metrics = self.model.forward_with_metrics(
+                x=images
+            )
+            self._log_routing_metrics(stage=stage, layer_metrics=layer_metrics)
         else:
             logits = self(x=images)  # (B, N)
         classification = classification_loss(logits=logits, targets=targets)
         loss = classification
-        if auxiliary is not None:
+        if (
+            stage == "train"
+            and self._aux_loss_weight > 0.0
+            and auxiliary is not None
+        ):
             loss = classification + self._aux_loss_weight * auxiliary
             for name, value in (
                 ("train_classification_loss", classification),

@@ -225,7 +225,18 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     Hand-calculated metrics, repeated-forward/layer identity, dense behavior,
     dropout/execution and gradient preservation pass, with 100% statement
     coverage of metrics/MoEFFN/TransformerBlock/ViT; quality checks pass.
-- [ ] **S6.4** Log the MoE metrics to MLflow.
+- [x] **S6.4** Log the MoE metrics to MLflow.
+  - Approved: epoch-only zero-based layer/expert names for train, validation
+    and explicitly invoked test. Fractions, probabilities, entropy and
+    auxiliary loss use token-weighted means; dropped/overflow counts use sums.
+    Zero-weight MoE steps still collect diagnostics, without adding auxiliary
+    loss to classification-only objectives. Dense steps remain unchanged.
+  - Verified: 95 training/CLI/Task cases on CPU and 54 affected cases on MPS.
+    Real temporary SQLite round-trips match independent names/values across
+    unequal batches, layers, stages and epochs; objective/router gradients,
+    single execution, dense behavior and checkpoint regressions pass.
+    Quality checks pass; review approved. The CLI observation-hook update
+    was separately approved and preserves its existing assertions.
 - [ ] **S6.5** Top-2 routing.
 - [ ] **S6.6** Experiment configs: moe2, moe4, moe8.
 - [ ] **S6.7** Experiment configs: moe4_matched, moe4_top2.

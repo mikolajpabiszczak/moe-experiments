@@ -15,8 +15,8 @@ check. MoE configuration, top-1 routing, independent experts and capacity-limite
 MoE FFN dispatch exist and are integrated into ViT and the training CLI.
 MoE training composes cross-entropy with the weighted mean of per-layer
 load-balancing losses; validation/test remain classification-only.
-Explicit per-layer routing-metric collection exists; metric logging and top-2
-routing remain future work.
+Explicit per-layer routing-metric collection exists; S6.4's approved logging
+contract is below. Top-2 routing remains future work.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -217,8 +217,41 @@ The differentiable auxiliary return is separate from its detached metric.
 Metrics are opt-in in both train and eval modes, including when the configured
 auxiliary weight is zero; S6.3 does not change the training objective or logging.
 Empty MoE inputs are rejected, as on the auxiliary-only path.
-S6.4 will approve logging names, stage coverage and epoch aggregation.
+S6.4's approved logging contract follows below.
 Top-2 metric and capacity semantics remain subject to S6.5 approval.
+
+### Routing-metric logging (S6.4)
+
+Classification steps collect metrics from the same forward as their logits,
+in training, validation and explicitly invoked test evaluation. Ordinary
+training still never evaluates the official test set. Dense steps retain
+ordinary forward and emit no routing metrics. No new configuration is needed.
+
+Log epoch-only scalars through Lightning's native MLflow logger:
+`{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}` appended for
+`expert_fraction`, `mean_router_prob` and `capacity_overflow` entries.
+Stage is `train`, `val` or `test`; block and expert indices are zero-based.
+For example, `train_moe_layer_0_expert_fraction_expert_0` and
+`val_moe_layer_1_tokens_dropped`.
+
+- `expert_fraction`, `mean_router_prob`, `router_entropy` and per-layer
+  `aux_loss` use epoch means weighted by each forward's `token_count`.
+  Include CLS and overflow tokens in that denominator.
+- `tokens_dropped` and per-expert `capacity_overflow` use epoch sums:
+  they remain counts, not rates or batch means.
+- Per-layer `aux_loss` is detached and unweighted. Its epoch mean averages
+  forward-level balancing losses, not a loss recomputed from pooled epoch
+  assignment fractions and probabilities.
+- Lightning resets aggregation between epochs and keeps stages independent.
+  Token-count and capacity metadata are not additional logged metrics.
+
+Diagnostics are collected even when `aux_loss_weight=0` and during evaluation.
+This supersedes S6.2's zero-weight auxiliary-computation bypass: the metrics
+path computes an auxiliary loss, but only positive-weight training adds its
+differentiable layer mean to the objective. Validation/test and zero-weight
+training remain classification-only. Existing classification metric names and
+sample weighting, including enabled training's `train_aux_loss`, are unchanged.
+Routers and experts execute once per step; no routing state is cached.
 
 ### Dense parameter accounting
 
@@ -354,15 +387,16 @@ list batches of images and int64 labels `(B,)`, plus Lightning's batch index.
 One private helper returns scalar mean loss without detaching it.
 
 The entry point passes the configured MoE auxiliary weight (default 0.01),
-or zero for dense training. Positive weight enables the explicit auxiliary
-forward during training: `train_loss = cross_entropy + aux_loss_weight *
+or zero for dense training. MoE steps use the explicit metrics
+forward; positive weight enables the training objective
+`train_loss = cross_entropy + aux_loss_weight *
 mean(layer_aux_losses)`. Apply the weight once, not in the model or each layer.
-Zero weight uses ordinary forward and skips balancing-loss computation.
-Dense training remains classification-only. Validation/test use ordinary
-forward and report cross-entropy regardless of auxiliary weight.
+Zero-weight MoE training computes diagnostics but does not add balancing loss.
+Dense training remains classification-only and uses ordinary forward.
+Validation/test report cross-entropy regardless of auxiliary weight.
 Enabled MoE training additionally logs `train_classification_loss` and
 `train_aux_loss` (the unweighted layer mean), using the same batch-size-weighted
-epoch aggregation as total loss. No per-layer routing metrics are added here.
+epoch aggregation as total loss. Per-layer routing metrics follow S6.4 above.
 
 Log epoch-only `train_loss`, `train_accuracy`, `val_loss`, `val_accuracy`,
 `test_loss`, `test_accuracy`. Loss is batch-size-weighted so every example has
@@ -479,7 +513,8 @@ dictionaries through a native recursive alias.
   Trainer cadence, not a guarantee of one record per optimizer update.
   Automatic checkpoint logging is disabled.
 
-Checkpoint artifacts, MoE metrics and official-test logging remain future work.
+MoE metric logging follows S6.4 above. Checkpoint artifacts and the
+official-test evaluation entry point remain future work.
 
 ### Pipeline and local artifact contract
 

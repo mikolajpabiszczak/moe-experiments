@@ -1287,3 +1287,33 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   Metrics include CLS and overflow and are available in train/eval modes.
   S6.4 retains approval of stage coverage, logging names and epoch aggregation;
   top-2 semantics remain S6.5 work.
+
+### 2026-10-07 · Architecture · Token-weighted routing diagnostics in MLflow
+- **Context:** S6.4 Plan gate and implementation.
+- **Observation:** The owner approved epoch-only per-layer routing metrics for
+  train, validation and explicitly invoked test, using zero-based layer/expert
+  names. Fractions, probabilities, entropy and auxiliary loss use token-weighted
+  means; dropped-token and per-expert overflow counts use sums.
+- **Evidence / reasoning:** Unequal final batches need their actual routed-token
+  denominator, including CLS and overflow. Summing rejection counts preserves
+  S6.3 definitions. Averaging forward-level auxiliary losses is not equivalent
+  to recomputing balancing loss from pooled epoch distributions.
+- **Consequence:** All MoE classification steps use the metrics-forward path
+  once. Zero auxiliary weight still computes diagnostics, superseding S6.2's
+  computation bypass; only positive-weight training adds auxiliary loss to the
+  objective. Dense steps keep ordinary forward and no routing metric names.
+  Lightning owns epoch aggregation/reset; no additional routing cache or
+  tracking backend is introduced. Official-test orchestration remains S7.3.
+
+### 2026-10-07 · Library · Lightning reductions require floating-point counts
+- **Context:** S6.4 targeted logging tests.
+- **Observation:** Logging int64 dispatch counts through `self.log` with epoch
+  reduction emits a UserWarning before Lightning converts them to float32.
+  The strict warning policy therefore rejected the initial implementation.
+- **Evidence / reasoning:** Real Trainer/SQLite tests failed on
+  `tokens_dropped` and `capacity_overflow`; direct floating-point conversion
+  before logging uses Lightning's expected reduction input without filtering
+  the warning or changing count-versus-rate semantics.
+- **Consequence:** RoutingMetrics keeps int64 counts. Only the scalar logging
+  boundary converts them to the entropy tensor's floating-point dtype.
+  Epoch sums remain counts; no warning suppression is added.

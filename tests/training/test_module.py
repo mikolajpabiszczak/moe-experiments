@@ -102,9 +102,7 @@ def test_auxiliary_objective_and_stage_separation(
     finally:
         handle.remove()
 
-    assert len(ordinary_calls) == (
-        0 if stage == "train" and weight > 0.0 else 1
-    )
+    assert len(ordinary_calls) == 0
     assert actual.shape == ()
     torch.testing.assert_close(
         actual=actual, expected=torch.tensor(data=expected, device=device)
@@ -168,6 +166,47 @@ def test_auxiliary_training_metrics_weight_examples(
         actual=metrics["train_aux_loss"],
         expected=torch.tensor(data=1.65, device=device),
     )
+
+
+@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.2])
+@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+def test_routing_diagnostics_execute_each_router_and_expert_once(
+    device: torch.device,
+    weight: float,
+    stage: str,
+) -> None:
+    torch.manual_seed(seed=3)
+    module = make_balanced_loss_module(device=device, weight=weight)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    targets = torch.tensor(data=[0, 1], device=device)
+    calls: list[int] = []
+
+    def observe(
+        model: torch.nn.Module, inputs: tuple[object, ...], output: object
+    ) -> None:
+        calls.append(id(model))
+
+    watched: list[torch.nn.Module] = []
+    for block, selected in zip(module.model.blocks, (0, 2), strict=True):
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        watched.extend((block.ffn.router, block.ffn.experts[selected]))
+    handles = [model.register_forward_hook(hook=observe) for model in watched]
+    step = {
+        "train": module.training_step,
+        "val": module.validation_step,
+        "test": module.test_step,
+    }[stage]
+    try:
+        with pytest.warns(
+            expected_warning=UserWarning,
+            match="self.trainer.*not registered",
+        ):
+            step(batch=[images, targets], batch_idx=0)
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert sorted(calls) == sorted(id(model) for model in watched)
 
 
 @pytest.mark.parametrize(argnames="batch_size", argvalues=[1, 3])
