@@ -54,7 +54,7 @@ def build_mlflow_logger(
 
     Returns:
         Lightning's native logger for the new run, with synchronous metric
-        writes and automatic checkpoint artifact logging disabled.
+        writes and retained checkpoint artifact upload during finalization.
 
     Raises:
         ValueError: If an existing experiment uses another artifact location.
@@ -117,7 +117,7 @@ def build_mlflow_logger(
             artifact_location=artifact_uri,
             run_id=run.info.run_id,
             synchronous=True,
-            log_model=False,
+            log_model=True,
         )
     except Exception:
         try:

@@ -283,6 +283,16 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     MoE exact-replay cases are expected failures because deterministic
     indexing/reduction is unsupported; ordinary MPS MoE training remains tested
     with narrowly asserted warnings. Quality checks pass; review approved.
-- [ ] **S7.2** Best-validation checkpoint selection.
+- [x] **S7.2** Best-validation checkpoint selection.
+  - Approved: maximize sample-weighted epoch val_accuracy, retaining the
+    earliest best epoch on ties. Save one full checkpoint at the explicit
+    output after validation; no last/final output, early stopping or resume.
+    Native MLflow finalization uploads the retained checkpoint and metadata.
+  - Verified: 13 new selection/artifact cases failed before implementation.
+    Related checks passed 122 CPU cases and 43 MPS cases, with only the two
+    existing S7.1 MoE exact-replay expected failures. Independent accuracy
+    histories, exact selected model/optimizer/scheduler state, reload logits
+    and byte-identical artifact retrieval pass. Quality checks pass; review
+    approved. No downloads, full training or official-test evaluation.
 - [ ] **S7.3** Single final evaluation on the test set.
 - [ ] **S7.4** Documentation: how to launch each experiment.

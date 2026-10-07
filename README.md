@@ -9,8 +9,9 @@ tracking work, including a bounded real-data smoke check. Parameterized top-k
 MoE is integrated into the model and training CLI, with training-only
 auxiliary-loss composition and per-layer routing metrics logged to MLflow.
 All five MoE comparison recipes are available, including matched-parameter
-and top-2 variants. Best-validation checkpoint selection and final
-official-test evaluation are not implemented yet.
+and top-2 variants. Training selects the best-validation-accuracy checkpoint
+and uploads it to the MLflow run. Final official-test evaluation is not
+implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -120,7 +121,7 @@ With the dataset prepared, run from the repository root:
 task train \
   CONFIG=configs/dense_smoke.yaml ROOT=data/cifar100 \
   SPLIT=data/splits/cifar100-smoke.json \
-  CHECKPOINT=models/dense-smoke/final.ckpt \
+  CHECKPOINT=models/dense-smoke/best.ckpt \
   EXPERIMENT=dense-smoke TRACKING_DIR="$(pwd)/mlflow/smoke"
 ```
 
@@ -139,7 +140,7 @@ The baseline runs **200 epochs and all batches**. Agents do not launch this:
 task train \
   CONFIG=configs/dense.yaml ROOT=data/cifar100 \
   SPLIT=data/splits/cifar100.json \
-  CHECKPOINT=models/dense-seed1/final.ckpt \
+  CHECKPOINT=models/dense-seed1/best.ckpt \
   EXPERIMENT=cifar100-comparison
 ```
 
@@ -214,10 +215,23 @@ devices, hardware or library versions, or certify full-run reproducibility.
 
 **Checkpoint safety:** use a new `.ckpt` path without template braces. Existing
 paths and symlinks are rejected before tracking starts, even after inputs change
-or with `task --force`. There is no overwrite or resume. The file contains the
-**final epoch**, not the best-validation checkpoint, including model/optimizer/
-scheduler state. A failed run can leave its last completed epoch's checkpoint;
-retry with a new path. Checkpoint bytes are not uploaded to MLflow yet.
+or with `task --force`. There is no overwrite or resume. After each validation
+epoch, a strictly higher sample-weighted `val_accuracy` replaces the same
+output. Ties keep the earliest best epoch; validation loss is not a
+selection criterion. All configured epochs still run, with no early stopping.
+The file contains the **best-validation epoch**, including model/optimizer/
+scheduler state, so its epoch/global step may precede training completion.
+The final in-memory model is not automatically restored to those weights.
+There is no separate last/final checkpoint (`save_last=False`).
+
+Native MLflow logging uploads the retained checkpoint during finalization.
+For `best.ckpt`, retrieve `best/best.ckpt` by run ID; `best/metadata.yaml`
+records the selected accuracy and callback settings, and `best/aliases.txt`
+contains native aliases. This is a checkpoint artifact, not a registered
+MLflow model. A failed run may retain/upload its best completed checkpoint;
+check run status and retry with a new local output path.
+Existing `final.ckpt` smoke outputs predate this selection policy and are
+not rewritten; the new smoke example uses `best.ckpt`.
 
 Task resolves relative paths from the repository root; direct Python CLIs use
 the caller's working directory. The direct training CLI requires prepared data

@@ -10,8 +10,9 @@ from typing import Literal, override
 
 import pytest
 import torch
+from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Callback, LightningModule, Trainer
-from lightning.pytorch.callbacks import LearningRateMonitor
+from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import MLFlowLogger
 from loguru import logger as loguru_logger
 from mlflow.tracking.client import MlflowClient
@@ -90,6 +91,88 @@ def get_run_id(*, logger: MLFlowLogger) -> str:
     run_id = logger.run_id
     assert isinstance(run_id, str)
     return run_id
+
+
+def test_checkpoint_upload_waits_for_fit_finalization(
+    tmp_path: Path,
+    device: torch.device,
+    module: ClassificationModule,
+    resolved_config: dict[str, JsonValue],
+) -> None:
+    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    client = logger.experiment
+    run_id = get_run_id(logger=logger)
+    checkpoint = tmp_path / "checkpoints" / "selected.ckpt"
+
+    class BeforeFinalization(Callback):
+        @override
+        def on_fit_end(
+            self, trainer: Trainer, pl_module: LightningModule
+        ) -> None:
+            assert checkpoint.is_file()
+            assert client.get_run(run_id=run_id).info.status == "RUNNING"
+            assert [
+                artifact.path
+                for artifact in client.list_artifacts(run_id=run_id)
+            ] == ["config"]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filterwarnings(
+            action="always",
+            message=r"GPU available but not used\.",
+            category=PossibleUserWarning,
+        )
+        trainer = Trainer(
+            accelerator=device.type,
+            devices=1,
+            default_root_dir=tmp_path,
+            max_epochs=2,
+            num_sanity_val_steps=0,
+            logger=logger,
+            log_every_n_steps=1,
+            callbacks=[
+                BeforeFinalization(),
+                ModelCheckpoint(
+                    dirpath=checkpoint.parent,
+                    filename=checkpoint.stem,
+                    monitor="val_accuracy",
+                    mode="max",
+                    save_top_k=1,
+                    save_on_train_epoch_end=False,
+                    enable_version_counter=False,
+                    auto_insert_metric_name=False,
+                ),
+            ],
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+    for warning in caught:
+        assert device.type == "cpu"
+        assert issubclass(warning.category, PossibleUserWarning)
+        assert str(warning.message).startswith("GPU available but not used.")
+    with loader_advisory(stage="train"):
+        trainer.fit(
+            model=module,
+            train_dataloaders=make_loader(device=device, labels=[0, 1, 2]),
+            val_dataloaders=make_loader(device=device, labels=[0, 0, 1]),
+        )
+    assert client.get_run(run_id=run_id).info.status == "FINISHED"
+    destination = tmp_path / "retrieved"
+    destination.mkdir()
+    downloaded = client.download_artifacts(
+        run_id=run_id,
+        path="selected/selected.ckpt",
+        dst_path=str(object=destination),
+    )
+    assert Path(downloaded).read_bytes() == checkpoint.read_bytes()
+    assert {
+        artifact.path
+        for artifact in client.list_artifacts(run_id=run_id, path="selected")
+    } == {
+        "selected/selected.ckpt",
+        "selected/metadata.yaml",
+        "selected/aliases.txt",
+    }
 
 
 class TrackingReference(Callback):

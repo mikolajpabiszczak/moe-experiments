@@ -17,7 +17,8 @@ MoE training composes cross-entropy with the weighted mean of per-layer
 load-balancing losses; validation/test remain classification-only.
 Explicit per-layer routing-metric collection exists; S6.4's approved logging
 contract is below. Routing supports every configured 1 <= top_k <= num_experts.
-Best-validation checkpoint selection and final test evaluation remain future work.
+Best-validation checkpoint selection and run-linked checkpoint artifacts exist;
+final test evaluation remains future work.
 
 ## Goal and comparison
 
@@ -489,12 +490,22 @@ requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
 - Runs single-device fit with configured epochs, precision, clipping, accumulation,
   batch caps and cadence, plus native LR monitoring and checkpoint saving.
 
-An unmonitored native callback saves each completed epoch within fit, before
-successful run finalization. On success the explicit output contains the
-**final epoch's full checkpoint**, not the best-validation checkpoint. Failed
-runs may retain their last completed epoch; retries need a new path. No automatic
-checkpoint artifact upload. Fit never constructs/evaluates official-test images.
-Best-validation selection remains S7.2; final test evaluation remains S7.3.
+The native `ModelCheckpoint` callback monitors sample-weighted epoch
+`val_accuracy` with `mode="max"`, `save_top_k=1` and
+`save_on_train_epoch_end=False`. After each validation epoch, a strictly
+better accuracy replaces the same explicit output; ties retain the earliest
+best epoch. Validation loss and MoE diagnostics do not break ties or select
+checkpoints. All configured epochs still run: no early stopping or automatic
+reload of selected weights into the final in-memory model.
+
+The output is the **best-validation epoch's full checkpoint**, including model,
+optimizer, scheduler and callback state. Its epoch and global step belong to the
+selected epoch, not necessarily the completed training budget. `save_last=False`:
+no extra last/final files or version-suffixed outputs. A failed run may retain
+its best completed checkpoint; retries need a new path. Successful fit uploads
+the retained checkpoint through native MLflow finalization before marking the
+run finished. Fit never constructs/evaluates official-test images; final test
+evaluation remains S7.3.
 
 ### Real-data smoke contract
 
@@ -506,12 +517,15 @@ validation batches per epoch, accumulation 1. The split stays 45000/5000 with se
 
 Use prepared data without downloading; retain gitignored `data/splits/cifar100-smoke.json`,
 `models/dense-smoke/final.ckpt`, `mlflow/smoke/` and experiment `dense-smoke`.
-Verify epoch 1/global step 6, changed seeded parameters, reloadable finite `(2, 100)`
-logits, exact config/provenance, finite metrics and successful status. Unchanged
+The historical S4.7 smoke output verified final epoch 1/global step 6 before
+best-validation selection existed. New smoke runs retain six optimizer updates,
+but their output epoch/step follow S7.2 selection. Verify changed seeded parameters,
+reloadable finite `(2, 100)` logits, exact config/provenance, finite metrics,
+successful status and byte-identical checkpoint artifact retrieval. Unchanged
 Task inputs must preserve checkpoint bytes/mtime without a new run; changed inputs
-targeting it must fail without overwrite/new run. No test evaluation, checkpoint
-upload or full run. Smoke accuracy is not model-quality evidence; run details
-remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
+targeting it must fail without overwrite/new run. No test evaluation or full run.
+Existing smoke artifacts are not rewritten. Smoke accuracy is not model-quality
+evidence; run details remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
 
 ## Tracking
 
@@ -539,10 +553,23 @@ dictionaries through a native recursive alias.
 - Writes are synchronous. Lightning forwards epoch metrics and finalizes successful/
   failed fits. Native `LearningRateMonitor(logging_interval="step")` follows
   Trainer cadence, not a guarantee of one record per optimizer update.
-  Automatic checkpoint logging is disabled.
+  Native `MLFlowLogger(log_model=True)` uploads the retained top-1 checkpoint
+  during finalization, not every improvement during fit and not an MLflow model
+  registry entry. Upload/storage errors propagate; no successful completion
+  message is emitted after a failed fit/finalization.
 
-MoE metric logging follows S6.4 above. Checkpoint artifacts and the
-official-test evaluation entry point remain future work.
+For a checkpoint named `<stem>.ckpt`, native artifacts are
+`<stem>/<stem>.ckpt`, `<stem>/metadata.yaml` and `<stem>/aliases.txt`.
+This run-relative location derives from the explicit checkpoint filename,
+not the experiment name or an invented local path. Metadata records the
+selected validation score, original filename and callback settings; aliases
+are native descriptive metadata, not separate checkpoints.
+Retrieve checkpoint bytes by MLflow run ID and artifact path. On a failed
+fit, native finalization may also upload an already saved best checkpoint;
+inspect run status rather than treating artifact presence as success.
+
+MoE metric logging follows S6.4 above. The official-test evaluation entry point
+remains future work.
 
 ### Pipeline and local artifact contract
 

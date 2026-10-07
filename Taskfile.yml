@@ -87,7 +87,7 @@ tasks:
         --config "{{.CONFIG}}" --root "{{.ROOT}}"
 
   train:
-    desc: Fit a dense model with explicit inputs and a new final checkpoint
+    desc: Fit a dense or MoE model with a new best-validation checkpoint
     requires:
       vars: [CONFIG, ROOT, SPLIT, CHECKPOINT, EXPERIMENT]
     preconditions:

@@ -1386,3 +1386,33 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   remain active with narrowly asserted warning text/category/source. Replay
   checks use seed 67; final comparison seeds remain 1, 2, 3. No routing or
   checkpoint-selection contract changed.
+
+### 2026-10-07 · Library · Best-validation checkpoint selection without stale last
+- **Context:** S7.2; owner reported stale `save_last=True` checkpoints in an
+  earlier project and requested checks of native Lightning behavior.
+- **Observation:** The installed Lightning 2.6.6 callback updates `last` at
+  epoch/validation end only if a checkpoint was saved at that global step
+  (or `save_last="link"` has a previous checkpoint). It is not an independent
+  final-epoch guarantee. S7.2 instead uses `val_accuracy`, maximization,
+  top-1 retention and explicit validation-end saving, with `save_last=False`.
+  Strict improvement replaces the same explicit output; ties retain the
+  earliest best epoch. Native `log_model=True` uploads that retained file
+  during finalization, with score/settings metadata, before run completion.
+- **Evidence / reasoning:** Read the installed callback/logger implementation.
+  Twelve bounded dense/top-1/top-2 CLI cases independently count validation
+  accuracy for worsening, improving-then-worsening and tied histories; real
+  classifier logits deliberately disagree with loss-based selection.
+  Before implementation all twelve saved epoch 2 rather than expected epoch
+  0 or 1; the thirteenth tracking case could not retrieve an artifact.
+  After implementation all thirteen passed. Related verification passed
+  122 CPU cases and 43 MPS cases; only the two existing S7.1 MoE exact-replay
+  cases were expected failures. Saved model, optimizer and scheduler state
+  match independently captured selected-epoch state exactly, and retrieved
+  artifact bytes match the local output.
+- **Consequence:** Select by checkpoint contents and validation history, not
+  filename or native aliases such as `latest`. Training still completes its
+  budget; the saved epoch/global step can be earlier. Existing final-epoch
+  smoke artifacts remain unchanged. For exact checkpoint-state comparisons,
+  preserve original tensor placement: blanket MPS remapping incorrectly
+  moves AdamW's normally CPU-resident scalar step counter. Separate reload
+  checks still verify inference on the requested device.
