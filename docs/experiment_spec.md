@@ -84,6 +84,14 @@ Tracked [recipes](../configs/) include baseline settings and seed 1 in
 [dense.yaml](../configs/dense.yaml). Numbers come from YAML; dataset/split/checkpoint/
 tracking/repository paths are explicit CLI/Task inputs, not recipes or environment overrides.
 
+S6.6 adds complete explicit [moe2.yaml](../configs/moe2.yaml),
+[moe4.yaml](../configs/moe4.yaml) and [moe8.yaml](../configs/moe8.yaml) recipes.
+They differ from the dense baseline only in `name` and `model.moe`: two/four/eight
+experts, width 768, top-k 1, capacity factor 1.25 and auxiliary weight 0.01.
+Seed 1 and all shared model, data, optimization and runtime settings remain
+identical, including CPU, 200 epochs and no batch caps. Matched-parameter and
+top-2 recipes remain S6.7 work.
+
 `load_config(path: Path) -> ExperimentConfig` reads UTF-8 YAML safely and requires
 a top-level mapping. Partial recipes use schema defaults. Duplicate keys at any
 depth, merge-key inheritance, includes and arbitrary Python-object construction

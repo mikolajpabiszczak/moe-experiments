@@ -254,7 +254,15 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     of router/MoEFFN/balancing loss/TransformerBlock/ViT. Test compatibility
     repairs were separately approved without changing expected values;
     review approved.
-- [ ] **S6.6** Experiment configs: moe2, moe4, moe8.
+- [x] **S6.6** Experiment configs: moe2, moe4, moe8.
+  - Approved: complete explicit top-1 recipes with expert width 768,
+    capacity factor 1.25 and auxiliary weight 0.01. Only name and model.moe
+    differ from dense; seed 1 and all shared settings remain identical.
+  - Verified: 82 configuration/parameter-count regressions passed before
+    and after. Actual raw/resolved recipes match independent expectations;
+    constructed whole-model totals are 4,488,496 / 8,041,276 / 15,146,836,
+    with expert-weight ratios 2x/4x/8x total and 1x nominal active.
+    Quality checks pass; review approved. No training or downloads.
 - [ ] **S6.7** Experiment configs: moe4_matched, moe4_top2.
 
 ## Phase 7: Reproducibility and evaluation

@@ -8,8 +8,9 @@ Only the Transformer FFN slot changes between compared architectures.
 tracking work, including a bounded real-data smoke check. Parameterized top-k
 MoE is integrated into the model and training CLI, with training-only
 auxiliary-loss composition and per-layer routing metrics logged to MLflow.
-MoE comparison recipes, best-validation checkpoint selection and final
-official-test evaluation are not implemented yet.
+Top-1 comparison recipes for two, four and eight experts are available.
+Matched-parameter and top-2 recipes, best-validation checkpoint selection
+and final official-test evaluation are not implemented yet.
 
 - [Experiment specification](docs/experiment_spec.md): authoritative contracts
   and open decisions.
@@ -47,6 +48,15 @@ Hooks include quality/secret checks and a commit-message check for
 Recipes live in [configs/](configs/). [dense.yaml](configs/dense.yaml) lists the
 baseline defaults: a 2,710,948-parameter ViT, batch size 128 and 200 epochs.
 [dense_smoke.yaml](configs/dense_smoke.yaml) is explicitly bounded for smoke use.
+
+The top-1 comparison recipes [moe2.yaml](configs/moe2.yaml),
+[moe4.yaml](configs/moe4.yaml) and [moe8.yaml](configs/moe8.yaml) use two,
+four and eight experts per block, respectively. Each expert has hidden width
+768; capacity factor is 1.25 and auxiliary-loss weight is 0.01. All shared
+settings match the dense baseline, including seed 1, CPU and the full 200-epoch
+budget. These are not smoke recipes. Total expert linear weights are 2x/4x/8x
+the dense FFN weights, while nominal selected expert weights per token are 1x;
+these ratios exclude biases, routers, shared attention and capacity dropping.
 
 - Each recipe requires `name` and a run `seed`. The independent
   `data.split_seed=42` fixes the shared 45,000/5,000 train/validation partition.
