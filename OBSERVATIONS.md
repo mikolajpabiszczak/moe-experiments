@@ -1270,3 +1270,20 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Keep expected tensors on the fixture and normalize the
   returned metric device explicitly. Do not disable device checks, change
   numerical tolerances or change production logging.
+
+### 2026-10-07 · Architecture · Explicit routing metrics from actual dispatch
+- **Context:** S6.3 Plan gate and implementation.
+- **Observation:** The owner approved explicit metrics-forward methods returning
+  detached per-layer metrics beside the differentiable auxiliary loss. Load
+  fractions and mean probabilities include pre-capacity assignments; entropy
+  is the mean per-token natural-log entropy. Dropped tokens are a scalar count,
+  and capacity overflow is a rejected-assignment count per expert.
+- **Evidence / reasoning:** Pre-capacity fractions agree with the balancing
+  objective; exact rejection counts are collected inside dispatch rather than
+  inferred from zero-valued expert outputs. Token count and capacity metadata
+  preserve denominators for subsequent logging decisions. Explicit returns
+  avoid stale-batch state, cached computation graphs and repeated routing.
+- **Consequence:** Ordinary and auxiliary-only forwards remain unchanged.
+  Metrics include CLS and overflow and are available in train/eval modes.
+  S6.4 retains approval of stage coverage, logging names and epoch aggregation;
+  top-2 semantics remain S6.5 work.

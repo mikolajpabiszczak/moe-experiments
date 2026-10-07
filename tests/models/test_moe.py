@@ -193,6 +193,291 @@ def interleaved_tokens(device: torch.device) -> Tensor:
     return x
 
 
+@pytest.mark.parametrize(argnames="training", argvalues=[False, True])
+@pytest.mark.parametrize(
+    argnames=("capacity_factor", "capacity", "overflow", "retained"),
+    argvalues=[
+        (0.5, 1, [2, 1, 0], [0, 2, 4]),
+        (1.0, 2, [1, 0, 0], [0, 1, 2, 3, 4]),
+        (3.0, 6, [0, 0, 0], [0, 1, 2, 3, 4, 5]),
+    ],
+)
+def test_metrics_match_hand_calculated_dispatch(
+    device: torch.device,
+    training: bool,
+    capacity_factor: float,
+    capacity: int,
+    overflow: list[int],
+    retained: list[int],
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = make_layer(device=device)
+    layer.capacity_factor = capacity_factor
+    layer.train(mode=training)
+    rows = [
+        [0.6, 0.3, 0.1],
+        [0.6, 0.3, 0.1],
+        [0.2, 0.7, 0.1],
+        [0.2, 0.7, 0.1],
+        [0.2, 0.3, 0.5],
+        [0.4, 0.4, 0.2],
+    ]
+    probabilities = torch.tensor(data=rows, device=device)
+    with torch.no_grad():
+        layer.router.proj.weight.zero_()
+        layer.router.proj.weight[:, :3].copy_(
+            other=torch.eye(n=3, device=device)
+        )
+        layer.router.proj.bias.zero_()
+    flat = torch.cat(
+        tensors=(
+            probabilities.log(),
+            torch.zeros(size=(6, 1), device=device),
+        ),
+        dim=-1,
+    )
+    x = flat.reshape(shape=(2, 3, 4)).requires_grad_()
+    expected = torch.zeros_like(input=flat)
+    assignments = [0, 0, 1, 1, 2, 0]
+    for position in retained:
+        expert = assignments[position]
+        expected[position] = (
+            probabilities[position, expert]
+            * layer.experts[expert](
+                x=flat[position : position + 1].unsqueeze(dim=0)
+            )[0, 0]
+        )
+    fractions = torch.tensor(data=[0.5, 1 / 3, 1 / 6], device=device)
+    means = torch.tensor(data=[11 / 30, 9 / 20, 11 / 60], device=device)
+    entropy = (
+        -sum(
+            probability * math.log(probability)
+            for row in rows
+            for probability in row
+        )
+        / 6
+    )
+    auxiliary_value = 3 * (0.5 * 11 / 30 + 1 / 3 * 9 / 20 + 1 / 6 * 11 / 60)
+
+    output, auxiliary, metrics = layer.forward_with_metrics(x=x)
+
+    assert output.shape == (2, 3, 4)
+    torch.testing.assert_close(
+        actual=output, expected=expected.reshape(shape=x.shape)
+    )
+    assert metrics.token_count == 6
+    assert metrics.capacity == capacity
+    assert auxiliary.shape == ()
+    assert auxiliary.requires_grad
+    torch.testing.assert_close(
+        actual=auxiliary,
+        expected=torch.tensor(data=auxiliary_value, device=device),
+    )
+    for actual, expected_metric in (
+        (metrics.expert_fraction, fractions),
+        (metrics.mean_router_prob, means),
+        (
+            metrics.router_entropy,
+            torch.tensor(data=entropy, device=device),
+        ),
+        (
+            metrics.tokens_dropped,
+            torch.tensor(data=sum(overflow), device=device),
+        ),
+        (
+            metrics.capacity_overflow,
+            torch.tensor(data=overflow, device=device),
+        ),
+        (
+            metrics.aux_loss,
+            torch.tensor(data=auxiliary_value, device=device),
+        ),
+    ):
+        assert actual.shape == expected_metric.shape
+        assert actual.device == x.device
+        assert actual.dtype == expected_metric.dtype
+        assert not actual.requires_grad
+        assert actual.grad_fn is None
+        torch.testing.assert_close(actual=actual, expected=expected_metric)
+
+
+@pytest.mark.parametrize(argnames="saturated", argvalues=[False, True])
+def test_metrics_unused_experts_ties_and_zero_probability_entropy(
+    device: torch.device, saturated: bool
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = make_layer(device=device)
+    layer.capacity_factor = 0.5
+    with torch.no_grad():
+        layer.router.proj.weight.zero_()
+        layer.router.proj.bias.copy_(
+            other=torch.tensor(
+                data=[0.0, -1000.0, -1000.0] if saturated else [0.0] * 3,
+                device=device,
+            )
+        )
+    x = torch.randn(size=(1, 4, 4), device=device)
+    probability = 1.0 if saturated else 1 / 3
+    expected = torch.zeros_like(input=x)
+    expected[:, :1] = probability * layer.experts[0](x=x[:, :1])
+
+    output, auxiliary, metrics = layer.forward_with_metrics(x=x)
+
+    assert output.shape == x.shape
+    torch.testing.assert_close(actual=output, expected=expected)
+    torch.testing.assert_close(
+        actual=metrics.expert_fraction,
+        expected=torch.tensor(data=[1.0, 0.0, 0.0], device=device),
+    )
+    torch.testing.assert_close(
+        actual=metrics.mean_router_prob,
+        expected=torch.tensor(
+            data=[1.0, 0.0, 0.0] if saturated else [1 / 3] * 3,
+            device=device,
+        ),
+    )
+    torch.testing.assert_close(
+        actual=metrics.router_entropy,
+        expected=torch.tensor(
+            data=0.0 if saturated else math.log(3), device=device
+        ),
+    )
+    torch.testing.assert_close(
+        actual=metrics.capacity_overflow,
+        expected=torch.tensor(data=[3, 0, 0], device=device),
+    )
+    assert metrics.tokens_dropped.item() == 3
+    torch.testing.assert_close(
+        actual=auxiliary,
+        expected=torch.tensor(data=3.0 if saturated else 1.0, device=device),
+    )
+    torch.testing.assert_close(actual=metrics.aux_loss, expected=auxiliary)
+
+
+def test_metrics_repeated_forward_has_no_stale_values(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = make_layer(device=device)
+    layer.capacity_factor = 0.5
+    with torch.no_grad():
+        layer.router.proj.weight.zero_()
+        layer.router.proj.bias.copy_(
+            other=torch.tensor(data=[0.6, 0.3, 0.1], device=device).log()
+        )
+    first_x = torch.randn(size=(1, 6, 4), device=device)
+    _, first_auxiliary, first = layer.forward_with_metrics(x=first_x)
+    with torch.no_grad():
+        layer.router.proj.bias.copy_(
+            other=torch.tensor(data=[0.2, 0.3, 0.5], device=device).log()
+        )
+    second_x = torch.randn(size=(1, 2, 4), device=device)
+    layer(x=second_x)
+    layer.forward_with_aux_loss(x=second_x)
+
+    _, second_auxiliary, second = layer.forward_with_metrics(x=second_x)
+
+    assert first is not second
+    assert (first.token_count, first.capacity) == (6, 1)
+    assert (second.token_count, second.capacity) == (2, 1)
+    assert first.tokens_dropped.item() == 5
+    assert second.tokens_dropped.item() == 1
+    for actual, values in (
+        (first.expert_fraction, [1.0, 0.0, 0.0]),
+        (second.expert_fraction, [0.0, 0.0, 1.0]),
+        (first.mean_router_prob, [0.6, 0.3, 0.1]),
+        (second.mean_router_prob, [0.2, 0.3, 0.5]),
+    ):
+        torch.testing.assert_close(
+            actual=actual, expected=torch.tensor(data=values, device=device)
+        )
+    torch.testing.assert_close(
+        actual=first.aux_loss,
+        expected=torch.tensor(data=1.8, device=device),
+    )
+    torch.testing.assert_close(
+        actual=second.aux_loss,
+        expected=torch.tensor(data=1.5, device=device),
+    )
+    torch.testing.assert_close(
+        actual=first_auxiliary.detach(), expected=first.aux_loss
+    )
+    torch.testing.assert_close(
+        actual=second_auxiliary.detach(), expected=second.aux_loss
+    )
+
+
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
+def test_metrics_preserve_dropout_execution_and_auxiliary_backward(
+    device: torch.device, seed: int
+) -> None:
+    torch.manual_seed(seed=seed)
+    layer = make_layer(device=device, dropout=0.5)
+    layer.capacity_factor = 0.5
+    reference = deepcopy(x=layer)
+    x = torch.randn(size=(2, 5, 4), device=device, requires_grad=True)
+    reference_x = x.detach().clone().requires_grad_()
+    calls: list[int] = []
+
+    def observe(
+        module: torch.nn.Module, inputs: tuple[object, ...], output: object
+    ) -> None:
+        calls.append(id(module))
+
+    handles = [
+        module.register_forward_hook(hook=observe)
+        for module in (layer.router, *layer.experts)
+    ]
+    try:
+        torch.manual_seed(seed=5)
+        layer(x=x)
+        expected_calls = calls.copy()
+        calls.clear()
+        torch.manual_seed(seed=5)
+        output, auxiliary, metrics = layer.forward_with_metrics(x=x)
+    finally:
+        for handle in handles:
+            handle.remove()
+    torch.manual_seed(seed=5)
+    expected_output, expected_auxiliary = reference.forward_with_aux_loss(
+        x=reference_x
+    )
+
+    assert calls == expected_calls
+    assert calls.count(id(layer.router)) == 1
+    torch.testing.assert_close(
+        actual=output, expected=expected_output, rtol=0.0, atol=0.0
+    )
+    torch.testing.assert_close(actual=auxiliary, expected=expected_auxiliary)
+    torch.testing.assert_close(
+        actual=metrics.aux_loss, expected=expected_auxiliary.detach()
+    )
+    (output.square().sum() + 0.01 * auxiliary).backward()
+    (expected_output.square().sum() + 0.01 * expected_auxiliary).backward()
+    assert x.grad is not None
+    assert reference_x.grad is not None
+    torch.testing.assert_close(actual=x.grad, expected=reference_x.grad)
+    for actual, expected_parameter in zip(
+        layer.parameters(), reference.parameters(), strict=True
+    ):
+        if expected_parameter.grad is None:
+            assert actual.grad is None
+        else:
+            assert actual.grad is not None
+            torch.testing.assert_close(
+                actual=actual.grad, expected=expected_parameter.grad
+            )
+
+
+def test_metrics_reject_empty_input(device: torch.device) -> None:
+    torch.manual_seed(seed=0)
+    layer = make_layer(device=device)
+    x = torch.empty(size=(1, 0, 4), device=device)
+
+    with pytest.raises(expected_exception=ValueError, match="nonempty"):
+        layer.forward_with_metrics(x=x)
+
+
 @pytest.mark.parametrize(
     argnames=("batch_size", "num_tokens", "num_experts"),
     argvalues=[(1, 1, 1), (2, 5, 3), (3, 2, 4)],

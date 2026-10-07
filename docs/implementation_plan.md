@@ -211,9 +211,20 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     references, dropout/execution preservation, stage/zero-weight bypass,
     sample-weighted metrics and real offline CLI/MLflow checks; quality checks
     pass, with 100% MoEFFN/TransformerBlock/ViT statement coverage.
-- [ ] **S6.3** Collect per-layer MoE metrics: expert_fraction,
+- [x] **S6.3** Collect per-layer MoE metrics: expert_fraction,
   mean_router_prob, router_entropy, tokens_dropped, capacity_overflow,
   aux_loss.
+  - Approved: explicit metrics-forward methods return detached per-layer
+    tensors alongside differentiable auxiliary losses, without cached state.
+    Fractions/probabilities include pre-capacity assignments; entropy uses
+    natural-log units. Actual dispatch supplies scalar dropped-token and
+    per-expert overflow counts, with token-count/capacity metadata.
+    Logging names, stage coverage and epoch aggregation remain S6.4.
+  - Verified: 19 new cases failed before implementation; 327 model/training/
+    Task regression cases passed on CPU and 118 affected cases on MPS.
+    Hand-calculated metrics, repeated-forward/layer identity, dense behavior,
+    dropout/execution and gradient preservation pass, with 100% statement
+    coverage of metrics/MoEFFN/TransformerBlock/ViT; quality checks pass.
 - [ ] **S6.4** Log the MoE metrics to MLflow.
 - [ ] **S6.5** Top-2 routing.
 - [ ] **S6.6** Experiment configs: moe2, moe4, moe8.

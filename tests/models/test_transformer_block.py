@@ -76,6 +76,65 @@ def test_auxiliary_forward_preserves_residual_output(
         assert auxiliary is None
 
 
+@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
+def test_metrics_forward_preserves_residual_and_dense_behavior(
+    device: torch.device, use_moe: bool
+) -> None:
+    torch.manual_seed(seed=0)
+    with device:
+        ffn = (
+            MoEFFN(
+                d_model=8,
+                num_experts=3,
+                expert_hidden_dim=7,
+                dropout=0.0,
+                capacity_factor=0.5,
+            )
+            if use_moe
+            else DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0)
+        )
+        block = TransformerBlock(
+            d_model=8,
+            num_heads=2,
+            dropout=0.0,
+            attention_dropout=0.0,
+            ffn=ffn,
+        )
+    if isinstance(ffn, MoEFFN):
+        with torch.no_grad():
+            ffn.router.proj.weight.zero_()
+            ffn.router.proj.bias.copy_(
+                other=torch.tensor(data=[0.6, 0.3, 0.1], device=device).log()
+            )
+    x = torch.randn(size=(2, 5, 8), device=device)
+
+    output, auxiliary, metrics = block.forward_with_metrics(x=x)
+
+    assert output.shape == x.shape
+    torch.testing.assert_close(
+        actual=output, expected=reference_block(block=block, x=x)
+    )
+    if use_moe:
+        assert auxiliary is not None
+        assert auxiliary.requires_grad
+        assert metrics is not None
+        assert metrics.token_count == 10
+        assert metrics.capacity == 2
+        assert metrics.tokens_dropped.item() == 8
+        torch.testing.assert_close(
+            actual=metrics.capacity_overflow,
+            expected=torch.tensor(data=[8, 0, 0], device=device),
+        )
+        torch.testing.assert_close(
+            actual=auxiliary,
+            expected=torch.tensor(data=1.8, device=device),
+        )
+        assert not metrics.aux_loss.requires_grad
+    else:
+        assert auxiliary is None
+        assert metrics is None
+
+
 @pytest.mark.parametrize(
     argnames=("batch_size", "num_tokens", "d_model", "num_heads"),
     argvalues=[(1, 1, 4, 1), (2, 5, 8, 2), (3, 2, 12, 3)],

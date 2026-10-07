@@ -4,6 +4,7 @@ import torch
 from jaxtyping import Float
 from torch import Tensor, nn
 
+from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.embedding import ViTEmbedding
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
@@ -137,7 +138,9 @@ class ViT(nn.Module):
             ValueError: If input channels or spatial dimensions do not match
                 the configured embedding input.
         """
-        logits, _ = self._forward(x=x, with_aux_loss=False)
+        logits, _, _ = self._forward(
+            x=x, with_aux_loss=False, with_metrics=False
+        )
         return logits
 
     def forward_with_aux_loss(
@@ -158,15 +161,61 @@ class ViT(nn.Module):
                 configured input, or a MoE input is empty.
             RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
-        return self._forward(x=x, with_aux_loss=True)
+        logits, auxiliary, _ = self._forward(
+            x=x, with_aux_loss=True, with_metrics=False
+        )
+        return logits, auxiliary
+
+    def forward_with_metrics(
+        self, x: Float[Tensor, "B C IH IW"]
+    ) -> tuple[
+        Float[Tensor, "B N"],
+        Float[Tensor, ""] | None,
+        dict[int, RoutingMetrics],
+    ]:
+        """Return logits, mean auxiliary loss and per-MoE-block metrics.
+
+        Args:
+            x: Images shaped (B, C, IH, IW), matching the configured input.
+
+        Returns:
+            Raw logits shaped (B, N), the differentiable unweighted mean
+            auxiliary loss and detached metrics keyed by zero-based block
+            index. Dense models return None for the loss and an empty mapping.
+            Routing and backbone execution happen once, without cached state.
+
+        Raises:
+            ValueError: If channels or spatial dimensions do not match the
+                configured input, or a MoE input is empty.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        return self._forward(x=x, with_aux_loss=True, with_metrics=True)
 
     def _forward(
-        self, *, x: Float[Tensor, "B C IH IW"], with_aux_loss: bool
-    ) -> tuple[Float[Tensor, "B N"], Float[Tensor, ""] | None]:
+        self,
+        *,
+        x: Float[Tensor, "B C IH IW"],
+        with_aux_loss: bool,
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B N"],
+        Float[Tensor, ""] | None,
+        dict[int, RoutingMetrics],
+    ]:
         tokens = self.embedding(x=x)  # (B, L, D)
         layer_losses: list[Tensor] = []
-        for block in self.blocks:
-            if with_aux_loss:
+        layer_metrics: dict[int, RoutingMetrics] = {}
+        for index, block in enumerate(self.blocks):
+            if with_metrics:
+                assert isinstance(block, TransformerBlock)
+                tokens, auxiliary, metrics = block.forward_with_metrics(
+                    x=tokens
+                )
+                if auxiliary is not None:
+                    layer_losses.append(auxiliary)
+                if metrics is not None:
+                    layer_metrics[index] = metrics
+            elif with_aux_loss:
                 assert isinstance(block, TransformerBlock)
                 tokens, auxiliary = block.forward_with_aux_loss(x=tokens)
                 if auxiliary is not None:
@@ -179,4 +228,4 @@ class ViT(nn.Module):
         auxiliary = (
             torch.stack(tensors=layer_losses).mean() if layer_losses else None
         )
-        return logits, auxiliary
+        return logits, auxiliary, layer_metrics

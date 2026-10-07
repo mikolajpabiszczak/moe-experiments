@@ -21,7 +21,7 @@ def image(device: torch.device) -> Tensor:
 
 @pytest.mark.parametrize(argnames="training", argvalues=[False, True])
 def test_transform_output_shape_dtype_and_device(
-    device: torch.device, image: Tensor, training: bool
+    image: Tensor, training: bool
 ) -> None:
     torch.manual_seed(seed=0)
     transform = (
@@ -38,7 +38,7 @@ def test_transform_output_shape_dtype_and_device(
 
     assert output.shape == (3, 32, 32)
     assert output.dtype == torch.float32
-    assert output.device == device
+    assert output.device == image.device
 
 
 def test_eval_matches_manual_cifar100_normalization(

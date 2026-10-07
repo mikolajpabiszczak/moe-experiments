@@ -328,6 +328,157 @@ def test_dense_auxiliary_forward_returns_no_loss(
     )
 
 
+def test_metrics_forward_returns_independent_current_layer_values(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device, capacity_factor=0.5)
+    distributions = [[0.6, 0.3, 0.1], [0.2, 0.3, 0.5]]
+    for block, distribution in zip(model.blocks, distributions, strict=True):
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        with torch.no_grad():
+            block.ffn.router.proj.weight.zero_()
+            block.ffn.router.proj.bias.copy_(
+                other=torch.tensor(data=distribution, device=device).log()
+            )
+    previous = None
+    for batch_size in (2, 1):
+        images = torch.randn(size=(batch_size, 3, 4, 4), device=device)
+        expected_logits, expected_auxiliary = model.forward_with_aux_loss(
+            x=images
+        )
+
+        logits, auxiliary, layers = model.forward_with_metrics(x=images)
+
+        assert logits.shape == (batch_size, 5)
+        torch.testing.assert_close(actual=logits, expected=expected_logits)
+        assert auxiliary is not None
+        assert expected_auxiliary is not None
+        assert auxiliary.requires_grad
+        torch.testing.assert_close(
+            actual=auxiliary, expected=expected_auxiliary
+        )
+        torch.testing.assert_close(
+            actual=auxiliary,
+            expected=torch.tensor(data=1.65, device=device),
+        )
+        assert set(layers) == {0, 1}
+        for index, metrics in layers.items():
+            assert metrics.token_count == batch_size * 5
+            assert metrics.capacity == (2 if batch_size == 2 else 1)
+            assert metrics.tokens_dropped.item() == (
+                8 if batch_size == 2 else 4
+            )
+            torch.testing.assert_close(
+                actual=metrics.expert_fraction,
+                expected=torch.tensor(
+                    data=[1.0, 0.0, 0.0] if index == 0 else [0.0, 0.0, 1.0],
+                    device=device,
+                ),
+            )
+            torch.testing.assert_close(
+                actual=metrics.mean_router_prob,
+                expected=torch.tensor(
+                    data=distributions[index], device=device
+                ),
+            )
+            torch.testing.assert_close(
+                actual=metrics.aux_loss,
+                expected=torch.tensor(
+                    data=1.8 if index == 0 else 1.5, device=device
+                ),
+            )
+            assert not metrics.aux_loss.requires_grad
+        if previous is not None:
+            assert previous is not layers
+            assert all(
+                metric.token_count == 10 for metric in previous.values()
+            )
+        previous = layers
+
+
+@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
+def test_metrics_forward_preserves_backbone_dropout_and_gradients(
+    device: torch.device, use_moe: bool
+) -> None:
+    torch.manual_seed(seed=0)
+    model = (
+        make_small_moe_vit(device=device, dropout=0.5)
+        if use_moe
+        else make_small_vit(device=device, dropout=0.5, attention_dropout=0.5)
+    )
+    reference = deepcopy(x=model)
+    images = torch.randn(size=(2, 3, 4, 4), device=device, requires_grad=True)
+    reference_images = images.detach().clone().requires_grad_()
+    torch.manual_seed(seed=5)
+    expected_logits, expected_auxiliary = reference.forward_with_aux_loss(
+        x=reference_images
+    )
+    torch.manual_seed(seed=5)
+
+    logits, auxiliary, layers = model.forward_with_metrics(x=images)
+
+    assert logits.shape == (2, 5)
+    torch.testing.assert_close(
+        actual=logits, expected=expected_logits, rtol=0.0, atol=0.0
+    )
+    loss = logits.square().sum()
+    expected_loss = expected_logits.square().sum()
+    if use_moe:
+        assert auxiliary is not None
+        assert expected_auxiliary is not None
+        assert set(layers) == {0, 1}
+        loss = loss + 0.01 * auxiliary
+        expected_loss = expected_loss + 0.01 * expected_auxiliary
+    else:
+        assert auxiliary is None
+        assert expected_auxiliary is None
+        assert layers == {}
+    loss.backward()
+    expected_loss.backward()
+    assert images.grad is not None
+    assert reference_images.grad is not None
+    torch.testing.assert_close(
+        actual=images.grad, expected=reference_images.grad
+    )
+    for actual, expected in zip(
+        model.parameters(), reference.parameters(), strict=True
+    ):
+        if expected.grad is None:
+            assert actual.grad is None
+        else:
+            assert actual.grad is not None
+            torch.testing.assert_close(
+                actual=actual.grad, expected=expected.grad
+            )
+
+
+def test_metrics_forward_keeps_original_block_indices(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device)
+    first = model.blocks[0]
+    assert isinstance(first, TransformerBlock)
+    first.ffn = DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0).to(
+        device=device
+    )
+    images = torch.randn(size=(1, 3, 4, 4), device=device)
+    expected_logits, expected_auxiliary = model.forward_with_aux_loss(x=images)
+
+    logits, auxiliary, layers = model.forward_with_metrics(x=images)
+
+    assert set(layers) == {1}
+    assert auxiliary is not None
+    assert expected_auxiliary is not None
+    torch.testing.assert_close(actual=logits, expected=expected_logits)
+    torch.testing.assert_close(actual=auxiliary, expected=expected_auxiliary)
+    torch.testing.assert_close(
+        actual=auxiliary.detach(), expected=layers[1].aux_loss
+    )
+
+
 def test_default_blocks_remain_dense(vit: ViT) -> None:
     assert all(isinstance(block.ffn, DenseFFN) for block in vit.blocks)
 

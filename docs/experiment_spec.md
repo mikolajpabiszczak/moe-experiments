@@ -15,7 +15,8 @@ check. MoE configuration, top-1 routing, independent experts and capacity-limite
 MoE FFN dispatch exist and are integrated into ViT and the training CLI.
 MoE training composes cross-entropy with the weighted mean of per-layer
 load-balancing losses; validation/test remain classification-only.
-Per-layer routing metrics and top-2 routing remain future work.
+Explicit per-layer routing-metric collection exists; metric logging and top-2
+routing remain future work.
 Best-validation checkpoint selection and final test evaluation remain future work.
 
 ## Goal and comparison
@@ -184,6 +185,40 @@ All ordinary forwards remain tensor-only. Shared implementation preserves
 dispatch/backbone behavior and executes each router/expert only once.
 Losses travel through explicit return values; no hooks, cached losses,
 retained routing state or detached training-loss tensors are used.
+
+### Explicit routing-metrics path (S6.3)
+
+`MoEFFN.forward_with_metrics(x)` returns transformed `(B, L, D)` tokens,
+the differentiable unweighted scalar auxiliary loss, and a frozen
+`RoutingMetrics` dataclass. Router execution and capacity selection happen
+once, shared with the output computation. Metrics contain detached tensors on
+the input device; no routing state is retained on modules.
+`TransformerBlock.forward_with_metrics(x)` returns residual-updated tokens,
+the auxiliary loss and metrics, with both latter values `None` for dense FFNs.
+`ViT.forward_with_metrics(x)` returns logits, the differentiable unweighted
+mean auxiliary loss (or `None` for dense models), and a dictionary of metrics
+keyed by zero-based MoE block index (empty for dense models).
+Ordinary and auxiliary-only forward interfaces remain unchanged.
+
+For top-1 routing over all `T = B * L` tokens, including CLS:
+
+| Field | Shape/type | Definition |
+| --- | --- | --- |
+| `expert_fraction` | float `(E,)` | Pre-capacity assignment counts divided by T, including overflow. |
+| `mean_router_prob` | float `(E,)` | Mean full softmax probability per expert over all tokens. |
+| `router_entropy` | float scalar | Mean per-token `-sum_i(p_i * log(p_i))`, in natural-log units; zero probabilities contribute zero. |
+| `tokens_dropped` | int64 scalar | Number of tokens actually rejected by dispatch. |
+| `capacity_overflow` | int64 `(E,)` | Number of assignments actually rejected per expert; sums to tokens_dropped for top-1. |
+| `aux_loss` | float scalar | Detached, unweighted pre-capacity balancing loss. |
+| `token_count` | Python int | T, for subsequent token-weighted aggregation. |
+| `capacity` | Python int | Per-expert capacity `ceil(T / E * capacity_factor)`. |
+
+The differentiable auxiliary return is separate from its detached metric.
+Metrics are opt-in in both train and eval modes, including when the configured
+auxiliary weight is zero; S6.3 does not change the training objective or logging.
+Empty MoE inputs are rejected, as on the auxiliary-only path.
+S6.4 will approve logging names, stage coverage and epoch aggregation.
+Top-2 metric and capacity semantics remain subject to S6.5 approval.
 
 ### Dense parameter accounting
 
