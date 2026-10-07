@@ -241,7 +241,7 @@ def invoke(
     arguments: list[str],
     device: torch.device,
     expect_mps_determinism_warnings: bool = False,
-) -> None:
+) -> str:
     deprecation = (
         "`isinstance(treespec, LeafSpec)` is deprecated, use "
         "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
@@ -342,6 +342,40 @@ def invoke(
     assert result.exit_code == 0, (result.output, result.exception)
     if expect_mps_determinism_warnings and device.type == "mps":
         assert "index_put_with_accumulate_mps" in mps_operations
+    return result.output
+
+
+@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
+def test_cli_shows_training_progress_and_model_summary(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+    use_moe: bool,
+) -> None:
+    if use_moe:
+        config_path = tmp_path / "recipe.yaml"
+        values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
+        values["model"]["moe"] = {
+            "num_experts": 2,
+            "expert_hidden_dim": 7,
+            "top_k": 1,
+            "capacity_factor": 1.25,
+            "aux_loss_weight": 0.01,
+        }
+        config_path.write_text(
+            data=yaml.safe_dump(data=values), encoding="utf-8"
+        )
+    output = invoke(
+        arguments=arguments,
+        device=device,
+        expect_mps_determinism_warnings=use_moe,
+    )
+    assert dataset_boundary.calls == [True, True]
+    assert re.search(pattern=r"Epoch 1/1.*3/3", string=output)
+    assert "ViT" in output
+    assert "Trainable params" in output
+    assert "Total params" in output
 
 
 def test_real_cli_seeds_trains_logs_and_reloads(

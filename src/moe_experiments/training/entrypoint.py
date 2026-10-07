@@ -177,8 +177,8 @@ def train(
                 auto_insert_metric_name=False,
             ),
         ],
-        enable_progress_bar=False,
-        enable_model_summary=False,
+        enable_progress_bar=True,
+        enable_model_summary=True,
     )
     trainer.fit(model=module, datamodule=data_module)
     logger.info(

@@ -1502,3 +1502,17 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   Both the CLI and tracking helper reject sources carrying `source_run_id`.
   Rejection precedes inference, child-run creation and source reservation;
   valid training sources and the sequential single-owner policy are unchanged.
+
+### 2026-10-07 · Library · Native Lightning terminal feedback uses Rich
+- **Context:** Approved maintenance enabling training progress and model summaries.
+- **Observation:** With Rich available, the installed Lightning version chooses
+  `RichProgressBar` and `RichModelSummary` for its native callbacks.
+  Captured non-interactive CLI output retains the final progress snapshot,
+  rather than every intermediate training and validation bar.
+- **Evidence / reasoning:** The native callback connector selects Rich when
+  available. Tiny dense and MoE CLI runs emit `Epoch 1/1` with `3/3` completed
+  batches; the Rich summary prints to the console rather than the logger.
+- **Consequence:** Enable both Trainer flags without custom callbacks or new
+  dependencies. CLI tests check the final completed epoch and printed summary,
+  not tqdm-specific percentages or transient validation bars. MLflow metrics
+  retain their epoch-only logging contract.

@@ -344,6 +344,10 @@ scheduler state, so its epoch/global step may precede training completion.
 The final in-memory model is not automatically restored to those weights.
 There is no separate last/final checkpoint (`save_last=False`).
 
+Training also shows Lightning's native model summary at startup and terminal
+progress bars for training and validation, so progress is visible without
+opening MLflow. Loss, accuracy and routing metrics remain epoch-only in MLflow.
+
 Native MLflow logging uploads the retained checkpoint during finalization.
 For `best.ckpt`, retrieve `best/best.ckpt` by run ID; `best/metadata.yaml`
 records the selected accuracy and callback settings, and `best/aliases.txt`

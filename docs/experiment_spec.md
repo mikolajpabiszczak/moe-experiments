@@ -490,6 +490,9 @@ requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
   guarantee exact replay when nondeterministic operations execute.
 - Runs single-device fit with configured epochs, precision, clipping, accumulation,
   batch caps and cadence, plus native LR monitoring and checkpoint saving.
+- Enables Lightning's native terminal progress bar for training and validation
+  and prints its model summary at startup for both dense and MoE runs.
+  Terminal progress is independent of the epoch-only MLflow metric logging.
 
 The native `ModelCheckpoint` callback monitors sample-weighted epoch
 `val_accuracy` with `mode="max"`, `save_top_k=1` and
