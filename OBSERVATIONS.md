@@ -1543,3 +1543,18 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   comparison work and unresolved noisy-routing/rerouting choices stay separate.
   Signatures live in source documentation, chronology in this log and the plan.
   Future edits preserve this boundary instead of appending superseded proposals.
+
+### 2026-10-11 · Implementation · Original checkpoint paths and Task freshness
+- **Context:** Approved shared-defaults and evaluation-output maintenance.
+- **Observation:** Native checkpoint metadata records the original filename,
+  not its directory. The saved validation callback's best_model_path retains
+  the original directory even when the local checkpoint no longer exists.
+- **Evidence / reasoning:** Real local MLflow artifacts and regression tests
+  establish output precedence, missing-original inference, symlink containment,
+  and stable path-dependent Task labels. Task-local defaults must explicitly
+  preserve incoming values; otherwise they shadow explicit Task CLI variables.
+- **Consequence:** Resolve inferred output read-only from the validated saved
+  callback before Task checksum freshness. Keep the resolved output in both
+  the label and generated-file tracking, and permit resolution after reservation.
+  Reject inferred paths escaping current repository/models; explicit overrides
+  retain their existing behavior. No run-ID or recipe-name directory fallback.

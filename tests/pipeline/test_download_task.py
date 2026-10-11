@@ -48,6 +48,27 @@ def test_download_task_requires_explicit_paths(tmp_path: Path) -> None:
     assert "CONFIG" in result.stderr
 
 
+def test_download_task_shared_root_default(tmp_path: Path) -> None:
+    config = tmp_path / "recipe with spaces.yaml"
+    config.write_text(data="name: smoke\nseed: 1\n", encoding="utf-8")
+    result = subprocess.run(
+        args=[
+            "task",
+            "--taskfile",
+            str(object=TASKFILE),
+            "--dry",
+            "data:download",
+            f"CONFIG={config}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert '--root "data/cifar100"' in result.stdout + result.stderr
+
+
 def test_download_task_rejects_invalid_recipe_without_network(
     tmp_path: Path,
 ) -> None:

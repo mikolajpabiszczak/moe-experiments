@@ -44,6 +44,116 @@ _PROBABILITIES: tuple[tuple[float, ...], ...] = (
 )
 
 
+def test_output_resolution_precedence_and_missing_original(
+    source: SourceRun, tmp_path: Path
+) -> None:
+    # Regression: downloaded artifact paths must not determine final output.
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    repository = tmp_path / "repository"
+    original = repository / "models" / "model with spaces" / "best.ckpt"
+    saved = torch.load(
+        f=source.checkpoint, map_location="cpu", weights_only=True
+    )
+    for callback in saved["callbacks"].values():
+        if callback.get("monitor") == "val_accuracy":
+            callback["best_model_path"] = str(object=original)
+            callback["best_k_models"] = {
+                str(object=original): callback["best_model_score"]
+            }
+    torch.save(obj=saved, f=source.checkpoint)
+    source.client.log_artifact(
+        run_id=source.run_id,
+        local_path=str(object=source.checkpoint),
+        artifact_path="best",
+    )
+    settings = {
+        "tracking_database": Path(source.arguments[1]),
+        "run_id": source.run_id,
+        "checkpoint_artifact": "best/best.ckpt",
+        "repository": repository,
+    }
+    assert not original.exists()
+    assert (
+        evaluation.resolve_output(**settings, output=None, directory=None)
+        == original.parent / "test.json"
+    )
+    assert (
+        evaluation.resolve_output(
+            **settings, output=None, directory=tmp_path / "override"
+        )
+        == tmp_path / "override" / "test.json"
+    )
+    explicit = tmp_path / "explicit.json"
+    assert (
+        evaluation.resolve_output(
+            **settings, output=explicit, directory=tmp_path / "override"
+        )
+        == explicit
+    )
+    arguments = list(source.arguments)
+    position = arguments.index("--output")
+    del arguments[position : position + 2]
+    arguments[arguments.index("--repository") + 1] = str(object=repository)
+    resolved = CliRunner().invoke(
+        app=evaluation.app, args=[*arguments, "--resolve-output"]
+    )
+    assert resolved.exit_code == 0, resolved.output
+    assert resolved.stdout.strip() == str(object=original.parent / "test.json")
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+    outside = tmp_path / "outside models"
+    outside.mkdir()
+    original.parent.parent.mkdir(parents=True)
+    original.parent.symlink_to(target=outside, target_is_directory=True)
+    with pytest.raises(expected_exception=ValueError, match="explicit"):
+        evaluation.resolve_output(**settings, output=None, directory=None)
+    assert (
+        evaluation.resolve_output(**settings, output=explicit, directory=None)
+        == explicit
+    )
+    original.parent.unlink()
+    original.parent.parent.rmdir()
+    original.parent.parent.symlink_to(target=outside, target_is_directory=True)
+    with pytest.raises(expected_exception=ValueError, match="explicit"):
+        evaluation.resolve_output(**settings, output=None, directory=None)
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
+def test_outside_inferred_output_fails_without_reservation(
+    source: SourceRun, tmp_path: Path
+) -> None:
+    # Regression: historic paths outside this repository need overrides.
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    with pytest.raises(expected_exception=ValueError, match="explicit"):
+        evaluation.resolve_output(
+            tracking_database=Path(source.arguments[1]),
+            run_id=source.run_id,
+            checkpoint_artifact="best/best.ckpt",
+            repository=tmp_path / "moved repository",
+            output=None,
+            directory=None,
+        )
+    arguments = list(source.arguments)
+    position = arguments.index("--output")
+    del arguments[position : position + 2]
+    arguments[arguments.index("--repository") + 1] = str(
+        object=tmp_path / "moved repository"
+    )
+    result = CliRunner().invoke(app=evaluation.app, args=arguments)
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "explicit" in str(object=result.exception)
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
 @dataclass
 class SourceRun:
     arguments: list[str]

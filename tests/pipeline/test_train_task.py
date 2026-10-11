@@ -6,6 +6,61 @@ import yaml
 _ROOT: Path = Path(__file__).resolve().parents[2]
 
 
+def test_train_shared_defaults_and_directory_checkpoint(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "recipe with spaces.yaml"
+    config.write_text(data="name: smoke\nseed: 7\n", encoding="utf-8")
+    for extra, checkpoint in (
+        ([], "models/model with spaces/best.ckpt"),
+        (["CHECKPOINT=explicit checkpoint.ckpt"], "explicit checkpoint.ckpt"),
+    ):
+        result = subprocess.run(
+            args=[
+                "task",
+                "--taskfile",
+                str(object=_ROOT / "Taskfile.yml"),
+                "--dry",
+                "train",
+                f"CONFIG={config}",
+                "DIR=models/model with spaces",
+                *extra,
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        output = result.stdout + result.stderr
+        assert f'--checkpoint "{checkpoint}"' in output
+        assert '--root "data/cifar100"' in output
+        assert '--split "data/splits/cifar100.json"' in output
+        assert '--output "data/splits/cifar100.json"' in output
+        assert '--experiment-name "cifar100-comparison"' in output
+
+
+def test_train_requires_checkpoint_or_directory(tmp_path: Path) -> None:
+    config = tmp_path / "recipe.yaml"
+    config.write_text(data="name: smoke\nseed: 7\n", encoding="utf-8")
+    result = subprocess.run(
+        args=[
+            "task",
+            "--taskfile",
+            str(object=_ROOT / "Taskfile.yml"),
+            "--dry",
+            "train",
+            f"CONFIG={config}",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "CHECKPOINT" in result.stderr
+
+
 def test_train_task_declares_inputs_output_and_safe_dependencies(
     tmp_path: Path,
 ) -> None:

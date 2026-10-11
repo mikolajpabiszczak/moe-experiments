@@ -96,7 +96,8 @@ raise `ValueError`; file/decoding/YAML/validation errors propagate without fallb
 Use `0.0003`, not `3e-4` (PyYAML reads it as a string). Config round-trips through
 `model_dump(mode="json")`/`yaml.safe_dump`, with beta lists restored to tuples.
 Loading never seeds, builds models, downloads or trains. Numbers come from YAML;
-stage paths are explicit CLI/Task inputs, not recipes/environment overrides.
+stage paths come from CLI/Task inputs and approved defaults, not recipe names
+or environment overrides.
 
 ## Dense model
 
@@ -266,7 +267,8 @@ for regeneration.
 Reject unknown fields, invalid seeds/types (including boolean indices), out-of-range/
 missing/duplicate/overlapping indices and empty partitions. Save/load ordered,
 indented UTF-8 JSON with final newline; file/decoding/JSON/validation errors propagate.
-The CLI requires `--config`, `--output`; Task `data:split` declares recipe/code/
+The CLI requires `--config`, `--output`; Task `data:split` defaults OUTPUT to
+the shared SPLIT and declares recipe/code/
 toolchain inputs and JSON output, creates parents and may replace the explicit
 file without needing images.
 
@@ -427,7 +429,14 @@ Retrieve by run ID/path, not storage layout; failed-run artifacts do not prove s
 ### Final test evaluation
 
 The [evaluation CLI](../src/moe_experiments/training/evaluate.py) requires
-tracking-database, run-id, checkpoint-artifact, root, output and repository options.
+tracking-database, run-id, checkpoint-artifact, root and repository options.
+Output precedence is explicit `--output`, then `--dir` plus `test.json`, then
+the parent of the original checkpoint callback's `best_model_path` plus
+`test.json`. Inference reads the validated selected MLflow artifact, not its
+download destination or recipe name. The original checkpoint need not exist.
+Inferred paths must belong to the current repository's models directory after
+symlink resolution; moved/outside paths require an explicit override. Explicit
+overrides preserve caller-relative paths and existing no-overwrite semantics.
 Require successful training/native best artifact; verify metadata/full callback
 state/history before inference: one valid accuracy/epoch, sorted strictly increasing
 steps, earliest maximum matching epoch/global step. Duplicates cannot replace missing
@@ -461,15 +470,25 @@ freshness over recipe, code and toolchain inputs. Dependencies may run concurren
 ordering needs edges, not list order. Freshness is not provenance or tracking.
 
 Download, split, train and evaluate are separate stages, not placeholders.
-`train` requires CONFIG, ROOT, SPLIT, CHECKPOINT, EXPERIMENT and depends on
+Shared defaults are ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
+EXPERIMENT=cifar100-comparison and CHECKPOINT_ARTIFACT=best/best.ckpt.
+`data:split` OUTPUT defaults to SPLIT; explicit OUTPUT wins.
+`train` requires CONFIG and either DIR or explicit CHECKPOINT. CHECKPOINT
+defaults to DIR/best.ckpt; explicit CHECKPOINT wins. Training depends on
 independent verification-only `data:verify` and `data:split`; no download/test.
-`evaluate` requires RUN_ID, CHECKPOINT_ARTIFACT, ROOT, OUTPUT, with no train,
+`evaluate` requires only RUN_ID, with no train,
 split or download dependencies. Its checksum sources are immutable dataset/code/
 toolchain inputs, not the database it updates. Hash the quoted run/artifact/output/
 tracking identity into a bounded label for separate freshness keys.
+Resolve output read-only before checksum freshness using the CLI's
+`--resolve-output` flag: OUTPUT > DIR/test.json > saved callback directory.
+Resolution neither reserves a run nor performs model inference, and works after
+reservation so repeated successful invocations retain freshness. Track the
+resolved destination in both the label and generated output.
 Freshness skips unchanged successful work but never bypasses output/reservation guards.
 
-Every stage path is explicit, not inferred from names. Relative Task paths
+Every stage path comes from explicit inputs or approved defaults, never names.
+Relative Task paths
 resolve from repository root; direct CLI paths from the caller's working directory.
 Default Task action lists targets, never trains. `check` is nonmutating;
 `test` forwards arguments after `--`. `tracking:ui` uses localhost, one worker,
