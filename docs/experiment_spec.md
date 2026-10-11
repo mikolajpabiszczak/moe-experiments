@@ -1,25 +1,20 @@
 # CIFAR-100 experiment specification
 
-This is the authoritative specification for the dense ViT / sparse MoE comparison.
-It supersedes the [historical conversation](moe_cifar100_conversation.md).
-The [implementation plan](implementation_plan.md) schedules work;
-[AGENTS.md](../AGENTS.md) defines the workflow;
-[OBSERVATIONS.md](../OBSERVATIONS.md) records history, evidence and library gotchas.
-Record approved requirement changes here before implementation. Later approved
-revisions supersede earlier proposals; unresolved choices are not permission to
-guess. Completed-stage sections describe current contracts, not decision history.
+This authoritative specification describes current dense ViT / sparse MoE contracts
+and separate future requirements/open decisions. Record approved changes here before
+implementation; unresolved choices are not permission to guess.
 
-**Implemented:** validated configuration, dense ViT, data preparation/loading,
-Task orchestration, dense training and local MLflow logging, with a real-data smoke
-check. MoE configuration, parameterized top-k routing, independent experts and capacity-limited
-MoE FFN dispatch exist and are integrated into ViT and the training CLI.
-MoE training composes cross-entropy with the weighted mean of per-layer
-load-balancing losses; validation/test remain classification-only.
-Explicit per-layer routing-metric collection exists; S6.4's approved logging
-contract is below. Routing supports every configured 1 <= top_k <= num_experts.
-Best-validation checkpoint selection and run-linked checkpoint artifacts exist.
-A separate final-evaluation stage verifies and evaluates the selected checkpoint
-once over the full official test set.
+The [implementation plan](implementation_plan.md) schedules work,
+[AGENTS.md](../AGENTS.md) defines the workflow, and
+[OBSERVATIONS.md](../OBSERVATIONS.md) records history, evidence and library gotchas.
+The [original conversation](moe_cifar100_conversation.md) is historical background.
+Completed-stage sections describe behavior, not decision chronology.
+
+**Implemented:** configuration, dense and parameterized top-k MoE ViTs, data
+preparation/loading, Task orchestration, training and local MLflow tracking,
+routing diagnostics, best-validation checkpoints and separate once-only final
+evaluation. A bounded dense real-data smoke check exists; the full comparison
+and additional compute measurements remain future work.
 
 ## Goal and comparison
 
@@ -28,25 +23,22 @@ Only the FFN slot changes; attention, data, augmentation, optimizer, schedule,
 optimization steps and nominal effective batch size stay identical. Do not tune
 variants separately; preserve loader and accumulation-tail policies across runs.
 
-Distinguish matched active expert compute from approximately matched total FFN parameters.
-Measure whole-model parameters, compute and throughput: expert-only ratios omit router
-overhead and do not imply equal wall-clock cost.
-Implement complete models locally with PyTorch building blocks, not imported
-whole models. Execution is single-device (CPU, MPS or CUDA), not distributed.
-Agents run only approved smoke runs; the owner launches full training.
+Distinguish matched active compute from approximately matched total FFN parameters;
+expert-only ratios exclude router overhead and do not imply equal whole-model
+FLOPs, throughput or wall-clock cost. Implement complete models locally with
+PyTorch blocks, not imported models. Use one CPU, MPS or CUDA device, not
+distributed execution. Agents run approved smoke checks; the owner runs full training.
 
 ## Configuration
 
-Schemas/loaders and orchestration (CLI, pipeline assembly, entry points) handle
-configs and extract validated values. Implementations receive explicit, required
-keyword-only settings, not configs, replacement containers or compatibility wrappers;
-no extra factory layer. Retain operational checks without duplicating schema validation.
-Domain objects (`DataSplit`, resolved JSON payloads) are not config containers.
+Schemas/loaders and orchestration extract config values. Implementations take
+explicit, required keyword-only settings, not configs, replacement containers,
+compatibility wrappers or extra factories. Keep operational checks, not duplicated
+schema validation. `DataSplit`/resolved JSON are domain objects, not settings containers.
 
-All fields have Pydantic descriptions and validated defaults. Unknown fields are
-rejected. Integers reject booleans, strings and floats; floating-point fields
-reject booleans/strings, accept integer numeric values and require finite values.
-Boolean settings are strict booleans.
+Fields have Pydantic descriptions/validated defaults; unknown fields fail.
+Integers reject booleans/strings/floats; floats reject booleans/strings, accept
+integers and must be finite. Boolean fields are strict.
 
 ### Defaults and constraints
 
@@ -63,222 +55,87 @@ Boolean settings are strict booleans.
 | `RuntimeConfig` | `device="cpu"`, `precision="32-true"`, `log_every_n_steps=50` | Device is `cpu`, `mps` or `cuda`; no automatic selection/fallback; availability checked at execution. Only float32; positive logging cadence. |
 | `RuntimeConfig` | `limit_train_batches=None`, `limit_val_batches=None` | `None` uses all batches; otherwise positive integer caps per epoch, not fractions or total-update limits. Neither zero nor disabling validation is supported. |
 
-Optimizer parameters are nested under `optim.optimizer`; optimization schemas
-live in [config/optimization/](../src/moe_experiments/config/optimization/).
-Further optimizers require typed recipes and a name-discriminated union when
-implemented, not arbitrary dictionaries or a registry. Muon may need a hybrid
-recipe with explicit parameter selection, not merely a new name.
+Optimizer schemas live in [config/optimization/](../src/moe_experiments/config/optimization/),
+nested under `optim.optimizer`. Further optimizers need typed recipes and a
+name-discriminated union, not dictionaries/registries; Muon may need a hybrid
+recipe with explicit parameter selection rather than a new name alone.
 
-MoE settings apply to every block's FFN. Expert width is explicit, not inferred
-from a variant name or matching flag: `moe4_matched` uses width 192.
-`ffn_hidden_dim` remains the dense reference width; experts use
-`expert_hidden_dim`. Configuration does not resolve open routing choices.
+MoE settings apply to every block: `expert_hidden_dim` sets expert width,
+`ffn_hidden_dim` the dense reference; neither is inferred from names/matching flags.
+Nominal effective batch size is `data.batch_size * optim.accumulate_grad_batches`
+(default 128); incomplete accumulation groups can be smaller. Caps change neither
+persisted split nor epochs/warmup.
 
-Per-step batch size is `data.batch_size`; nominal effective batch size is
-`data.batch_size * optim.accumulate_grad_batches` (default 128). Complete groups
-can preserve it through accumulation; a flushed final group can be smaller.
-Runtime caps do not change the persisted split, epochs or warmup. All execution
-settings and optimization budgets stay identical across compared variants.
+### Recipes and YAML loading
 
-### YAML loading
+The six complete [recipes](../configs/) use seed 1, CPU, 200 epochs/all batches,
+differing only in `name`/`model.moe` from [dense.yaml](../configs/dense.yaml).
+MoE capacity factor is 1.25, auxiliary weight 0.01.
 
-Tracked [recipes](../configs/) include baseline settings and seed 1 in
-[dense.yaml](../configs/dense.yaml). Numbers come from YAML; dataset/split/checkpoint/
-tracking/repository paths are explicit CLI/Task inputs, not recipes or environment overrides.
+Ratios count two linear weight matrices only, excluding biases/routers/shared
+attention/dropping. Active weights/token proxy matrix compute, not whole-model FLOPs.
 
-S6.6 adds complete explicit [moe2.yaml](../configs/moe2.yaml),
-[moe4.yaml](../configs/moe4.yaml) and [moe8.yaml](../configs/moe8.yaml) recipes.
-They differ from the dense baseline only in `name` and `model.moe`: two/four/eight
-experts, width 768, top-k 1, capacity factor 1.25 and auxiliary weight 0.01.
-Seed 1 and all shared model, data, optimization and runtime settings remain
-identical, including CPU, 200 epochs and no batch caps.
+| Recipe | Experts | Top-k | Expert width | Total FFN weights | Active FFN weights/token | Whole-model parameters |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [dense](../configs/dense.yaml) | 1 | - | 768 | 1x | 1x | 2,710,948 |
+| [moe2](../configs/moe2.yaml) | 2 | 1 | 768 | 2x | 1x | 4,488,496 |
+| [moe4](../configs/moe4.yaml) | 4 | 1 | 768 | 4x | 1x | 8,041,276 |
+| [moe8](../configs/moe8.yaml) | 8 | 1 | 768 | 8x | 1x | 15,146,836 |
+| [moe4_matched](../configs/moe4_matched.yaml) | 4 | 1 | 192 | 1x | 0.25x | 2,719,036 |
+| [moe4_top2](../configs/moe4_top2.yaml) | 4 | 2 | 768 | 4x | 2x | 8,041,276 |
 
-S6.7 adds complete explicit [moe4_matched.yaml](../configs/moe4_matched.yaml)
-and [moe4_top2.yaml](../configs/moe4_top2.yaml) recipes with the same shared
-baseline settings, capacity factor 1.25 and auxiliary weight 0.01. Both use
-four experts: matched uses width 192/top-k 1; top-2 uses width 768/top-k 2.
-Dense-reference `ffn_hidden_dim` remains 768 in both. Expert linear-weight
-ratios to dense are 1x total/0.25x nominal active for matched and 4x total/2x
-nominal active for top-2, excluding biases/routers and capacity dropping.
-Whole-model parameter counts are 2,719,036 and 8,041,276, respectively;
-matched is only approximately parameter-matched once biases/routers are included.
+A dense FFN has `2 * 192 * 768 = 294,912` linear weights/block, 1,769,472
+across six blocks. Four width-192 experts match total linear weights, not active
+compute; biases/routers make whole-model parameter matching approximate.
+Top-k changes dispatch, not stored parameters.
 
-`load_config(path: Path) -> ExperimentConfig` reads UTF-8 YAML safely and requires
-a top-level mapping. Partial recipes use schema defaults. Duplicate keys at any
-depth, merge-key inheritance, includes and arbitrary Python-object construction
-are rejected. Empty/non-mapping documents raise `ValueError`; file, decoding,
-YAML and validation errors propagate without fallback.
-
-Use decimal floats such as `0.0003`: PyYAML reads `3e-4` as a string. Resolved
-configuration round-trips through `model_dump(mode="json")` and `yaml.safe_dump`;
-beta lists validate back to tuples. Loading does not seed, construct models,
-download data or train. Tests define temporary YAML, never editable recipes.
+[load_config](../src/moe_experiments/config/loader.py) safely reads UTF-8 YAML
+mappings; partial recipes use defaults. Reject duplicate keys at any depth,
+merge inheritance, includes and arbitrary Python objects. Empty/non-mappings
+raise `ValueError`; file/decoding/YAML/validation errors propagate without fallback.
+Use `0.0003`, not `3e-4` (PyYAML reads it as a string). Config round-trips through
+`model_dump(mode="json")`/`yaml.safe_dump`, with beta lists restored to tuples.
+Loading never seeds, builds models, downloads or trains. Numbers come from YAML;
+stage paths are explicit CLI/Task inputs, not recipes/environment overrides.
 
 ## Dense model
 
-The baseline has RGB 32 x 32 images, 4 x 4 patches (64 patch tokens plus CLS),
-six pre-norm blocks, width 192, three heads (width 64), FFN width 768, learnable
-positions and zero dropout. Finish with LayerNorm, CLS and a biased 192-to-100
-classifier. All parameters are trainable.
+The baseline uses RGB 32 x 32 images, 4 x 4 patches (64 patches plus CLS),
+six pre-norm blocks, width 192, three heads (head width 64), FFN width 768,
+learnable positions and zero dropout. All parameters are trainable.
+Public signatures and constructor arguments are documented in
+[models/](../src/moe_experiments/models/).
 
-Constructors take explicit validated settings; `forward(x=...)` returns tensors,
-not routing/loss containers. Token components preserve `(B, L, D)`, `D=d_model`;
-incompatible widths raise `ValueError`. Images use `(B, C, IH, IW)`. Test-only
-jaxtyping/beartype checks annotations; wrong-rank attention raises `jaxtyping.TypeCheckError`.
+| Component | Contract |
+| --- | --- |
+| [MultiHeadSelfAttention](../src/moe_experiments/models/attention.py) | Biased combined QKV, noncausal PyTorch scaled-dot-product attention with inverse-square-root head scaling, head merge and biased output projection. Training-only `attention_dropout` on probabilities; independent `dropout` on output. No masks, weight reporting, normalization or residuals. Shared by dense and MoE models. |
+| [DenseFFN](../src/moe_experiments/models/ffn.py) | Biased Linear(D, F), exact GELU (`approximate="none"`), hidden dropout, biased Linear(F, D), output dropout. Independent tokens; no normalization, residual, routing or auxiliary loss. |
+| [TransformerBlock](../src/moe_experiments/models/transformer_block.py) | Supplied interchangeable `ffn` accepts `x` by keyword and preserves `(B, L, D)`. Independent LayerNorms over D, `eps=1e-5`, learnable scale/bias. Components own dropout; block dropout controls attention output, not the FFN. No FFN registry, extra dropout, final norm or classifier. |
+| [PatchEmbedding](../src/moe_experiments/models/embedding.py) | Biased Conv2d with kernel/stride equal to patch size; output `(B, P, D)`, `P=(image_size/patch_size)^2`. Patches ordered left-to-right then top-to-bottom. Fixed channels/square size; no resizing, padding or positional interpolation. |
+| [ViTEmbedding](../src/moe_experiments/models/embedding.py) | Prepend expanded CLS `(1, 1, D)`, add learnable positions `(1, P+1, D)`, then dropout. CLS initialized once from mean-zero normal with `cls_init_std`; positions start at zero. Output `(B, L, D)`, `L=P+1`. |
+| [ViT](../src/moe_experiments/models/vit.py) | Embedding, independent blocks, final default LayerNorm, CLS selection, biased classifier. Images `(B, C, IH, IW)` map to raw logits `(B, N)`, `N=num_classes`, without softmax. |
 
-### Attention and FFN
-
-- `MultiHeadSelfAttention(*, d_model: int, num_heads: int, dropout: float,
-  attention_dropout: float)` uses a biased combined QKV projection, splits into
-  heads, applies noncausal PyTorch scaled-dot-product attention with standard
-  inverse-square-root head scaling, merges heads and applies a biased output
-  projection. Attention probabilities use `attention_dropout` only in training;
-  output uses `dropout`. No normalization, residuals, masks or weight reporting.
-  Dense and MoE backbones share this implementation.
-- `DenseFFN(*, d_model: int, ffn_hidden_dim: int, dropout: float)` applies biased
-  Linear(D, F), exact GELU (`approximate="none"`), hidden dropout, biased
-  Linear(F, D), then output dropout. Tokens are independent. It owns no
-  normalization, residual, routing or auxiliary loss.
-- Both use PyTorch's default linear initialization. Dropout is disabled in
-  evaluation; attention-probability and output dropout are independent.
-
-### Transformer block
-
-`TransformerBlock(*, d_model: int, num_heads: int, dropout: float,
-attention_dropout: float, ffn: nn.Module)` registers the supplied swappable `ffn`,
-which must accept `x` by keyword and return the same shape. It computes:
+The block computes:
 
 ```text
 y = x + attention(norm1(x))
 output = y + ffn(norm2(y))
 ```
 
-The independent LayerNorms normalize D with `eps=1e-5`, learnable scale/bias.
-The block forwards attention settings; its `dropout` controls attention output,
-not the independently configured FFN. Components own dropout. No internal FFN
-selection/registry, extra dropout, final norm or classifier. Ordinary forward
-does not collect auxiliary loss.
+Linear, convolution and classifier initialization use PyTorch defaults without
+model-wide reinitialization. Dropout is disabled in evaluation.
+Token components preserve `(B, L, D)`, `D=d_model`; incompatible widths or
+image sizes/channels raise `ValueError`. Test-only jaxtyping/beartype checks
+annotations; wrong-rank attention raises `jaxtyping.TypeCheckError`.
 
-### Embedding and ViT
-
-- `PatchEmbedding(*, image_size: int, patch_size: int, in_channels: int,
-  d_model: int)` uses a biased Conv2d with kernel/stride equal to patch size and
-  PyTorch default initialization. Output `(B, P, D)`, where
-  `P=(image_size / patch_size)^2`, orders patches left-to-right then top-to-bottom.
-  Input channels/fixed square size must match or raise `ValueError`; no resizing,
-  padding or positional interpolation.
-- `ViTEmbedding(*, image_size: int, patch_size: int, in_channels: int,
-  d_model: int, dropout: float, cls_init_std: float)` owns patch embedding, CLS
-  `(1, 1, D)`, positions `(1, P+1, D)` and dropout. Expand/prepend CLS, add
-  positions to all tokens, then apply dropout: output `(B, L, D)`, `L=P+1`.
-  CLS is initialized once from a mean-zero normal with `cls_init_std`; positions
-  start at zero and remain learnable.
-- `ViT(*, image_size: int, patch_size: int, in_channels: int, num_classes: int,
-  d_model: int, num_layers: int, num_heads: int, ffn_hidden_dim: int,
-  dropout: float, attention_dropout: float, cls_init_std: float,
-  num_experts: int | None = None, expert_hidden_dim: int | None = None,
-  capacity_factor: float | None = None, top_k: int = 1)` assembles
-  embedding, independent blocks, final default LayerNorm,
-  CLS selection and a biased classifier. It maps images to raw logits `(B, N)`,
-  `N=num_classes`; embedding errors propagate. Preserve component/default
-  classifier initialization without reinitializing the model. No softmax,
-  config-to-model factory or configuration object is used.
-  All three optional MoE settings omitted or `None` select DenseFFNs with
-  the existing dense initialization order. All three supplied select fresh
-  MoEFFNs in every block; partial combinations raise `ValueError`.
-  `top_k` selects the number of experts per token and defaults to one.
-  Experts use `expert_hidden_dim`; `ffn_hidden_dim` remains the dense-reference
-  width and does not set expert width. Both FFN variants use the shared dropout.
-  Orchestration extracts these primitive settings from validated configuration
-  and passes the configured `top_k`, supporting `1 <= top_k <= num_experts`.
-  Ordinary forward returns logits only and computes no auxiliary loss.
-
-### Explicit auxiliary-forward path
-
-`MoEFFN.forward_with_aux_loss(x)` returns transformed `(B, L, D)` tokens and
-the scalar pre-capacity balancing loss from the same router execution.
-`TransformerBlock.forward_with_aux_loss(x)` returns residual-updated tokens
-and that scalar, or `None` for a dense FFN.
-`ViT.forward_with_aux_loss(x)` returns logits `(B, N)` and the unweighted
-mean of the MoE-layer losses, or `None` when there are no MoE layers.
-All ordinary forwards remain tensor-only. Shared implementation preserves
-dispatch/backbone behavior and executes each router/expert only once.
-Losses travel through explicit return values; no hooks, cached losses,
-retained routing state or detached training-loss tensors are used.
-
-### Explicit routing-metrics path (S6.3)
-
-`MoEFFN.forward_with_metrics(x)` returns transformed `(B, L, D)` tokens,
-the differentiable unweighted scalar auxiliary loss, and a frozen
-`RoutingMetrics` dataclass. Router execution and capacity selection happen
-once, shared with the output computation. Metrics contain detached tensors on
-the input device; no routing state is retained on modules.
-`TransformerBlock.forward_with_metrics(x)` returns residual-updated tokens,
-the auxiliary loss and metrics, with both latter values `None` for dense FFNs.
-`ViT.forward_with_metrics(x)` returns logits, the differentiable unweighted
-mean auxiliary loss (or `None` for dense models), and a dictionary of metrics
-keyed by zero-based MoE block index (empty for dense models).
-Ordinary and auxiliary-only forward interfaces remain unchanged.
-
-For top-k routing over all `T = B * L` tokens, including CLS, with K=top_k:
-
-| Field | Shape/type | Definition |
-| --- | --- | --- |
-| `expert_fraction` | float `(E,)` | Pre-capacity assignment counts divided by K * T, including overflow. |
-| `mean_router_prob` | float `(E,)` | Mean full softmax probability per expert over all tokens. |
-| `router_entropy` | float scalar | Mean per-token `-sum_i(p_i * log(p_i))`, in natural-log units; zero probabilities contribute zero. |
-| `tokens_dropped` | int64 scalar | Number of tokens with no retained assignment after dispatch. |
-| `capacity_overflow` | int64 `(E,)` | Number of assignments actually rejected per expert; sums to tokens_dropped for top-1. |
-| `aux_loss` | float scalar | Detached, unweighted pre-capacity balancing loss. |
-| `token_count` | Python int | T, for subsequent token-weighted aggregation. |
-| `capacity` | Python int | Per-expert assignment capacity `ceil(K * T / E * capacity_factor)`. |
-
-The differentiable auxiliary return is separate from its detached metric.
-Metrics are opt-in in both train and eval modes, including when the configured
-auxiliary weight is zero; S6.3 does not change the training objective or logging.
-Empty MoE inputs are rejected, as on the auxiliary-only path.
-S6.4's approved logging contract follows below.
-For K>1, a token may retain only some selected assignments. Rejected-assignment
-counts can therefore exceed the fully dropped-token count. Mean probabilities
-and entropy still use the full softmax distribution over T tokens.
-
-### Routing-metric logging (S6.4)
-
-Classification steps collect metrics from the same forward as their logits,
-in training, validation and explicitly invoked test evaluation. Ordinary
-training still never evaluates the official test set. Dense steps retain
-ordinary forward and emit no routing metrics. No new configuration is needed.
-
-Log epoch-only scalars through Lightning's native MLflow logger:
-`{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}` appended for
-`expert_fraction`, `mean_router_prob` and `capacity_overflow` entries.
-Stage is `train`, `val` or `test`; block and expert indices are zero-based.
-For example, `train_moe_layer_0_expert_fraction_expert_0` and
-`val_moe_layer_1_tokens_dropped`.
-
-- `expert_fraction`, `mean_router_prob`, `router_entropy` and per-layer
-  `aux_loss` use epoch means weighted by each forward's `token_count`.
-  Include CLS and overflow tokens in that denominator.
-- `tokens_dropped` and per-expert `capacity_overflow` use epoch sums:
-  they remain counts, not rates or batch means.
-- Per-layer `aux_loss` is detached and unweighted. Its epoch mean averages
-  forward-level balancing losses, not a loss recomputed from pooled epoch
-  assignment fractions and probabilities.
-- Lightning resets aggregation between epochs and keeps stages independent.
-  Token-count and capacity metadata are not additional logged metrics.
-
-Diagnostics are collected even when `aux_loss_weight=0` and during evaluation.
-This supersedes S6.2's zero-weight auxiliary-computation bypass: the metrics
-path computes an auxiliary loss, but only positive-weight training adds its
-differentiable layer mean to the objective. Validation/test and zero-weight
-training remain classification-only. Existing classification metric names and
-sample weighting, including enabled training's `train_aux_loss`, are unchanged.
-Routers and experts execute once per step; no routing state is cached.
+ViT's `num_experts`, `expert_hidden_dim`, `capacity_factor` all omitted/None
+preserve dense construction; all supplied select fresh MoE FFNs per block;
+partial combinations raise `ValueError`. `top_k` defaults to one, with every
+validated value supported by the CLI. Dropout is shared; ordinary forward is logits-only.
 
 ### Dense parameter accounting
 
-For `D=192`, `F=768`, six blocks, three channels, 4 x 4 patches and 100 classes,
-counts include biases and LayerNorm scales unless excluded:
+For D=192, F=768 and six blocks, counts include biases and LayerNorm scales:
 
 | Component | Formula | Parameters |
 | --- | --- | ---: |
@@ -292,160 +149,197 @@ counts include biases and LayerNorm scales unless excluded:
 | Classifier | `D * 100 + 100` | 19,300 |
 | **Total** | Sum of disjoint groups | **2,710,948** |
 
-FFN weights total 1,769,472; with 5,760 biases, 1,775,232, not whole-model FLOPs/throughput.
-[Tests](../tests/models/test_parameter_counts.py) compare weights, biases, per-block,
-grouped and registered-model counts with independent formulas for tiny/baseline models.
+FFNs contain 1,769,472 linear weights and 5,760 biases. Independent
+[parameter-count tests](../tests/models/test_parameter_counts.py) cover tiny
+and baseline models, groups, blocks, weights and biases.
+
+## MoE model
+
+### Routing and capacity
+
+[TopKRouter](../src/moe_experiments/models/router.py) applies default-initialized
+biased linear projection/softmax to normalized `(B,L,D)` tokens. Select
+`1<=K=top_k<=E=num_experts` distinct experts by descending probability, lower
+expert index on ties. Return probabilities `(B,L,E)`, int64 indices/raw gates
+`(B,L,K)`; [Top1Router](../src/moe_experiments/models/router.py) keeps `(B,L)`
+indices/gates. Width mismatches raise `ValueError`. No normalization, capacity,
+expert execution, loss, noise or state in routers.
+
+[ExpertBank](../src/moe_experiments/models/experts.py) is an `nn.ModuleList` of
+independent DenseFFNs with explicit expert width/shared dropout. No copied
+parameters, seed resets or bank forward; standard PyTorch indexing/state applies.
+
+[MoEFFN](../src/moe_experiments/models/moe.py) routes all `T=B*L` tokens,
+including CLS. In training and evaluation, each expert retains at most
+`C=ceil(K*T/E*capacity_factor)` assignments. Pool all selection ranks per
+expert, keep highest raw probabilities, and break ties by earliest flattened
+batch/token position. Do not reserve capacity for first choices.
+Positive factors below one are valid; a factor at least E/K ensures no dropping.
+
+Gather retained tokens, execute each nonempty expert once as `(1, selected_tokens, D)`,
+multiply by raw gates and scatter to original positions. Output is:
+
+```text
+output[t] = sum_{i in retained selected experts(t)} p[t, i] * Expert_i(x[t])
+```
+
+Preserve token order/noncontiguous-input support. No renormalization before/after
+filtering, rerouting, normalization or residual. Rejections are not executed and
+contribute zero; fully dropped tokens preserve the surrounding residual and have
+no task gradient through this FFN. Task gradients use retained gates/expert outputs,
+not discrete selection/ranking. Identical experts without dropping yield
+`sum_selected(p)*DenseFFN(x)` (top-1: `p_selected*DenseFFN(x)`); only K=E guarantees
+dense equivalence.
+
+### Load-balancing loss and forward interfaces
+
+[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) uses
+the original probabilities and top-1/top-k indices over all pre-capacity tokens,
+including overflow:
+
+```text
+f_i = requested assignments to expert i / (K*T)
+P_i = mean probability for expert i over T tokens
+aux_loss = E * sum_i(f_i * P_i)
+```
+
+Gradients flow through probabilities, including overflow, not counts. Balanced
+fractions give one; at K=E loss is identically one with zero router gradient.
+Reject empty/incompatible shapes. Invalid indices raise `RuntimeError` before
+one-hot encoding, synchronizing to avoid asynchronous MPS scatter failure;
+dtype/device errors propagate.
+
+Ordinary forwards remain tensor-only and compute no auxiliary loss or metrics.
+Explicit paths share dispatch/backbone behavior and execute routers/experts once;
+no hooks, cached losses or retained routing state:
+
+| Method | MoEFFN | TransformerBlock | ViT |
+| --- | --- | --- | --- |
+| `forward_with_aux_loss(x)` | Tokens and differentiable unweighted scalar loss | Residual-updated tokens and loss, or None for dense | Logits and unweighted mean MoE-layer loss, or None for dense |
+| `forward_with_metrics(x)` | Tokens, differentiable loss and frozen `RoutingMetrics` | Residual-updated tokens, loss and metrics; latter two None for dense | Logits, mean loss and metrics dictionary keyed by zero-based MoE block index; None/empty for dense |
+
+Empty MoE inputs are rejected on these explicit paths.
+
+### Routing metrics and logging
+
+[RoutingMetrics](../src/moe_experiments/metrics/routing.py) contains detached
+tensors on the input device, separate from the differentiable auxiliary return:
+
+| Field | Shape/type | Definition | Epoch aggregation |
+| --- | --- | --- | --- |
+| `expert_fraction` | float `(E,)` | Pre-capacity assignment counts / (K*T), including overflow | Token-weighted mean |
+| `mean_router_prob` | float `(E,)` | Mean full softmax probability per expert over T tokens | Token-weighted mean |
+| `router_entropy` | float scalar | Mean `-sum_i(p_i*log(p_i))`, natural-log units; zero probabilities contribute zero | Token-weighted mean |
+| `tokens_dropped` | int64 scalar | Tokens with no retained assignment | Sum |
+| `capacity_overflow` | int64 `(E,)` | Assignments actually rejected per expert | Sum |
+| `aux_loss` | float scalar | Detached, unweighted pre-capacity balancing loss | Token-weighted mean |
+| `token_count` | Python int | T, including CLS and overflow | Not logged |
+| `capacity` | Python int | C | Not logged |
+
+At K=1, total overflow equals dropped tokens; at K>1 it can exceed that count.
+The epoch auxiliary mean averages forward-level losses, not a loss recomputed
+from pooled epoch fractions/probabilities.
+
+Classification steps collect diagnostics from the same logits forward in train,
+validation and explicitly invoked test, even with `aux_loss_weight=0`.
+Log epoch-only scalars through Lightning's native MLflow logger:
+`{stage}_moe_layer_{block}_{metric}`, appending `_expert_{i}` for vector entries.
+Stage is `train`, `val` or `test`; block/expert indices are zero-based.
+Lightning resets aggregation between epochs and keeps stages independent.
+Dense steps use ordinary forward and emit no routing metrics.
 
 ## Data
 
-Split 50,000 official training examples into 45,000 train/5,000 validation by
-default, with the same fixed split seed for every run. Keep all 10,000 official
-test examples untouched until final evaluation; preparation only downloads files.
+Use 45,000/5,000 of the 50,000 official training examples by default.
+Keep all 10,000 official test examples untouched until final evaluation;
+preparation downloads files but does not evaluate them.
 
 ### Persisted training split
 
-`create_split(*, train_size: int, val_size: int, split_seed: int) -> DataSplit`
-shuffles `0..49999` uniformly with private `random.Random(split_seed)`: first
-`train_size` indices for training, rest for validation. No stratification/global RNG
-changes. Direct calls reject nonpositive sizes or totals other than 50000 with
-`ValueError`; alternate positive sizes totaling 50000 are supported. Persisted order
-is authoritative; record the Python/toolchain for regeneration.
+[create_split](../src/moe_experiments/data/split.py) privately shuffles `0..49999`
+with `random.Random(split_seed)`; first `train_size` indices train, rest validate.
+No stratification/global RNG changes. Positive sizes must total 50000; alternate
+partitions are supported. Persisted order is authoritative; record toolchain/Python
+for regeneration.
 
-`DataSplit` requires `split_seed`, `train_indices`, `val_indices`. It rejects
-unknown fields, invalid seeds/types (including boolean indices), out-of-range
-indices, empty partitions, missing indices, duplicates and overlap. Together
-the partitions contain each official training index exactly once.
-`save_split(*, split: DataSplit, path: Path) -> None` writes indented UTF-8 JSON
-with a final newline, preserving order; `load_split(*, path: Path) -> DataSplit`
-reads/validates it. File, decoding, JSON and validation errors propagate.
+`DataSplit` requires `split_seed`, `train_indices`, `val_indices`, covering the pool once.
+Reject unknown fields, invalid seeds/types (including boolean indices), out-of-range/
+missing/duplicate/overlapping indices and empty partitions. Save/load ordered,
+indented UTF-8 JSON with final newline; file/decoding/JSON/validation errors propagate.
+The CLI requires `--config`, `--output`; Task `data:split` declares recipe/code/
+toolchain inputs and JSON output, creates parents and may replace the explicit
+file without needing images.
 
-The Typer split command requires `--config`, `--output`; Task exposes
-`data:split CONFIG=<recipe> OUTPUT=<path>`. It needs no images, creates parents
-and can replace the explicit file when executed. Task declares recipe/code/
-toolchain inputs, JSON output and checksum freshness.
+### Transforms and preparation
 
-### Image transforms
+[Transforms](../src/moe_experiments/data/transforms.py) use torchvision v2 on
+PIL RGB/channel-first uint8: image tensor, float32 scaling to `[0,1]`, normalization.
+Fixed rounded CIFAR-100 mean `(0.5071,0.4867,0.4408)`, std `(0.2675,0.2565,0.2761)`
+are neither editable nor run-computed. New datasets need loaders/normalization/
+constraints together. Training adds RandomCrop(32, constant-zero padding=4) and
+horizontal flip (0.5) before scaling; padding/flip are configurable. Evaluation
+preserves size/order without augmentation/RNG consumption. Output `(3,32,32)`,
+no resizing, seed resets, Mixup or CutMix.
 
-Only `cifar100` is supported; new datasets require loaders, normalization and
-constraints together. The shared table fixes RGB mean `(0.5071, 0.4867, 0.4408)`
-and std `(0.2675, 0.2565, 0.2761)`, rounded values, not run-computed statistics.
-
-- `build_train_transform(*, image_size: int, dataset: Literal["cifar100"],
-  crop_padding: int, horizontal_flip_prob: float) -> v2.Compose` converts to an
-  image tensor, randomly crops to the image size with constant-zero padding,
-  randomly flips horizontally, scales uint8 to float32 `[0, 1]`, then normalizes.
-  Baseline: RandomCrop(32, padding=4), flip probability 0.5. No Mixup or CutMix.
-- `build_eval_transform(*, dataset: Literal["cifar100"]) -> v2.Compose` converts,
-  scales and normalizes identically, without augmentation or RNG consumption.
-  It preserves size/order and is shared by validation and final test evaluation.
-- Both accept PIL RGB and channel-first uint8 tensors through torchvision v2,
-  outputting baseline float32 `(3, 32, 32)` without resizing. Factories never
-  reset seeds; callers/workers control training randomness.
-
-### Official dataset preparation
-
-`download_cifar100(*, root: Path) -> None` downloads/extracts and verifies
-torchvision's official archive at the explicit root.
-`verify_cifar100(*, root: Path) -> None` checks training/test/metadata checksums;
-missing/corrupt files fail descriptively. Verification never downloads,
-extracts or loads images.
-
-Use torchvision metadata for URL, checksums and layout, and its public utilities.
-Reuse valid extracted files; repair invalid files from a valid cached archive or
-refetch an absent/corrupt archive. Verify every output, including metadata, before
-reuse and after extraction; torchvision's train/test-only shortcut is insufficient.
-Preparation does not construct subsets, transforms, loaders or evaluation.
-
-The Typer download module has `download`/`verify` actions, each requiring
-`--config`, `--root`. Validate the supported dataset before touching data;
-no production URL/checksum overrides. Task `data:download` declares recipe/code/
-toolchain sources and train/test/meta outputs, checking integrity rather than
-trusting file existence or checksum freshness alone.
+[download_cifar100](../src/moe_experiments/data/download.py) uses torchvision's
+official metadata/utilities at an explicit root. Reuse valid files, repair from
+valid cached archives or refetch corrupt/missing archives. Verify train/test/meta
+before reuse/after extraction; train/test-only checks are insufficient.
+`verify_cifar100` never downloads, extracts or loads images. Neither operation
+constructs subsets/transforms/loaders/evaluation. CLI actions require config/root,
+validate dataset before touching data and expose no URL/checksum overrides.
+Task declares outputs and checks integrity, not existence/freshness alone.
 
 ### Lightning data integration
 
-`CIFAR100DataModule(*, root: Path, split_path: Path | None, seed: int, image_size: int,
-in_channels: int, num_classes: int, dataset: Literal["cifar100"],
-train_size: int, val_size: int, split_seed: int, crop_padding: int,
-horizontal_flip_prob: float, batch_size: int, num_workers: int,
-pin_memory: bool, train_drop_last: bool)` has no path defaults, downloads,
-automatic split generation or evaluation.
+[CIFAR100DataModule](../src/moe_experiments/data/datamodule.py) takes explicit
+paths/settings; no defaults/downloads/automatic splits/evaluation. Preparation
+verifies files; setup isolates fit, validate and test, reusing datasets/split.
+Unsupported stages/loaders before setup fail. Require dimensions/classes (32,3,100),
+official lengths (50000/10000) and compatible split seed/lengths; backbone sizes
+remain configurable. Required `split_path` accepts None only for test.
 
-- `prepare_data()` verifies existing files. `setup(stage="fit")` prepares train/
-  validation, `"validate"` only validation, `"test"` only official test data
-  without reading the training split. Unsupported stages and loaders called
-  before setup fail explicitly. Repeated setup reuses datasets/loaded split.
-- Require image size 32, three channels and 100 classes; other backbone sizes
-  remain configurable. Check official dataset lengths (50000/10000) and persisted
-  split seed/lengths against supplied settings.
-- Train/validation use independent training-pool instances, transforms and
-  persisted indices, duplicating roughly 150 MB rather than mutating one transform.
-- All loaders use `batch_size`. Shuffle training only; validation/test retain
-  persisted/source order and never drop examples. Default training drops its
-  last incomplete batch: 351 full batches, 44928 images, 72 shuffled omissions
-  per epoch at batch size 128. Reject settings yielding zero training batches.
-  Keep the same tail policy across variants. Persistent workers are disabled.
-- Each loader has an independent run-seeded generator that advances across epochs,
-  not a reset on loader calls. Workers use Lightning seed initialization at
-  single-device rank 0. The DataModule does not seed global RNGs; with zero
-  workers, augmentation uses the main process seeded by the training entry point.
-  Deterministic-execution checks and multi-seed comparisons remain S7.1.
+Train/validation have separate pool instances/transforms (roughly 150 MB duplication)
+and persisted indices. Only training shuffles/drops tails; validation/test retain
+order/all examples. Default batch 128 gives 351 batches/44928 images/72 shuffled
+omissions per epoch. Reject zero training batches; match tail policy across variants.
+Workers/pinning are configurable, persistent workers disabled. Independent
+run-seeded loader generators advance without reset; workers use Lightning rank-0
+seeding. No DataModule global seeding; zero-worker augmentation uses the main process.
 
 ## Dense training
 
-### Loss and classification metrics
+The shared [ClassificationModule](../src/moe_experiments/training/module.py) wraps
+an explicit ViT and takes optimization settings. Forward is raw logits; steps accept tuple/
+default-collated image/int64-label batches. [classification_loss](../src/moe_experiments/training/loss.py)
+returns differentiable batch-mean cross-entropy from `(B,N)` logits, `(B,)` targets
+in `[0,N)`; no softmax, class weights or label smoothing.
 
-`classification_loss(*, logits: Float[Tensor, "B N"], targets: Int[Tensor, "B"])
--> Float[Tensor, ""]` takes raw logits and int64 indices in `[0, N)`, returning
-differentiable scalar batch-mean cross-entropy without prior softmax, class weights
-or label smoothing.
+Positive-weight MoE training minimizes
+`cross_entropy + aux_loss_weight * mean(layer_aux_losses)`, weighting once in the
+module, not per layer/model. Zero-weight MoE computes diagnostics but remains
+classification-only, as do dense training/all validation/test. CLI passes MoE
+weight or zero for dense.
 
-`ClassificationModule(*, model: ViT, lr: float, weight_decay: float,
-betas: tuple[float, float], eps: float, warmup_epochs: int, min_lr: float,
-aux_loss_weight: float = 0.0)`
-wraps an explicitly constructed ViT. `forward(x)` maps images `(B, C, IH, IW)`
-to raw logits `(B, N)`. Train/validation/test steps accept tuple or default-collated
-list batches of images and int64 labels `(B,)`, plus Lightning's batch index.
-One private helper returns scalar mean loss without detaching it.
-
-The entry point passes the configured MoE auxiliary weight (default 0.01),
-or zero for dense training. MoE steps use the explicit metrics
-forward; positive weight enables the training objective
-`train_loss = cross_entropy + aux_loss_weight *
-mean(layer_aux_losses)`. Apply the weight once, not in the model or each layer.
-Zero-weight MoE training computes diagnostics but does not add balancing loss.
-Dense training remains classification-only and uses ordinary forward.
-Validation/test report cross-entropy regardless of auxiliary weight.
-Enabled MoE training additionally logs `train_classification_loss` and
-`train_aux_loss` (the unweighted layer mean), using the same batch-size-weighted
-epoch aggregation as total loss. Per-layer routing metrics follow S6.4 above.
-
-Log epoch-only `train_loss`, `train_accuracy`, `val_loss`, `val_accuracy`,
-`test_loss`, `test_accuracy`. Loss is batch-size-weighted so every example has
-equal weight. Top-1 accuracy is a fraction in `[0, 1]`: independent registered
-TorchMetrics `MulticlassAccuracy` objects named `train_accuracy`, `val_accuracy`,
-`test_accuracy` use `average="micro"`, `top_k=1` and infer classes from logits
-(including valid one-class ViTs). Log the objects themselves; Lightning computes
-and resets them without manual epoch hooks. TorchMetrics is a direct dependency.
+Log epoch-only `{train,val,test}_{loss,accuracy}`, plus `train_classification_loss`
+and unweighted layer-mean `train_aux_loss` for enabled MoE training. Losses are
+sample-weighted; routing aggregation is separate. Accuracy is a `[0,1]` fraction
+from independent registered TorchMetrics `MulticlassAccuracy` objects (micro/top-1),
+classes inferred from logits including one-class ViTs. Log objects for Lightning
+compute/reset, not manual hooks; TorchMetrics is a direct dependency.
 
 ### AdamW and optimizer-update schedule
 
-`configure_optimizers()` returns Lightning's `OptimizerLRSchedulerConfig` with
-one AdamW group covering all model parameters, including bias/normalization,
-and a scheduler with `interval="step"`, `frequency=1`. Native automatic
-optimization owns accumulation and global norm clipping at `gradient_clip_val`;
-no custom optimizer-step, accumulation or clipping hooks.
+Native automatic optimization uses one all-parameter AdamW group including
+bias/norm, accumulation/global norm clipping, no custom hooks; scheduler interval
+step/frequency 1. Require finite positive integer estimated updates/training batches.
+Updates/epoch are `ceil(num_training_batches/accumulate_grad_batches)` using actual
+capped batches; Lightning flushes tails each epoch. Warmup updates multiply this
+by `warmup_epochs`.
 
-Require finite positive integer `Trainer.estimated_stepping_batches` and training-
-batch counts. Updates per epoch: `ceil(num_training_batches / accumulate_grad_batches)`;
-multiply by `warmup_epochs` for warmup updates. Use actual batches including runtime
-limits, not dataset size. Lightning flushes incomplete groups at each epoch end.
-
-`build_lr_scheduler(*, optimizer: Optimizer, total_steps: int, warmup_steps: int,
-min_lr: float) -> LRScheduler` builds a PyTorch `LambdaLR`.
-Require `S=total_steps > 0`, `0 <= W=warmup_steps < S`, or raise `ValueError`.
-For each group's positive base rate `a`, the validated absolute minimum `m` is
-nonnegative and at most `a`. Let `s` be the zero-based upcoming update:
+[build_lr_scheduler](../src/moe_experiments/training/schedule.py) uses `LambdaLR`.
+For S=total steps, W=warmup steps, base rate a, absolute minimum m and zero-based
+upcoming update s, require S>0, `0<=W<S`, a>0 and `0<=m<=a`; otherwise `ValueError`:
 
 | Phase | Rate |
 | --- | --- |
@@ -454,458 +348,220 @@ nonnegative and at most `a`. Let `s` be the zero-based upcoming update:
 | No warmup, `S > 1` | `m + (a - m) * (1 + cos(pi * s / (S - 1))) / 2` |
 | One-update schedule, or after completion | `m` |
 
-Warmup starts nonzero and ends at `a`; when `m < a`, the next decay rate is below
-the peak. Without warmup, the first update uses `a` unless `S=1`. The final update
-uses exactly `m`, then holds it. Construction prepares the first rate; call
-`scheduler.step()` after optimizer updates, not accumulated minibatches.
-Only scheduled LR changes. To restore states, reconstruct optimizer/scheduler
-with original base rates/settings, then load both state dictionaries; schedule
-settings are part of run configuration, not scheduler state. CLI resume is absent.
-Fit integration tests require at least 50% fixed-batch loss reduction within
-20 updates and verify actual rates, clipping and metric resets across epochs.
+Warmup starts nonzero/ends at a; decay falls below a when m<a. Without warmup,
+start at a unless S=1; final rate m holds. Construction prepares first rate;
+step after updates, not minibatches. Only LR changes. Restore original base rates/
+config settings before optimizer/scheduler states; CLI resume is unsupported.
 
-### Entry point and checkpoint safety
+### Execution and reproducibility
 
-The Typer module [training.entrypoint](../src/moe_experiments/training/entrypoint.py)
-requires `--config`, `--root`, `--split`, `--checkpoint`, `--tracking-database`,
-`--artifact-root`, `--experiment-name`, `--repository`. It:
+The [training CLI](../src/moe_experiments/training/entrypoint.py) requires config,
+root, split, checkpoint, tracking-database, artifact-root, experiment-name and
+repository options. Validate config/top-k, prepared data/split, device and output
+safety before tracking; no download/split generation. Seed before initialization/
+iteration; use configured single-device budget, precision, clipping, accumulation,
+caps/cadence. Native summary/progress are enabled; fit never loads official test images.
 
-- Takes numerical settings only from YAML and constructs dense or top-k MoE
-  FFNs in every block, supporting every validated `1 <= top_k <= num_experts`.
-  Invalid top-k values are rejected during configuration validation, before
-  execution or tracking. MoE training applies the configured auxiliary weight;
-  zero disables its objective contribution, not routing diagnostics or their
-  auxiliary-loss computation. Validation/test loss remains cross-entropy.
-- Verifies prepared data and the persisted split without downloading/generating it.
-- Checks device availability and output safety before creating an MLflow run.
-  Rejects existing paths, including symlinks; requires `.ckpt` without filename
-  template braces. No overwrite, resume or version-suffixed output names.
-- Seeds from the run configuration before model initialization and iteration,
-  then constructs components with explicit values.
-- Enables deterministic algorithms through Lightning's `deterministic="warn"`,
-  equivalent to `torch.use_deterministic_algorithms(True, warn_only=True)`,
-  with cuDNN benchmarking disabled. Unsupported deterministic operations emit
-  visible warnings and continue; no device fallback or CPU indexing is added.
-  Seeding and deterministic implementations improve reproducibility but do not
-  guarantee exact replay when nondeterministic operations execute.
-- Runs single-device fit with configured epochs, precision, clipping, accumulation,
-  batch caps and cadence, plus native LR monitoring and checkpoint saving.
-- Enables Lightning's native terminal progress bar for training and validation
-  and prints its model summary at startup for both dense and MoE runs.
-  Terminal progress is independent of the epoch-only MLflow metric logging.
+Lightning uses `deterministic="warn"` and `benchmark=False`: deterministic
+algorithms where available, visible warnings otherwise. No suppression, device
+fallback, CPU indexing or routing change. Seeding does not guarantee exact replay
+when nondeterministic operations run, or across hardware/devices/library versions.
+Fresh bounded seed-67 runs must exactly replay model state and metric histories
+on the same stack for CPU dense/top-1/top-2 and dense MPS. Loader shuffle and
+augmentation replay across runs and advance across epochs with zero/one worker.
+MPS MoE cannot guarantee exact replay: this build lacks deterministic
+`index_put_with_accumulate_mps` and `scatter_reduce_mps`. Only its exact-replay
+checks are expected failures without execution; ordinary training still runs
+and asserts the specific warnings. Final comparison seeds remain 1, 2, 3.
 
-The native `ModelCheckpoint` callback monitors sample-weighted epoch
-`val_accuracy` with `mode="max"`, `save_top_k=1` and
-`save_on_train_epoch_end=False`. After each validation epoch, a strictly
-better accuracy replaces the same explicit output; ties retain the earliest
-best epoch. Validation loss and MoE diagnostics do not break ties or select
-checkpoints. All configured epochs still run: no early stopping or automatic
-reload of selected weights into the final in-memory model.
+### Checkpoints and smoke checks
 
-The output is the **best-validation epoch's full checkpoint**, including model,
-optimizer, scheduler and callback state. Its epoch and global step belong to the
-selected epoch, not necessarily the completed training budget. `save_last=False`:
-no extra last/final files or version-suffixed outputs. A failed run may retain
-its best completed checkpoint; retries need a new path. Successful fit uploads
-the retained checkpoint through native MLflow finalization before marking the
-run finished. Fit never constructs/evaluates official-test images; final test
-evaluation is a separate S7.3 action.
+Require a new `.ckpt` path without template braces; reject existing files/symlinks
+before tracking. No overwrite, resume or version-suffixed names, even with changed
+Task inputs or `--force`.
+Native `ModelCheckpoint` monitors sample-weighted epoch `val_accuracy`,
+`mode="max"`, `save_top_k=1`, `save_on_train_epoch_end=False`.
+Strict improvement replaces the same output after validation; ties keep the
+earliest best epoch. Loss/diagnostics do not select or break ties.
+All epochs run; no early stopping or automatic reload into the final in-memory model.
+Save the selected epoch's full model/optimizer/scheduler/callback state.
+Its epoch/global step may precede training completion. `save_last=False`;
+failed runs may retain their best checkpoint, and retries require a new path.
 
-### Real-data smoke contract
-
-[dense_smoke.yaml](../configs/dense_smoke.yaml) keeps the full baseline backbone,
-augmentation, optimizer and clipping, with seed 1. Smoke-only settings: batch size
-2, two epochs/one warmup epoch, MPS float32, logging cadence 1, three train/two
-validation batches per epoch, accumulation 1. The split stays 45000/5000 with seed
-42: six updates, 12 training-image and eight validation-image presentations.
-
-Use prepared data without downloading; retain gitignored `data/splits/cifar100-smoke.json`,
-`models/dense-smoke/final.ckpt`, `mlflow/smoke/` and experiment `dense-smoke`.
-The historical S4.7 smoke output verified final epoch 1/global step 6 before
-best-validation selection existed. New smoke runs retain six optimizer updates,
-but their output epoch/step follow S7.2 selection. Verify changed seeded parameters,
-reloadable finite `(2, 100)` logits, exact config/provenance, finite metrics,
-successful status and byte-identical checkpoint artifact retrieval. Unchanged
-Task inputs must preserve checkpoint bytes/mtime without a new run; changed inputs
-targeting it must fail without overwrite/new run. No test evaluation or full run.
-Existing smoke artifacts are not rewritten. Smoke accuracy is not model-quality
-evidence; run details remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
+[dense_smoke.yaml](../configs/dense_smoke.yaml) keeps the full backbone,
+augmentation, optimizer and clipping, seed 1 and split 45000/5000 with seed 42.
+It uses MPS float32, batch 2, two epochs/one warmup epoch, accumulation 1,
+logging cadence 1, three train/two validation batches per epoch: six updates,
+12 training-image and eight validation-image presentations.
+Use prepared data and explicit gitignored smoke split/checkpoint/tracking paths.
+Check changed seeded parameters, reloadable finite `(2,100)` logits, exact
+config/provenance, finite metrics, successful status and byte-identical artifact
+retrieval. Unchanged Task work preserves bytes/mtime without a new run; changed
+inputs targeting the same output fail before overwrite/tracking.
+No test evaluation or full run; smoke accuracy is not model-quality evidence.
+Historical smoke artifacts/results remain unchanged in the observations log.
 
 ## Tracking
 
-### Dense logging
+[build_mlflow_logger](../src/moe_experiments/training/tracking.py) uses native
+Lightning MLflow logging with explicit SQLite database, separate local artifact
+root, names, repository and resolved JSON. Resolve paths against caller directory,
+create parents, reject experiment artifact-location mismatches; always a new run.
+Recursive `JsonValue` supports primitives/lists/string-keyed dictionaries.
 
-`build_mlflow_logger(*, database_path: Path, artifact_root: Path, experiment_name: str,
-run_name: str, repository_path: Path, resolved_config: dict[str, JsonValue],
-source_run_id: str | None = None) -> MLFlowLogger`
-uses Lightning's native logger. `JsonValue` covers JSON primitives, lists and string-keyed
-dictionaries through a native recursive alias.
+Log full nested `config/resolved.json`, not flattened/truncated strings. Read-only
+git records `git_commit`/lowercase `git_dirty`, counting staged/unstaged/untracked
+non-ignored files. Missing repository/HEAD or tracking/storage errors propagate.
+Initialization failure marks created runs FAILED; cleanup errors are logged without
+replacing the original. Writes are synchronous. Lightning forwards metrics and
+finalizes FINISHED on success, FAILED on errors, KILLED on Ctrl+C with nonzero exit/
+native checkpoint upload. No mid-epoch saving or SIGTERM/force-kill handling.
 
-- Resolve explicit storage paths against the caller's working directory, creating
-  parents as needed. Use SQLite metadata and a separate local artifact URI;
-  never infer paths from names or environment variables.
-- Create/reuse the named experiment at the supplied artifact location; reject
-  mismatches rather than silently using older storage. Each call starts a new run.
-  The optional source run links/reserves a final evaluation and disables
-  checkpoint uploads; None preserves ordinary training behavior.
-- Preserve the full nested config as `config/resolved.json`, not flattened,
-  stringified or truncated parameter strings.
-- If configuration upload or logger construction fails after run creation,
-  terminate the run as `FAILED` and re-raise the original exception. If
-  termination also fails, report that cleanup error through Loguru without
-  replacing the initialization exception.
-- Read-only git commands record `git_commit` and lowercase `git_dirty`
-  (`true`/`false`); staged, unstaged and untracked non-ignored files count.
-  Missing repository/HEAD or storage/tracking errors propagate without fallback.
-- Writes are synchronous. Lightning forwards epoch metrics and finalizes successful/
-  failed fits. Native `LearningRateMonitor(logging_interval="step")` follows
-  Trainer cadence, not a guarantee of one record per optimizer update.
-  Native `MLFlowLogger(log_model=True)` uploads the retained top-1 checkpoint
-  during finalization, not every improvement during fit and not an MLflow model
-  registry entry. Upload/storage errors propagate; no successful completion
-  message is emitted after a failed fit/finalization.
-- Intentional Ctrl+C (`KeyboardInterrupt`) during training terminates the run
-  as `KILLED`, not `FAILED`, while retaining Lightning's nonzero process exit
-  and native upload of any already selected checkpoint. Other training errors
-  remain `FAILED`; successful fits remain `FINISHED`. This does not add
-  mid-epoch checkpoint saving or SIGTERM/force-kill handling.
+Native step LR monitoring samples at Trainer cadence, not necessarily every update.
+`MLFlowLogger(log_model=True)` uploads retained checkpoints at finalization, not
+every improvement/to the registry. Errors propagate; no success message on failure.
+Artifacts: `<stem>/<stem>.ckpt`, `<stem>/metadata.yaml`, `<stem>/aliases.txt`.
+Metadata records score/filename/callback settings; aliases are not checkpoints.
+Retrieve by run ID/path, not storage layout; failed-run artifacts do not prove success.
 
-For a checkpoint named `<stem>.ckpt`, native artifacts are
-`<stem>/<stem>.ckpt`, `<stem>/metadata.yaml` and `<stem>/aliases.txt`.
-This run-relative location derives from the explicit checkpoint filename,
-not the experiment name or an invented local path. Metadata records the
-selected validation score, original filename and callback settings; aliases
-are native descriptive metadata, not separate checkpoints.
-Retrieve checkpoint bytes by MLflow run ID and artifact path. On a failed
-fit, native finalization may also upload an already saved best checkpoint;
-inspect run status rather than treating artifact presence as success.
+### Final test evaluation
 
-MoE metric logging follows S6.4 above. The official-test evaluation entry point
-is specified below.
+The [evaluation CLI](../src/moe_experiments/training/evaluate.py) requires
+tracking-database, run-id, checkpoint-artifact, root, output and repository options.
+Require successful training/native best artifact; verify metadata/full callback
+state/history before inference: one valid accuracy/epoch, sorted strictly increasing
+steps, earliest maximum matching epoch/global step. Duplicates cannot replace missing
+epochs. Build from source `config/resolved.json`, strictly load checkpoint weights;
+no separate recipe, device/batch override or optimizer restoration.
 
-### Final test evaluation (S7.3 approved contract)
+Use recorded seed/device/float32/batch size and warning-only determinism; test
+all 10000 examples in original order, eval transforms, retaining tails/ignoring
+train/val caps. Count actual samples; no fit/optimizer/split/download/train-val
+images. Test-only setup uses `split_path=None`, not a dummy.
 
-Evaluation is a separate, explicitly invoked stage. The Typer module
-[training.evaluate](../src/moe_experiments/training/evaluate.py) requires
-`--tracking-database`, `--run-id`, `--checkpoint-artifact`, `--root`,
-`--output` and `--repository`. The source training run must be successful.
-The explicit checkpoint artifact must be its native best-validation artifact;
-validate selection metadata, checkpoint callback state and validation history
-before test inference. Validation history must contain one valid accuracy
-record per configured epoch, with strictly increasing steps after sorting;
-duplicate steps cannot replace a missing epoch. Construct the model from that run's
-`config/resolved.json`, loading its checkpoint weights strictly. There is no
-independently editable evaluation recipe or device/batch-size override.
+Link evaluation in the source experiment by `mlflow.parentRunId`/`source_run_id`,
+preserving config/evaluation provenance, disabling checkpoint uploads. CLI/logger
+reject evaluation children as sources before creation/reservation; None preserves
+ordinary training. Reserve source with `evaluation_run_id` before inference:
+no repeats via new paths/`--force`. Preflight failures do not reserve; later failures
+mark evaluation failed and keep reservation. No automatic retry/release; recovery
+needs approval. Sequential single-owner only, not concurrent/distributed safety.
 
-Use the recorded seed, device, float32 precision and batch size, with
-warning-only deterministic algorithms and cuDNN benchmarking disabled.
-Run one test epoch over all 10000 official examples in original order, using
-normalization-only transforms and retaining the incomplete final batch.
-Training/validation caps do not limit testing. Count actual evaluated examples;
-never fit, configure an optimizer, generate a split or download data. Test-only
-data setup does not read the training/validation split.
-`CIFAR100DataModule` keeps `split_path` as a required constructor keyword but
-accepts `None` for test-only use; fit/validate reject a missing split path
-explicitly. Evaluation passes `None`, never a dummy path.
+Reuse sample-weighted test cross-entropy/accuracy and routing diagnostics. New
+`.json` output/artifact `evaluation/results.json` contain run IDs, checkpoint path/
+SHA-256, selected epoch/global step, actual samples/all metrics. Never overwrite
+files/symlinks; success requires all metric/artifact/local writes. Preserve source
+bytes/status/metrics. Agents test synthetic models/local tracking, not official test data.
 
-Create a separate evaluation run in the source experiment, linked through
-`mlflow.parentRunId` and `source_run_id`. Both the CLI and
-`build_mlflow_logger(source_run_id=...)` reject evaluation children carrying
-`source_run_id` as sources, before creating another run or reservation.
-Preserve the full source resolved
-configuration and evaluation git commit/dirty provenance. Before test inference,
-reserve the source run with its `evaluation_run_id` tag. Reject any later attempt,
-including another output path or `task --force`. This is a sequential,
-single-owner contract, not an atomic concurrent/distributed guarantee.
-Preflight failures do not reserve the run. Once reserved, failures remain
-visible as a failed evaluation run and do not release the reservation or retry
-automatically; recovery requires a separately approved policy.
+### Pipeline and local artifacts
 
-Reuse sample-weighted `test_loss`/`test_accuracy` and the existing per-layer
-test routing metrics. The test loss is cross-entropy, not the training
-auxiliary objective. Persist a new explicit `.json` output without overwriting
-files or symlinks, and log the same payload as `evaluation/results.json`.
-It contains source/evaluation run IDs, checkpoint artifact path and SHA-256,
-selected epoch/global step, actual sample count and all test metrics.
-Mark success only after metric, artifact and local-result writes succeed;
-errors propagate and the evaluation run is marked failed. Neither source
-checkpoint bytes nor the completed training run's status/metrics are changed.
+[Taskfile.yml](../Taskfile.yml) provides explicit stages/dependencies and MLflow
+provides metadata/retrievable artifacts. Use `sources`/`generates` with checksum
+freshness over recipe, code and toolchain inputs. Dependencies may run concurrently;
+ordering needs edges, not list order. Freshness is not provenance or tracking.
 
-The Task `evaluate` requires explicit `RUN_ID`, `CHECKPOINT_ARTIFACT`, `ROOT`
-and `OUTPUT`, using `TRACKING_DIR` for the existing local database. It declares
-inputs and result output but has no train, split or download dependencies.
-Checksum sources are immutable dataset/code/toolchain inputs, not the database
-that evaluation itself updates. The Task label includes run ID, checkpoint
-artifact, output and tracking directory so stage identities have separate
-freshness keys. Hash the quoted identity into a bounded label rather than
-using long paths as checksum filenames. The database remains an explicit
-CLI input.
-Unchanged successful work can be skipped by Task freshness; changed inputs
-or forced execution still cannot bypass the reservation/no-overwrite guards.
-Agents verify only tiny synthetic models and temporary local tracking, never
-evaluate the actual official test set during implementation.
+Download, split, train and evaluate are separate stages, not placeholders.
+`train` requires CONFIG, ROOT, SPLIT, CHECKPOINT, EXPERIMENT and depends on
+independent verification-only `data:verify` and `data:split`; no download/test.
+`evaluate` requires RUN_ID, CHECKPOINT_ARTIFACT, ROOT, OUTPUT, with no train,
+split or download dependencies. Its checksum sources are immutable dataset/code/
+toolchain inputs, not the database it updates. Hash the quoted run/artifact/output/
+tracking identity into a bounded label for separate freshness keys.
+Freshness skips unchanged successful work but never bypasses output/reservation guards.
 
-### Pipeline and local artifact contract
+Every stage path is explicit, not inferred from names. Relative Task paths
+resolve from repository root; direct CLI paths from the caller's working directory.
+Default Task action lists targets, never trains. `check` is nonmutating;
+`test` forwards arguments after `--`. `tracking:ui` uses localhost, one worker,
+SQLite and direct artifacts without proxy. TRACKING_DIR must be absolute/local;
+PORT must be valid. Defaults: repository `mlflow/`, port 5000, `mlflow.db`, `artifacts/`.
 
-Use Taskfile for stages and MLflow for metadata/retrievable artifacts.
-Declare dependencies explicitly; Task does not infer the DAG from files.
-Use `sources`/`generates` and checksum freshness, including recipe, implementation
-and toolchain inputs. Sibling dependencies may run concurrently; ordering requires
-edges, not list order. Freshness is not provenance or artifact tracking.
-
-Download, split, train and evaluate are separate stages; add tasks alongside their
-code, not successful placeholders. Current `train` depends on independent
-verification-only `data:verify` and `data:split`, declares its checkpoint output,
-and never downloads or invokes official-test evaluation. Changed inputs or
-`task --force` cannot bypass checkpoint output protection.
-
-Every stage path is explicit, not guessed from names. Relative Task paths resolve
-from the repository root; direct CLI paths from the caller's working directory.
-The root [Taskfile.yml](../Taskfile.yml) lists tasks by default (no training), with
-nonmutating `check`, `test` forwarding arguments after `--`, and `tracking:ui`.
-The UI uses localhost, one worker, SQLite and direct local artifacts without a proxy.
-`TRACKING_DIR` requires an absolute local directory; `PORT` a valid server port.
-Defaults: repository `mlflow/`, port 5000, `mlflow.db` and `artifacts/`.
-
-Run artifacts use gitignored top-level `data/` (dataset/splits), `models/`
-(checkpoints), `mlflow/` (metadata/artifacts). These conventions are not paths for
-code to invent; new stage paths/formats are approved when needed. Explicitly
-configure tracking URIs and experiment artifact locations. Retrieve artifacts by
-run ID/path through MLflow, not internal storage layout. Local checkpoint stage
-outputs differ from run-linked MLflow artifacts; log selected checkpoints and
-evaluation outputs when those stages exist. Data/splits can be rebuilt from their
-explicit inputs. Local storage is not off-machine backup: preserve both database
-and artifact files.
+Run artifacts live in gitignored `data/` (dataset/splits), `models/` (checkpoints)
+and `mlflow/` (metadata/artifacts); these conventions are not paths code may invent.
+New stage paths/formats need approval. Configure tracking URIs/artifact locations
+explicitly; local checkpoint outputs differ from run-linked artifacts.
+Data/splits are rebuildable from explicit inputs. Local storage is not an
+off-machine backup: preserve database, artifact files and checkpoints.
 
 ## Approved testing permissions
 
-Tests use self-contained inputs, tiny models/tensor datasets and independent
-expectations, not editable recipes/downloaded data. Retain shape, manual normalization/
-spatial, seeded augmentation, deterministic evaluation, real PIL and config/round-trip
-checks. Tracking uses real temporary SQLite/artifacts and independent config/provenance/
-metrics, without manufactured commits or tracking doubles.
+Tests use self-contained tiny inputs/independent expectations, not editable recipes/
+downloaded data. Retain shapes, manual normalization/spatial, augmentation seeds,
+deterministic eval, PIL/config round-trips. Tracking uses real temporary SQLite/
+artifacts/independent provenance, not manufactured commits/doubles. MoE checks:
+identical-expert formulas, selected/unselected task gradients, separate task/auxiliary
+router gradients including overflow, order/per-token references; no degenerate inputs.
+Fit requires 50% fixed-batch loss reduction in 20 updates, actual rates/clipping/resets.
 
-The following narrow dependency-boundary permissions remain approved:
+Narrow dependency-boundary permissions:
 
-- Dataset preparation tests use real tiny CIFAR-format archives over localhost,
-  with test-only URL/checksum metadata overrides; torchvision downloading,
-  extraction, integrity and dataset loading stay real.
-- DataModule tests may replace only its imported dataset constructor with a factory
-  returning real lazy torchvision `FakeData`. Offline CLI integration can reuse
-  that boundary and tiny CIFAR verification files/metadata overrides; DataModule,
-  transforms, subsets, samplers, loaders, model, training, tracking and checkpoints
-  remain real. Task dry-run/failure tests stay offline.
-- Separately approved data-loading smoke checks may read a few train/validation
-  batches from already downloaded owner data and an explicit temporary split;
-  they do not download, train or load official-test images.
-- Tracking initialization regression tests may inject failures only at
-  configuration upload, logger construction and run termination. SQLite storage,
-  experiment/run creation and status retrieval remain real.
+- Preparation tests use real tiny CIFAR-format archives over localhost with
+  test-only URL/checksum overrides; torchvision downloading, extraction,
+  integrity and loading remain real.
+- DataModule tests may replace only the imported dataset constructor with real
+  lazy torchvision `FakeData`. Offline CLI tests may reuse that boundary and tiny
+  CIFAR verification files/metadata overrides; all other components remain real.
+  Task dry-run/failure tests stay offline.
+- Separately approved loading smoke checks may read a few prepared owner
+  train/validation batches with an explicit temporary split; no download,
+  training or official-test loading.
+- Tracking initialization regressions may inject failures only at config upload,
+  logger construction and termination; real storage/run creation/status retrieval.
 
-Compatibility allowances do not weaken the global warnings-as-errors policy:
+Compatibility allowances preserve global warnings-as-errors:
 
-- Direct steps assert Lightning's missing-Trainer warning. Integration tests
-  narrowly capture the optionally absent low-worker advisory, and unused-GPU
-  advisory only when CPU is explicitly selected; never override the device.
-- Integration tests capture only the exact `LeafSpec` deprecation `FutureWarning`
-  from Lightning/PyTorch pytree utilities, checking text/category/source.
-- Tracking/CLI tests capture only SQLAlchemy's exact `noload` strategy deprecation
-  from MLflow's `sql_trace_metrics_utils` initialization, checking text/category/
-  source. Compose warning handling in one collector per integration scope.
-- MPS MoE CLI tests capture and assert only the known warning-only determinism
-  messages for `index_put_with_accumulate_mps` and `scatter_reduce_mps`, from
-  MoE dispatch and PyTorch autograd. Ordinary MPS training tests still execute.
-  Only MPS MoE exact-replay cases are expected failures without execution,
-  because the backend cannot guarantee deterministic indexing/reduction.
-  CPU replay, dense MPS replay and loader replay remain enforced.
+- Direct steps assert Lightning's missing-Trainer warning. Integration captures
+  only optionally absent low-worker and explicitly CPU-selected unused-GPU advisories.
+- Capture only the exact Lightning/PyTorch `LeafSpec` FutureWarning and MLflow
+  SQLAlchemy `noload` deprecation, checking text/category/source in one collector
+  per integration scope.
+- MPS MoE CLI/training tests assert only known warning-only determinism messages
+  for `index_put_with_accumulate_mps` and `scatter_reduce_mps`; only MPS MoE
+  exact-replay cases are expected failures without execution. CPU/dense MPS/
+  loader replay remain enforced.
 - Six line-specific `# ty: ignore[missing-argument]` annotations cover verified
-  false missing-self diagnostics on wrapped TorchMetrics `update`/`compute`
-  calls. No other type rules are suppressed.
+  false missing-self diagnostics on wrapped TorchMetrics update/compute calls.
+  No other type rules are suppressed.
 
 No production suppression, global filter or dependency change is authorized.
 Revisit allowances when dependencies fix APIs/typing. The native JSON alias and
 private typed target-shape constant preserve runtime checking without exemptions;
-rationale and exact warning evidence are in [OBSERVATIONS.md](../OBSERVATIONS.md).
+exact evidence/rationale remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
 
 ## Future comparison and open decisions
 
 These requirements remain approved but are not claims of implemented behavior.
 
-### Experiment variants
-
-Ratios count only two expert/dense linear weight matrices, excluding biases/routers.
-Active expert weights/token proxy matrix-multiplication compute, not whole-model FLOPs.
-
-| Variant | Experts | Top-k | Expert hidden dim | Total FFN weights | Active FFN weights/token |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| dense | 1 | - | 768 | 1x | 1x |
-| moe2 | 2 | 1 | 768 | 2x | 1x |
-| moe4 | 4 | 1 | 768 | 4x | 1x |
-| moe8 | 8 | 1 | 768 | 8x | 1x |
-| moe4_matched | 4 | 1 | 192 | 1x | 0.25x |
-| moe4_top2 | 4 | 2 | 768 | 4x | 2x |
-
-A dense FFN has `2 * 192 * 768 = 294,912` weights/block, 1,769,472 for six blocks.
-Four 192-wide experts match total weights, but top-1 uses `2 * 192 * 192 = 73,728`/token:
-`moe4_matched` matches total FFN parameters approximately, not active compute.
-Whole-model cost includes unchanged attention.
-
-### Routing: approved pieces and open contract
-
-Use a linear router with softmax probabilities and top-k selection on normalized
-FFN input. Begin with top-1 gather/scatter dispatch without capacity limits,
-then add capacity handling. Preserve token order.
-
-**Approved top-1 contract:** for selected expert `e = argmax(p)`, use the raw
-softmax gate: `p_e * E_e(x)`. With identical experts and no dropping, output is
-`p_e * DenseFFN(x)`, not exact dense equivalence. Task-loss router gradients flow
-through `p_e`, not discrete selection. Test task/auxiliary gradients separately,
-avoiding degenerate zero-gradient inputs.
-
-`Top1Router(*, d_model: int, num_experts: int)` receives already-normalized
-`(B, L, D)` tokens. Its biased linear projection uses PyTorch's default
-initialization. `forward(x=...)` returns a tuple of full softmax probabilities
-`(B, L, E)`, int64 selected expert indices `(B, L)` and raw selected probabilities
-`(B, L)`. Exact ties select the lowest expert index. An incompatible embedding
-width raises `ValueError`. The router owns no normalization, expert execution,
-capacity handling, auxiliary loss or retained per-forward state; the FFN still
-returns a single `(B, L, D)` tensor.
-
-`ExpertBank(*, d_model: int, num_experts: int, expert_hidden_dim: int,
-dropout: float)` is an `nn.ModuleList` subclass containing independently
-constructed `DenseFFN` experts. Each uses `ffn_hidden_dim=expert_hidden_dim`,
-the shared dropout setting and default initialization, without internal seed
-resets or copied parameters. Execute an expert with `bank[expert_index](x=...)`;
-standard `ModuleList` indexing applies. Experts preserve `(B, L, D)` and
-propagate their embedding-width errors. The bank has no separate `forward`,
-routing or combination logic. Registration, device movement, train/eval
-propagation and state dictionaries use standard PyTorch module behavior.
-
-`MoEFFN(*, d_model: int, num_experts: int, expert_hidden_dim: int,
-dropout: float, capacity_factor: float, top_k: int = 1)` registers a router and
-`experts: ExpertBank`. Top-1 uses `Top1Router`; larger K uses `TopKRouter`.
-`forward(x=...)` maps already-normalized `(B, L, D)` tokens to a single tensor
-of the same shape. For top-1, flatten `T = B * L` tokens, gather each expert's selected
-tokens, execute them as `(1, selected_tokens, D)`, multiply outputs by the raw
-selected probabilities and scatter back into original token order. Skip
-experts with no assignments. Noncontiguous inputs are supported. Width errors
-propagate from the router. Ordinary forward adds no normalization, residual,
-auxiliary loss, metrics or retained routing state. Expert dropout follows the
-existing FFN contract.
-
-For top-1 routing, each expert retains at most
-`C = ceil(T / E * capacity_factor)` tokens, with default factor 1.25. This rule
-applies in both training and evaluation. For overloaded experts, keep the
-highest raw selected probabilities; exact ties favor the earliest flattened
-batch/token positions. Ranking is discrete and has no gradient. Retained
-tokens keep their original raw gates without renormalization. Overflow tokens
-are not executed by an expert and return exactly zero FFN output, leaving the
-surrounding Transformer residual unchanged. They contribute no task-loss
-gradient through this FFN. A factor at least E gives capacity at least T and
-preserves no-dropping behavior. Positive factors below one remain valid.
+### Future routing
 
 The owner intends to implement overflow rerouting in a future, separately
 approved step. Fallback selection, allocation order, gate weighting and
-exhausted-capacity behavior remain undecided; no rerouting occurs initially.
+exhausted-capacity behavior remain undecided; no rerouting occurs currently.
 
-Initially, routing has no added noise in training or evaluation. The owner
-intends to implement noisy routing in a future, separately approved step;
-its distribution, magnitude and train/evaluation policy remain undecided.
+Routing has no added noise in training or evaluation. The owner intends to
+implement noisy routing in a future, separately approved step; its distribution,
+magnitude and train/evaluation policy remain undecided.
 
-### Approved parameterized top-k contract (S6.5)
+### Comparison runs and measurements
 
-Support every validated `1 <= K = top_k <= E = num_experts`, not only top-2.
-The top-1 formulas and public `Top1Router` interface above remain unchanged.
-`TopKRouter(*, d_model: int, num_experts: int, top_k: int)` uses the same biased
-linear projection and default initialization. Its `forward(x=...)` returns full
-softmax probabilities `(B, L, E)`, selected int64 indices `(B, L, K)` and raw
-selected probabilities `(B, L, K)`. Select distinct experts in descending
-probability order; exact ties favor lower expert indices. Width errors propagate
-as for top-1. There is no noise, normalization or retained routing state.
-
-The FFN output for token t is
-`sum_{i in retained selected experts(t)} p[t, i] * Expert_i(x[t])`.
-Use raw softmax gates with no renormalization before or after capacity filtering.
-With identical experts and no dropping this is `sum_selected(p) * DenseFFN(x)`;
-at K=E it equals DenseFFN(x). Task gradients flow through retained gates and
-expert outputs, not discrete selection or capacity ranking.
-
-Per-expert capacity is `C = ceil(K * T / E * capacity_factor)` assignments in
-both training and evaluation. Pool all selection ranks for each expert and
-retain highest raw probabilities, breaking exact ties by earliest flattened
-batch/token position. Accept or reject each assignment independently; do not
-reserve capacity for first choices, reroute rejected assignments or normalize
-surviving gates. Execute an expert once for its retained tokens. A token with
-some retained assignments receives their weighted sum; a token with none
-receives zero FFN output. A capacity factor at least E/K ensures C>=T and no
-dropping. Preserve original token order and support noncontiguous inputs.
-
-For balancing and expert fractions, count all requested assignments before
-capacity filtering, including overflow, and divide by K*T. Mean router
-probabilities remain averages over T tokens. The loss is
-`E * sum_i(f_i * P_i)`; balanced fractions give one for every K. Counts are
-discrete and gradients flow only through probabilities. At K=E, every expert
-has fraction 1/E, so the auxiliary loss is identically one and its router
-gradient is zero. Task-loss gradients are tested independently.
-
-`load_balancing_loss(*, router_probabilities, expert_indices)` receives the
-router's original softmax probabilities `(B, L, E)` and corresponding int64
-top-1 indices `(B, L)` or top-k indices `(B, L, K)`. It returns a scalar
-`E * sum_i(f_i * P_i)`, where
-`f_i` is the requested-assignment fraction and `P_i` the mean probability for expert
-i, both computed over all `T = B * L` tokens before capacity filtering.
-Overflow tokens remain included. Counts are discrete; gradients flow only
-through probabilities. Empty inputs and incompatible token shapes are
-rejected. Invalid indices raise `RuntimeError` before one-hot encoding;
-PyTorch dtype/device errors propagate. The explicit index check synchronizes
-the device so invalid MPS scatter indices cannot fail asynchronously at shutdown.
-
-For the training objective, average the per-layer losses across MoE layers
-and apply `aux_loss_weight` once to that mean. This aggregation keeps the
-coefficient's scale independent of model depth. The explicit ViT auxiliary
-path performs the mean; ClassificationModule applies the configured weight.
-Balanced fractions and probabilities give a per-layer loss of one. Balance
-loss gradients are tested separately from task-loss gradients, including
-router gradients from overflow tokens.
-
-Required sanity checks: approved-formula identical-expert output, selected/unselected
-expert task-loss gradients, approved-source router gradients, token order and a simple
-per-token reference. Do not assume exact dense equivalence.
-
-### Training, evaluation and measurements
-
-- Keep the shared baseline optimizer, schedule and budget. Compose cross-entropy
-  with MoE load-balancing loss at fixed `aux_loss_weight=0.01` for all MoE variants.
-- Seed initialization, augmentation and loaders from config. Exploration may use
-  one seed; final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
-  S7.1 verifies reproducible execution with seed 67, not a multi-seed comparison.
-  Fresh bounded CPU runs must replay model state and classification/routing metric
-  histories exactly on the same software stack; dense MPS replay is also checked.
-  MPS MoE exact-replay checks are expected failures: this PyTorch build lacks
-  deterministic implementations of `index_put_with_accumulate_mps` (dispatch and
-  indexing backward) and `scatter_reduce_mps` (top-k gather backward). Warning-only
-  mode permits training but does not certify exact MPS MoE reproducibility. Loader
-  shuffle and augmentation streams replay across runs and advance across epochs,
-  including worker loading. This is not a guarantee across devices, hardware or
-  library versions. Seeds 1, 2, 3 remain the final comparison protocol; explicit
-  multi-seed recipe preparation is documented in S7.4.
-- S7.4 documents launches for dense, moe2, moe4, moe8, moe4_matched and
-  moe4_top2 in the [launch guide](../README.md#launching-all-six-comparison-variants).
-  The tracked complete recipes provide seed 1. Prepare standalone seed-2 and
-  seed-3 copies manually, changing only the top-level run seed and optionally
-  the descriptive name; do not change split seed 42 or other settings.
-  Any owner-selected device change must apply consistently to all comparison
-  recipes before launching. There are no seed/device CLI overrides or automatic
-  recipe discovery. Supply each recipe and distinct checkpoint/result paths
-  explicitly, sharing the prepared dataset, persisted split and tracking store.
-  Preserve the recipes with experiment records. This is launch documentation,
-  not a recipe generator, multi-run scheduler or results-aggregation tool.
-- Select the best-validation-accuracy checkpoint per run (S7.2), then evaluate
-  it once on the official test set (S7.3). Ordinary training never invokes this.
-- Log full resolved config, git commit/dirty flag, classification metrics and
-  per-layer `expert_fraction`, `mean_router_prob`, `router_entropy`,
-  `tokens_dropped`, `capacity_overflow`, `aux_loss`.
+- Keep the shared baseline optimizer, schedule and budget, with fixed
+  `aux_loss_weight=0.01` for all MoE variants. Exploration may use one seed;
+  final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
+- Launch dense, moe2, moe4, moe8, moe4_matched and moe4_top2 as described in the
+  [launch guide](../README.md#launching-all-six-comparison-variants).
+  Tracked recipes provide seed 1. Prepare standalone seed-2/seed-3 copies manually,
+  changing only the top-level run seed and optionally descriptive name; preserve
+  split seed 42 and other settings. Any owner-selected device change applies
+  consistently to all recipes before launching. No CLI seed/device overrides,
+  automatic recipe discovery, recipe generator or multi-run scheduler.
+  Supply each recipe and distinct checkpoint/result paths explicitly, sharing
+  prepared data, persisted split and tracking store. Preserve experiment recipes.
+- Select each run's best-validation checkpoint and evaluate it once on the
+  official test set; ordinary training never invokes this.
+  Preserve resolved config, git provenance, classification and per-layer routing
+  metrics according to the current tracking contract.
 - Record total/active parameters, experts/top-k, FFN sizes, FLOPs per token/sample,
   training/inference compute, training throughput and device memory. Track load
   imbalance and routing stability across epochs with train/validation loss and
-  final test accuracy.
+  final test accuracy. Launch instructions do not automate aggregation or these
+  additional measurements.

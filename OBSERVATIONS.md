@@ -1531,3 +1531,15 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   finalization; a small native-logger subclass translates only interrupted
   failures to `KILLED`. Native checkpoint uploads and nonzero exit remain.
   Successful runs and ordinary errors retain their original statuses.
+
+### 2026-10-11 · Implementation · Current contracts, not decision chronology
+- **Context:** Approved documentation maintenance outside the numbered plan.
+- **Observation:** The specification and README repeated implemented contracts,
+  while implemented routing still appeared under future/open decisions.
+- **Evidence / reasoning:** All numbered steps are complete. The owner approved
+  consolidating current behavior in the authoritative specification and keeping
+  the README as a concise setup/launch guide, without changing requirements.
+- **Consequence:** Completed-stage sections describe current contracts; future
+  comparison work and unresolved noisy-routing/rerouting choices stay separate.
+  Signatures live in source documentation, chronology in this log and the plan.
+  Future edits preserve this boundary instead of appending superseded proposals.
