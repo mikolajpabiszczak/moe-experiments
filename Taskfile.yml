@@ -3,6 +3,10 @@ version: '3'
 vars:
   TRACKING_DIR: '{{.TASKFILE_DIR}}/mlflow'
   PORT: '5000'
+  ROOT: data/cifar100
+  SPLIT: data/splits/cifar100.json
+  EXPERIMENT: cifar100-comparison
+  CHECKPOINT_ARTIFACT: best/best.ckpt
 
 tasks:
   default:
@@ -23,7 +27,7 @@ tasks:
       - uv run pytest {{.CLI_ARGS}}
 
   data:download:
-    desc: Download and verify official CIFAR-100 using explicit CONFIG and ROOT
+    desc: Download and verify official CIFAR-100 using CONFIG
     requires:
       vars: [CONFIG, ROOT]
     preconditions:
@@ -52,7 +56,9 @@ tasks:
         --config "{{.CONFIG}}" --root "{{.ROOT}}"
 
   data:split:
-    desc: Persist training/validation indices using explicit CONFIG and OUTPUT
+    desc: Persist training/validation indices using CONFIG
+    vars:
+      OUTPUT: '{{.OUTPUT | default .SPLIT}}'
     requires:
       vars: [CONFIG, OUTPUT]
     preconditions:
@@ -88,6 +94,12 @@ tasks:
 
   train:
     desc: Fit a dense or MoE model with a new best-validation checkpoint
+    vars:
+      CHECKPOINT:
+        sh: >-
+          {{if .CHECKPOINT}}printf '%s\n' "{{.CHECKPOINT}}"
+          {{else if .DIR}}printf '%s/best.ckpt\n' "{{.DIR}}"
+          {{else}}echo 'CHECKPOINT or DIR is required' >&2; exit 1{{end}}
     requires:
       vars: [CONFIG, ROOT, SPLIT, CHECKPOINT, EXPERIMENT]
     preconditions:
@@ -129,10 +141,21 @@ tasks:
 
   evaluate:
     desc: Evaluate a successful run's best checkpoint once on the full test set
+    vars:
+      OUTPUT:
+        sh: >-
+          {{if .OUTPUT}}printf '%s\n' "{{.OUTPUT}}"
+          {{else if .RUN_ID}}
+          uv run python -m moe_experiments.training.evaluate
+          --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
+          --run-id "{{.RUN_ID}}" --checkpoint-artifact "{{.CHECKPOINT_ARTIFACT}}"
+          --root "{{.ROOT}}" --repository "{{.TASKFILE_DIR}}"
+          {{if .DIR}}--dir "{{.DIR}}"{{end}} --resolve-output
+          {{else}}true{{end}}
     label: >-
       evaluate:{{printf "%q:%q:%q:%q" .RUN_ID .CHECKPOINT_ARTIFACT .OUTPUT .TRACKING_DIR | sha256sum}}
     requires:
-      vars: [RUN_ID, CHECKPOINT_ARTIFACT, ROOT, OUTPUT]
+      vars: [RUN_ID]
     preconditions:
       - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
         msg: TRACKING_DIR must be an absolute local directory

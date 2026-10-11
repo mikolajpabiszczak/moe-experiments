@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import sys
 from collections.abc import Mapping, Sequence
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
@@ -54,7 +55,7 @@ def _selected_state(
     metadata: Path,
     history: list[Metric],
     epochs: int,
-) -> tuple[dict[str, Tensor], int, int]:
+) -> tuple[dict[str, Tensor], int, int, Path]:
     with metadata.open(encoding="utf-8") as stream:
         details = yaml.safe_load(stream=stream)
     required = {
@@ -131,7 +132,93 @@ def _selected_state(
         for key, value in state.items()
     ):
         raise ValueError("Checkpoint has an invalid model state dictionary")
-    return state, selected_epoch, selected.step + 1
+    return state, selected_epoch, selected.step + 1, Path(best_path)
+
+
+def resolve_output(
+    *,
+    tracking_database: Path,
+    run_id: str,
+    checkpoint_artifact: str,
+    repository: Path,
+    output: Path | None,
+    directory: Path | None,
+) -> Path:
+    """Resolve the result destination without writes or run reservation.
+
+    Args:
+        tracking_database: Existing local SQLite metadata file.
+        run_id: Explicit successful training run.
+        checkpoint_artifact: Native best-checkpoint artifact path.
+        repository: Current repository containing models.
+        output: Explicit output override, taking precedence over directory.
+        directory: Explicit directory override for test.json.
+
+    Returns:
+        Explicit output or original checkpoint directory plus test.json.
+
+    Raises:
+        FileNotFoundError: If the database or artifacts are missing.
+        ValueError: If selection or the inferred repository path is invalid.
+        OSError: If database, artifact or repository paths cannot be accessed.
+        UnicodeDecodeError: If config or metadata is not valid UTF-8.
+        yaml.YAMLError: If checkpoint metadata cannot be parsed.
+        pydantic.ValidationError: If the source configuration is invalid.
+        RuntimeError: If checkpoint tensors cannot be loaded.
+        MlflowException: If source tracking queries fail.
+    """
+    if output is not None:
+        return output
+    if directory is not None:
+        return directory / "test.json"
+    database = tracking_database.resolve()
+    if not database.is_file():
+        raise FileNotFoundError(
+            f"Tracking database does not exist: {database}"
+        )
+    artifact = PurePosixPath(checkpoint_artifact)
+    if (
+        len(artifact.parts) != 2
+        or artifact.parts[0] != artifact.stem
+        or artifact.suffix != ".ckpt"
+        or str(object=artifact) != checkpoint_artifact
+        or "\\" in checkpoint_artifact
+    ):
+        raise ValueError("Expected native <stem>/<stem>.ckpt artifact path")
+    client = MlflowClient(tracking_uri=f"sqlite:///{database}")
+    source = client.get_run(run_id=run_id)
+    if source.info.status != "FINISHED" or "source_run_id" in source.data.tags:
+        raise ValueError("Source must be a successful FINISHED training run")
+    location = urlparse(url=source.info.artifact_uri)
+    if location.scheme != "file" or location.netloc not in ("", "localhost"):
+        raise ValueError("Evaluation requires local file artifact storage")
+    artifacts = Path(unquote(string=location.path))
+    experiment = ExperimentConfig.model_validate_json(
+        json_data=(artifacts / "config/resolved.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    _, _, _, original = _selected_state(
+        checkpoint=artifacts / checkpoint_artifact,
+        metadata=artifacts / artifact.parent / "metadata.yaml",
+        history=client.get_metric_history(run_id=run_id, key="val_accuracy"),
+        epochs=experiment.optim.epochs,
+    )
+    models = repository.absolute() / "models"
+    destination = original.parent / "test.json"
+    # Check ownership and symlinks without requiring the checkpoint.
+    if (
+        not original.is_absolute()
+        or not destination.is_relative_to(models)
+        or not destination.resolve().is_relative_to(
+            repository.resolve() / "models"
+        )
+    ):
+        raise ValueError(
+            "Original checkpoint is outside current repository/models; "
+            "provide an explicit --output or --dir override"
+        )
+    return destination
 
 
 @app.command()
@@ -148,10 +235,19 @@ def evaluate(
         typer.Option(help="Explicit native best-checkpoint artifact path."),
     ],
     root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
-    output: Annotated[Path, typer.Option(help="New final-test .json output.")],
     repository: Annotated[
         Path, typer.Option(help="Git provenance repository.")
     ],
+    output: Annotated[
+        Path | None, typer.Option(help="New final-test .json output override.")
+    ] = None,
+    directory: Annotated[
+        Path | None, typer.Option("--dir", help="Directory for test.json.")
+    ] = None,
+    resolve_output_only: Annotated[
+        bool,
+        typer.Option("--resolve-output", help="Print destination read-only."),
+    ] = False,
 ) -> None:
     """Evaluate a training run's selected weights once over the full test set.
 
@@ -164,8 +260,10 @@ def evaluate(
         run_id: Successful training run with resolved config and checkpoints.
         checkpoint_artifact: Native `<stem>/<stem>.ckpt` artifact to verify.
         root: Prepared official dataset root, never downloaded.
-        output: New JSON result path, never overwritten.
+        output: New JSON result override, never overwritten.
         repository: Directory used for read-only evaluation git provenance.
+        directory: Output directory override, unless output is supplied.
+        resolve_output_only: Print destination without reserving or evaluating.
 
     Raises:
         FileNotFoundError: If the tracking database does not exist.
@@ -182,6 +280,17 @@ def evaluate(
         subprocess.CalledProcessError: If git provenance cannot be read.
         MlflowException: If tracking or artifact operations fail.
     """
+    output = resolve_output(
+        tracking_database=tracking_database,
+        run_id=run_id,
+        checkpoint_artifact=checkpoint_artifact,
+        repository=repository,
+        output=output,
+        directory=directory,
+    )
+    if resolve_output_only:
+        sys.stdout.write(str(object=output) + "\n")
+        return
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"Evaluation output already exists: {output}")
     if output.suffix != ".json":
@@ -215,11 +324,11 @@ def evaluate(
     if location.scheme != "file" or location.netloc not in ("", "localhost"):
         raise ValueError("Evaluation requires local file artifact storage")
     artifact_root = Path(unquote(string=location.path))
-    with TemporaryDirectory(prefix="moe-evaluation-") as directory:
+    with TemporaryDirectory(prefix="moe-evaluation-") as download_directory:
         downloaded_config = client.download_artifacts(
             run_id=run_id,
             path="config/resolved.json",
-            dst_path=directory,
+            dst_path=download_directory,
         )
         experiment = ExperimentConfig.model_validate_json(
             json_data=Path(downloaded_config).read_text(encoding="utf-8")
@@ -228,17 +337,17 @@ def evaluate(
             client.download_artifacts(
                 run_id=run_id,
                 path=checkpoint_artifact,
-                dst_path=directory,
+                dst_path=download_directory,
             )
         )
         metadata = Path(
             client.download_artifacts(
                 run_id=run_id,
                 path=f"{artifact.parent}/metadata.yaml",
-                dst_path=directory,
+                dst_path=download_directory,
             )
         )
-        state, epoch, step = _selected_state(
+        state, epoch, step, _ = _selected_state(
             checkpoint=checkpoint,
             metadata=metadata,
             history=client.get_metric_history(
@@ -334,7 +443,7 @@ def evaluate(
                 precision=experiment.runtime.precision,
                 deterministic="warn",
                 benchmark=False,
-                default_root_dir=directory,
+                default_root_dir=download_directory,
                 limit_test_batches=1.0,
                 logger=False,
                 callbacks=[samples],

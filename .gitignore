@@ -10,6 +10,7 @@ mlflow/
 *.safetensors
 *.bin
 *.onnx
+/.pytest*/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -49,24 +49,30 @@ settings across variants; devices are `cpu`/`mps`/`cuda`, no fallback, float32.
 Use `0.0003`, not `3e-4`. Run seed is independent of `data.split_seed=42`.
 Numbers come from YAML; paths from Task/CLI inputs.
 
+Task shares `ROOT=data/cifar100`, `SPLIT=data/splits/cifar100.json`,
+`EXPERIMENT=cifar100-comparison`, and `CHECKPOINT_ARTIFACT=best/best.ckpt`.
+Override any of these explicitly when needed; quote values containing spaces.
+
 ## Prepare data
 
 Run this yourself when ready to download CIFAR-100:
 
 ```bash
-task data:download CONFIG=configs/dense.yaml ROOT=data/cifar100
+task data:download CONFIG=configs/dense.yaml
 ```
 
 It downloads/repairs and checksum-verifies train, test and metadata files.
 Downloading test files is not evaluation. Separate offline operations:
 
 ```bash
-task data:verify CONFIG=configs/dense.yaml ROOT=data/cifar100
-task data:split CONFIG=configs/dense.yaml OUTPUT=data/splits/cifar100.json
+task data:verify CONFIG=configs/dense.yaml
+task data:split CONFIG=configs/dense.yaml
 ```
 
 Verification never repairs/downloads; splitting needs no images and may replace
-its output. Preserve the shared 45,000/5,000 split; see the [data contract](docs/experiment_spec.md#data).
+its output. Split OUTPUT defaults to SPLIT, the same file training consumes;
+explicit OUTPUT takes precedence. Preserve the shared 45,000/5,000 split;
+see the [data contract](docs/experiment_spec.md#data).
 
 ## Train
 
@@ -105,13 +111,12 @@ For example:
 
 ```bash
 task train \
-  CONFIG=configs/moe4_top2.yaml ROOT=data/cifar100 \
-  SPLIT=data/splits/cifar100.json \
-  CHECKPOINT=models/moe4_top2-seed1/best.ckpt \
-  EXPERIMENT=cifar100-comparison TRACKING_DIR="$(pwd)/mlflow"
+  CONFIG=configs/moe4_top2.yaml DIR=models/moe4_top2-seed1
 ```
 
-Substitute each variant's recipe and `models/<variant>-seed1/best.ckpt`.
+Substitute each variant's recipe and `models/<variant>-seed1` directory.
+CONFIG and either DIR or CHECKPOINT are required. CHECKPOINT defaults to
+DIR/best.ckpt; an explicit CHECKPOINT wins, so existing explicit commands work.
 Task verifies data/refreshes the split without downloading. Training logs config/
 provenance/metrics and saves best validation accuracy (earliest tie), running all
 epochs. Use new paths: no file/symlink overwrite, resume or `--force` bypass.
@@ -133,13 +138,24 @@ and `best/best.ckpt`/`best/metadata.yaml`; artifact presence is not success.
 After validation-based selection and training settings are settled:
 
 ```bash
-task evaluate \
-  RUN_ID="<successful-training-run-id>" CHECKPOINT_ARTIFACT=best/best.ckpt \
-  ROOT=data/cifar100 OUTPUT=models/moe4_top2-seed1/test.json \
-  TRACKING_DIR="$(pwd)/mlflow"
+task evaluate RUN_ID="<successful-training-run-id>"
 ```
 
-Use the variant/seed's unused output and training tracking directory. Evaluation
+Use the training tracking directory (override TRACKING_DIR if not the default).
+Output precedence is explicit OUTPUT, then DIR/test.json, then test.json beside
+the original best checkpoint path saved in the artifact's callback state.
+The original local checkpoint need not exist. Inference accepts only paths
+inside this repository's models directory, including symlink resolution; moved
+or outside paths require explicit DIR or OUTPUT. It never guesses from recipe
+names or run IDs, nor uses an artifact download directory.
+
+The Python CLI likewise supports optional `--output` and `--dir`; its other
+explicit inputs remain unchanged. Task's read-only `--resolve-output` plumbing
+resolves before checksum freshness, without reserving a run or overwriting
+results. The resolved path remains part of the Task label and generated output;
+repeating an unchanged successful Task invocation remains up-to-date.
+
+Evaluation
 verifies selected weights/uses saved config, not current YAML. It tests all
 **10,000** examples regardless of training caps, without training/download/split.
 Check the linked run is FINISHED, with local results and `evaluation/results.json`.

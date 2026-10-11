@@ -83,6 +83,33 @@ def test_split_task_requires_explicit_paths(tmp_path: Path) -> None:
     assert "CONFIG" in result.stderr
 
 
+def test_split_task_uses_shared_split_with_overrides(tmp_path: Path) -> None:
+    config = tmp_path / "recipe with spaces.yaml"
+    config.write_text(data="name: smoke\nseed: 1\n", encoding="utf-8")
+    for arguments, expected in (
+        ([], "data/splits/cifar100.json"),
+        (["SPLIT=split with spaces.json"], "split with spaces.json"),
+        (["SPLIT=shared.json", "OUTPUT=explicit.json"], "explicit.json"),
+    ):
+        result = subprocess.run(
+            args=[
+                "task",
+                "--taskfile",
+                str(object=ROOT / "Taskfile.yml"),
+                "--dry",
+                "data:split",
+                f"CONFIG={config}",
+                *arguments,
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert f'--output "{expected}"' in result.stdout + result.stderr
+
+
 def test_split_task_propagates_invalid_config(tmp_path: Path) -> None:
     config = tmp_path / "invalid.yaml"
     config.write_text(

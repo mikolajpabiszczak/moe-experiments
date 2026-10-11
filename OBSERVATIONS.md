@@ -1543,3 +1543,34 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   comparison work and unresolved noisy-routing/rerouting choices stay separate.
   Signatures live in source documentation, chronology in this log and the plan.
   Future edits preserve this boundary instead of appending superseded proposals.
+
+### 2026-10-11 · Implementation · Original checkpoint paths and Task freshness
+- **Context:** Approved shared-defaults and evaluation-output maintenance.
+- **Observation:** Native checkpoint metadata records the original filename,
+  not its directory. The saved validation callback's best_model_path retains
+  the original directory even when the local checkpoint no longer exists.
+- **Evidence / reasoning:** Real local MLflow artifacts and regression tests
+  establish output precedence, missing-original inference, symlink containment,
+  and stable path-dependent Task labels. Task-local defaults must explicitly
+  preserve incoming values; otherwise they shadow explicit Task CLI variables.
+- **Consequence:** Resolve inferred output read-only from the validated saved
+  callback before Task checksum freshness. Keep the resolved output in both
+  the label and generated-file tracking, and permit resolution after reservation.
+  Reject inferred paths escaping current repository/models; explicit overrides
+  retain their existing behavior. No run-ID or recipe-name directory fallback.
+
+### 2026-10-11 · Error · Evaluation scratch and inferred symlink correction
+- **Context:** Approved PR #12 review fixes to evaluation-output maintenance.
+- **Observation:** Placing downloaded-artifact scratch inside the repository
+  introduced untracked files while evaluation recorded git provenance.
+  Returning the canonical inferred output also hid a dangling test.json
+  symlink whose target remained inside models.
+- **Evidence / reasoning:** Real synthetic training/evaluation regressions
+  failed before the fixes: git status changed during inference, and the
+  dangling symlink bypassed the FileExistsError preflight check. Read-only
+  git status comparisons work even when the repository is already dirty.
+- **Consequence:** Use the system temporary-directory location outside the
+  repository. Canonicalize only for containment checks, then retain the
+  inferred destination so existing symlinks are rejected before reservation.
+  Output precedence, containment, once-only evaluation and no-overwrite
+  behavior remain unchanged.

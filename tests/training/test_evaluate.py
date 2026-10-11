@@ -3,6 +3,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import warnings
 from dataclasses import dataclass
 from importlib import import_module
@@ -42,6 +43,203 @@ _PROBABILITIES: tuple[tuple[float, ...], ...] = (
     (0.6, 0.3, 0.1),
     (0.2, 0.3, 0.5),
 )
+
+
+def test_output_resolution_precedence_and_missing_original(
+    source: SourceRun, tmp_path: Path
+) -> None:
+    # Regression: downloaded artifact paths must not determine final output.
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    repository = tmp_path / "repository"
+    original = repository / "models" / "model with spaces" / "best.ckpt"
+    saved = torch.load(
+        f=source.checkpoint, map_location="cpu", weights_only=True
+    )
+    for callback in saved["callbacks"].values():
+        if callback.get("monitor") == "val_accuracy":
+            callback["best_model_path"] = str(object=original)
+            callback["best_k_models"] = {
+                str(object=original): callback["best_model_score"]
+            }
+    torch.save(obj=saved, f=source.checkpoint)
+    source.client.log_artifact(
+        run_id=source.run_id,
+        local_path=str(object=source.checkpoint),
+        artifact_path="best",
+    )
+    settings = {
+        "tracking_database": Path(source.arguments[1]),
+        "run_id": source.run_id,
+        "checkpoint_artifact": "best/best.ckpt",
+        "repository": repository,
+    }
+    assert not original.exists()
+    assert (
+        evaluation.resolve_output(**settings, output=None, directory=None)
+        == original.parent / "test.json"
+    )
+    assert (
+        evaluation.resolve_output(
+            **settings, output=None, directory=tmp_path / "override"
+        )
+        == tmp_path / "override" / "test.json"
+    )
+    explicit = tmp_path / "explicit.json"
+    assert (
+        evaluation.resolve_output(
+            **settings, output=explicit, directory=tmp_path / "override"
+        )
+        == explicit
+    )
+    arguments = list(source.arguments)
+    position = arguments.index("--output")
+    del arguments[position : position + 2]
+    arguments[arguments.index("--repository") + 1] = str(object=repository)
+    resolved = CliRunner().invoke(
+        app=evaluation.app, args=[*arguments, "--resolve-output"]
+    )
+    assert resolved.exit_code == 0, resolved.output
+    assert resolved.stdout.strip() == str(object=original.parent / "test.json")
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+    outside = tmp_path / "outside models"
+    outside.mkdir()
+    original.parent.parent.mkdir(parents=True)
+    original.parent.symlink_to(target=outside, target_is_directory=True)
+    with pytest.raises(expected_exception=ValueError, match="explicit"):
+        evaluation.resolve_output(**settings, output=None, directory=None)
+    assert (
+        evaluation.resolve_output(**settings, output=explicit, directory=None)
+        == explicit
+    )
+    original.parent.unlink()
+    original.parent.parent.rmdir()
+    original.parent.parent.symlink_to(target=outside, target_is_directory=True)
+    with pytest.raises(expected_exception=ValueError, match="explicit"):
+        evaluation.resolve_output(**settings, output=None, directory=None)
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
+def test_outside_inferred_output_fails_without_reservation(
+    source: SourceRun, tmp_path: Path
+) -> None:
+    # Regression: historic paths outside this repository need overrides.
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    with pytest.raises(expected_exception=ValueError, match="explicit"):
+        evaluation.resolve_output(
+            tracking_database=Path(source.arguments[1]),
+            run_id=source.run_id,
+            checkpoint_artifact="best/best.ckpt",
+            repository=tmp_path / "moved repository",
+            output=None,
+            directory=None,
+        )
+    arguments = list(source.arguments)
+    position = arguments.index("--output")
+    del arguments[position : position + 2]
+    arguments[arguments.index("--repository") + 1] = str(
+        object=tmp_path / "moved repository"
+    )
+    result = CliRunner().invoke(app=evaluation.app, args=arguments)
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "explicit" in str(object=result.exception)
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
+def test_inferred_dangling_symlink_fails_without_reservation(
+    source: SourceRun,
+) -> None:
+    # Regression: canonicalization hid an existing dangling output symlink.
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    repository = source.checkpoint.parent.parent
+    models = repository / "models"
+    models.mkdir()
+    original = models / "best.ckpt"
+    saved = torch.load(
+        f=source.checkpoint, map_location="cpu", weights_only=True
+    )
+    for callback in saved["callbacks"].values():
+        if callback.get("monitor") == "val_accuracy":
+            callback["best_model_path"] = str(object=original)
+            callback["best_k_models"] = {
+                str(object=original): callback["best_model_score"]
+            }
+    torch.save(obj=saved, f=source.checkpoint)
+    source.client.log_artifact(
+        run_id=source.run_id,
+        local_path=str(object=source.checkpoint),
+        artifact_path="best",
+    )
+    target = models / "missing.json"
+    destination = models / "test.json"
+    destination.symlink_to(target=target)
+    arguments = list(source.arguments)
+    position = arguments.index("--output")
+    del arguments[position : position + 2]
+    arguments[arguments.index("--repository") + 1] = str(object=repository)
+    result = CliRunner().invoke(app=evaluation.app, args=arguments)
+    assert isinstance(result.exception, FileExistsError)
+    assert destination.is_symlink()
+    assert not target.exists()
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
+def test_evaluation_scratch_preserves_repository_provenance(
+    source: SourceRun,
+    device: torch.device,
+    dataset_boundary: DatasetBoundary,
+) -> None:
+    # Regression: in-repository artifact scratch changed read-only git status.
+    arguments = [
+        "git",
+        "--no-pager",
+        "-C",
+        str(object=_ROOT),
+        "status",
+        "--porcelain",
+    ]
+    before = subprocess.run(
+        args=arguments, check=True, capture_output=True, text=True
+    ).stdout
+    observed: list[str] = []
+
+    def observe(
+        module: torch.nn.Module,
+        inputs: tuple[object, ...],
+        output: object,
+    ) -> None:
+        if isinstance(module, ViT):
+            status = subprocess.run(
+                args=arguments, check=True, capture_output=True, text=True
+            ).stdout
+            observed.append(status)
+            assert status == before
+
+    hook = torch.nn.modules.module.register_module_forward_hook(hook=observe)
+    try:
+        invoke(source=source, device=device)
+    finally:
+        hook.remove()
+    assert len(observed) == 3
+    assert dataset_boundary.calls == [False]
+    run_id = source.client.get_run(run_id=source.run_id).data.tags[
+        "evaluation_run_id"
+    ]
+    assert source.client.get_run(run_id=run_id).data.tags["git_dirty"] == (
+        "true" if before.strip() else "false"
+    )
 
 
 @dataclass
