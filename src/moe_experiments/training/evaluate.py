@@ -218,7 +218,7 @@ def resolve_output(
             "Original checkpoint is outside current repository/models; "
             "provide an explicit --output or --dir override"
         )
-    return destination.resolve()
+    return destination
 
 
 @app.command()
@@ -324,9 +324,7 @@ def evaluate(
     if location.scheme != "file" or location.netloc not in ("", "localhost"):
         raise ValueError("Evaluation requires local file artifact storage")
     artifact_root = Path(unquote(string=location.path))
-    with TemporaryDirectory(
-        prefix=".moe-evaluation-", dir=repository
-    ) as download_directory:
+    with TemporaryDirectory(prefix="moe-evaluation-") as download_directory:
         downloaded_config = client.download_artifacts(
             run_id=run_id,
             path="config/resolved.json",

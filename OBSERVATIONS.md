@@ -1558,3 +1558,19 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   the label and generated-file tracking, and permit resolution after reservation.
   Reject inferred paths escaping current repository/models; explicit overrides
   retain their existing behavior. No run-ID or recipe-name directory fallback.
+
+### 2026-10-11 · Error · Evaluation scratch and inferred symlink correction
+- **Context:** Approved PR #12 review fixes to evaluation-output maintenance.
+- **Observation:** Placing downloaded-artifact scratch inside the repository
+  introduced untracked files while evaluation recorded git provenance.
+  Returning the canonical inferred output also hid a dangling test.json
+  symlink whose target remained inside models.
+- **Evidence / reasoning:** Real synthetic training/evaluation regressions
+  failed before the fixes: git status changed during inference, and the
+  dangling symlink bypassed the FileExistsError preflight check. Read-only
+  git status comparisons work even when the repository is already dirty.
+- **Consequence:** Use the system temporary-directory location outside the
+  repository. Canonicalize only for containment checks, then retain the
+  inferred destination so existing symlinks are rejected before reservation.
+  Output precedence, containment, once-only evaluation and no-overwrite
+  behavior remain unchanged.

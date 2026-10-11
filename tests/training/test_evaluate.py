@@ -3,6 +3,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import warnings
 from dataclasses import dataclass
 from importlib import import_module
@@ -151,6 +152,93 @@ def test_outside_inferred_output_fails_without_reservation(
     assert (
         "evaluation_run_id"
         not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
+def test_inferred_dangling_symlink_fails_without_reservation(
+    source: SourceRun,
+) -> None:
+    # Regression: canonicalization hid an existing dangling output symlink.
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    repository = source.checkpoint.parent.parent
+    models = repository / "models"
+    models.mkdir()
+    original = models / "best.ckpt"
+    saved = torch.load(
+        f=source.checkpoint, map_location="cpu", weights_only=True
+    )
+    for callback in saved["callbacks"].values():
+        if callback.get("monitor") == "val_accuracy":
+            callback["best_model_path"] = str(object=original)
+            callback["best_k_models"] = {
+                str(object=original): callback["best_model_score"]
+            }
+    torch.save(obj=saved, f=source.checkpoint)
+    source.client.log_artifact(
+        run_id=source.run_id,
+        local_path=str(object=source.checkpoint),
+        artifact_path="best",
+    )
+    target = models / "missing.json"
+    destination = models / "test.json"
+    destination.symlink_to(target=target)
+    arguments = list(source.arguments)
+    position = arguments.index("--output")
+    del arguments[position : position + 2]
+    arguments[arguments.index("--repository") + 1] = str(object=repository)
+    result = CliRunner().invoke(app=evaluation.app, args=arguments)
+    assert isinstance(result.exception, FileExistsError)
+    assert destination.is_symlink()
+    assert not target.exists()
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+
+
+def test_evaluation_scratch_preserves_repository_provenance(
+    source: SourceRun,
+    device: torch.device,
+    dataset_boundary: DatasetBoundary,
+) -> None:
+    # Regression: in-repository artifact scratch changed read-only git status.
+    arguments = [
+        "git",
+        "--no-pager",
+        "-C",
+        str(object=_ROOT),
+        "status",
+        "--porcelain",
+    ]
+    before = subprocess.run(
+        args=arguments, check=True, capture_output=True, text=True
+    ).stdout
+    observed: list[str] = []
+
+    def observe(
+        module: torch.nn.Module,
+        inputs: tuple[object, ...],
+        output: object,
+    ) -> None:
+        if isinstance(module, ViT):
+            status = subprocess.run(
+                args=arguments, check=True, capture_output=True, text=True
+            ).stdout
+            observed.append(status)
+            assert status == before
+
+    hook = torch.nn.modules.module.register_module_forward_hook(hook=observe)
+    try:
+        invoke(source=source, device=device)
+    finally:
+        hook.remove()
+    assert len(observed) == 3
+    assert dataset_boundary.calls == [False]
+    run_id = source.client.get_run(run_id=source.run_id).data.tags[
+        "evaluation_run_id"
+    ]
+    assert source.client.get_run(run_id=run_id).data.tags["git_dirty"] == (
+        "true" if before.strip() else "false"
     )
 
 
