@@ -1574,3 +1574,23 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   inferred destination so existing symlinks are rejected before reservation.
   Output precedence, containment, once-only evaluation and no-overwrite
   behavior remain unchanged.
+
+### 2026-10-11 · Architecture · Approximate CIFAR-oriented alignment boundary
+- **Context:** S8.1, approved scope for Phase 8 before feature implementation.
+- **Observation:** The owner approved approximate alignment, retaining native
+  inputs/patches, held-out validation, standard attention scaling, the one-GELU
+  FFN, current initialization, configured clipping, float32, the update-indexed
+  schedule and existing MoE contracts. Candidate settings remain separate
+  decisions; existing defaults, recipes and historical runs stay intact.
+- **Evidence / reasoning:** Inspection of
+  [ViT-CIFAR at ab9043e](https://github.com/omihub777/ViT-CIFAR/tree/ab9043ea44cfe8311d30295fc0e0467d676187f1)
+  shows a related pre-norm ViT, but embedding-width attention scaling, a second
+  FFN GELU and standard-normal CLS/positions. Its reported 66.54% CIFAR-100
+  accuracy uses all 50000 training images and official test data for validation,
+  unlike our fixed 45k/5k split and separate final evaluation.
+- **Consequence:** Record the approved boundary in the specification's future
+  section without changing current behavior. Separate training-recipe changes
+  from resizing; shared settings stay identical within each dense/MoE family.
+  Defer nonstandard architecture details to approved one-factor ablations.
+  Reference accuracy is not an equivalent target or evidence that any single
+  implementation detail caused an improvement.

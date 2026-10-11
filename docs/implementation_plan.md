@@ -328,17 +328,21 @@ Preserve existing recipes and run artifacts. The reference reports 66.54% on
 CIFAR-100, but trains on all 50000 training images and uses the official test
 set for validation, so its accuracy is not a directly comparable target.
 
-- [ ] **S8.1** Define the approximate-alignment contract.
-  - Preserve native 32x32 inputs, 4x4 pixel patches, the fixed 45k/5k split,
-    best-validation selection and once-only final test evaluation. The
-    reference's patch=8 means eight patches per side, not eight-pixel patches.
-  - Open: which reference details to adopt and which to retain locally.
-    Recommendation: keep standard attention scaling, the existing one-GELU
-    FFN, current token initialization and gradient-norm clipping initially.
-    Keep float32 and document the update-indexed schedule difference.
-  - Verify the agreed scope against current contracts and reference sources.
-    Defer reference attention scaling, second FFN GELU and token initialization
-    to separately approved one-factor ablations, not this phase's core work.
+- [x] **S8.1** Define the approximate-alignment contract.
+  - Approved: approximate alignment, not exact reproduction or an accuracy
+    promise. Preserve native 32x32 inputs, 4x4 patches, the fixed 45k/5k split,
+    best-validation selection and once-only final test evaluation.
+  - Retain standard attention scaling, the one-GELU FFN, current initialization,
+    configured clipping, float32, the update-indexed schedule and existing MoE
+    contracts. Preserve defaults/recipes/artifacts; separate training-recipe
+    changes from resizing and keep shared dense/MoE settings identical.
+  - Record protocol/budget and implementation differences from the pinned
+    reference. Nonstandard architecture ablations remain deferred; S8.2-S8.8
+    feature settings and proposed recipe values remain open.
+  - Verified: documentation-only contract and observation entry checked
+    against inspected reference/current requirements; lint, format, type and
+    whitespace checks pass. No runtime changes, downloads or training;
+    review approved.
 - [ ] **S8.2** Configurable training-only AutoAugment.
   - Use torchvision's CIFAR-10 policy for CIFAR-100 after crop/flip and before
     float conversion/normalization; no new dependency or copied policy code.
