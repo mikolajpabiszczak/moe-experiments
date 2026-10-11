@@ -343,16 +343,24 @@ set for validation, so its accuracy is not a directly comparable target.
     against inspected reference/current requirements; lint, format, type and
     whitespace checks pass. No runtime changes, downloads or training;
     review approved.
-- [ ] **S8.2** Configurable training-only AutoAugment.
+- [x] **S8.2** Configurable training-only AutoAugment.
   - Use torchvision's CIFAR-10 policy for CIFAR-100 after crop/flip and before
     float conversion/normalization; no new dependency or copied policy code.
     Wire configuration through DataModule and transform construction.
   - Preserve current behavior when disabled and leave evaluation transforms
     unchanged. Verify output shape/dtype, seeded replay, augmentation behavior
     and independent evaluation-normalization expectations.
-  - Open: policy configuration and interpolation/fill settings.
-    Recommendation: built-in torchvision behavior with documented differences
-    from the reference's custom implementation.
+  - Approved scope: strict `data.autoaugment=False`, required keyword-only
+    transform/DataModule flag, fixed CIFAR10/NEAREST/fill=0 settings and
+    training/evaluation constructor wiring. Old configs default to false;
+    evaluation remains unaugmented. No recipe, model or Taskfile changes.
+  - Implemented with strict config/roundtrip tests, independent seeded
+    inversion and disabled output/RNG oracles, worker/epoch replay and offline
+    CLI/MLflow wiring checks. Baseline: 223 affected tests passed; initial
+    contract tests failed before implementation (19 failed, 90 passed).
+    Final verification: 247 affected CPU tests and 36 selected MPS tests pass;
+    Ruff lint/format, ty and diff whitespace checks pass. This step remains
+    unchecked pending the owner's Review approval.
 - [x] **S8.3** Configurable label smoothing.
   - Wire configuration through classification loss, LightningModule and both
     training/evaluation construction, including resolved-config provenance.

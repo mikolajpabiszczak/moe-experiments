@@ -1606,3 +1606,19 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Store the setting in resolved configuration, not model
   state. A zero default permits old saved configurations and unchanged
   checkpoint keys; accuracy and auxiliary weighting are independent.
+
+### 2026-10-11 · Data · Fixed training-only torchvision AutoAugment
+- **Context:** S8.2, approved optional AutoAugment for CIFAR-100 training.
+- **Observation:** Use torchvision v2's CIFAR10 policy on uint8 images after
+  crop/flip, with explicit NEAREST interpolation and fill 0, before scaling
+  and normalization. This is the installed library policy, not the pinned
+  reference's custom implementation; no reference policy code is copied.
+- **Evidence / reasoning:** torchvision 0.29.1 forward samples torch RNG;
+  its `get_params` is not the forward sampling oracle. A bounded seed search
+  found seed 185 (after the flip draw) produces inversion-only pixels,
+  independently checked as `255 - image`. A separately assembled pipeline
+  checks composition; the disabled pipeline matches legacy output and RNG.
+- **Consequence:** A strict false default keeps old saved configs compatible,
+  with no model/checkpoint state changes. Validation and final evaluation
+  remain normalization-only, including saved configurations enabling training
+  AutoAugment. Seeded replay covers main-process and one-worker loaders.

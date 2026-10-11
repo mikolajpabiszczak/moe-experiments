@@ -38,6 +38,7 @@ class CIFAR100DataModule(LightningDataModule):
         split_seed: Expected fixed partition seed, independent of run seed.
         crop_padding: Nonnegative constant-zero training crop padding.
         horizontal_flip_prob: Finite training flip probability in `[0, 1]`.
+        autoaugment: Enable fixed CIFAR10 AutoAugment for training only.
         batch_size: Positive number of examples per loader batch.
         num_workers: Nonnegative number of loader worker processes.
         pin_memory: Whether loaders request pinned host memory.
@@ -63,6 +64,7 @@ class CIFAR100DataModule(LightningDataModule):
         split_seed: int,
         crop_padding: int,
         horizontal_flip_prob: float,
+        autoaugment: bool,
         batch_size: int,
         num_workers: int,
         pin_memory: bool,
@@ -93,6 +95,7 @@ class CIFAR100DataModule(LightningDataModule):
         self.split_seed = split_seed
         self.crop_padding = crop_padding
         self.horizontal_flip_prob = horizontal_flip_prob
+        self.autoaugment = autoaugment
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.pin_memory = pin_memory
@@ -190,6 +193,7 @@ class CIFAR100DataModule(LightningDataModule):
                         dataset=self.dataset,
                         crop_padding=self.crop_padding,
                         horizontal_flip_prob=self.horizontal_flip_prob,
+                        autoaugment=self.autoaugment,
                     ),
                 ),
                 indices=split.train_indices,

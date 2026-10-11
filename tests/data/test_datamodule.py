@@ -86,6 +86,7 @@ def make_module(
             split_seed=data.split_seed,
             crop_padding=data.crop_padding,
             horizontal_flip_prob=data.horizontal_flip_prob,
+            autoaugment=data.autoaugment,
             batch_size=data.batch_size,
             num_workers=data.num_workers,
             pin_memory=data.pin_memory,
@@ -131,6 +132,7 @@ def test_explicit_none_split_is_only_valid_for_test_setup(
         split_seed=42,
         crop_padding=0,
         horizontal_flip_prob=0.0,
+        autoaugment=False,
         batch_size=4,
         num_workers=0,
         pin_memory=False,
@@ -208,6 +210,7 @@ def test_test_stage_needs_no_split_and_preserves_official_order(
         split_seed=42,
         crop_padding=4,
         horizontal_flip_prob=0.5,
+        autoaugment=False,
         batch_size=3,
         num_workers=0,
         pin_memory=False,
@@ -405,16 +408,19 @@ def test_workers_reproduce_augmentation_without_resetting_epochs(
 
 
 @pytest.mark.parametrize(argnames="num_workers", argvalues=[0, 1])
+@pytest.mark.parametrize(argnames="autoaugment", argvalues=[False, True])
 def test_seed_67_replays_augmented_batches_across_epochs(
     make_module: Callable[..., CIFAR100DataModule],
     device: torch.device,
     num_workers: int,
+    autoaugment: bool,
 ) -> None:
     data = DataConfig(
         train_size=4,
         val_size=49996,
         batch_size=2,
         num_workers=num_workers,
+        autoaugment=autoaugment,
     )
     replays: list[list[list[tuple[torch.Tensor, torch.Tensor]]]] = []
     for _ in range(2):
@@ -444,6 +450,48 @@ def test_seed_67_replays_augmented_batches_across_epochs(
     assert not torch.equal(
         input=replays[0][0][0][0], other=replays[0][1][0][0]
     )
+
+
+def test_autoaugment_changes_training_but_not_validation_or_test(
+    make_module: Callable[..., CIFAR100DataModule],
+    device: torch.device,
+) -> None:
+    outputs: dict[bool, list[torch.Tensor]] = {}
+    for enabled in (False, True):
+        module = make_module(
+            data=DataConfig(
+                train_size=4,
+                val_size=49996,
+                batch_size=2,
+                crop_padding=0,
+                horizontal_flip_prob=0.0,
+                autoaugment=enabled,
+            )
+        )
+        module.setup(stage="fit")
+        module.setup(stage="test")
+        assert module.train_dataset is not None
+        assert module.val_dataset is not None
+        assert module.test_dataset is not None
+        torch.manual_seed(seed=185)
+        outputs[enabled] = [
+            module.train_dataset[0][0].to(device=device),
+            module.val_dataset[0][0].to(device=device),
+            module.test_dataset[0][0].to(device=device),
+        ]
+    mean = torch.tensor(data=[0.5071, 0.4867, 0.4408], device=device).reshape(
+        shape=(3, 1, 1)
+    )
+    std = torch.tensor(data=[0.2675, 0.2565, 0.2761], device=device).reshape(
+        shape=(3, 1, 1)
+    )
+    # Inverting unnormalized pixels means x -> 1 - x.
+    expected = (1 - (outputs[False][0] * std + mean) - mean) / std
+    torch.testing.assert_close(actual=outputs[True][0], expected=expected)
+    for stage in (1, 2):
+        torch.testing.assert_close(
+            actual=outputs[True][stage], expected=outputs[False][stage]
+        )
 
 
 @pytest.mark.parametrize(argnames="pin_memory", argvalues=[False, True])
@@ -480,6 +528,7 @@ def test_incompatible_model_settings_are_rejected(
             split_seed=42,
             crop_padding=4,
             horizontal_flip_prob=0.5,
+            autoaugment=False,
             batch_size=128,
             num_workers=0,
             pin_memory=False,

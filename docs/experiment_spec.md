@@ -605,7 +605,15 @@ Keep our held-out validation protocol instead. Equal epochs do not match its
 training budget; report protocol, capacity and budget differences, and do not
 claim an individual change caused an improvement without a controlled comparison.
 
-Still open: AutoAugment configuration/interpolation/fill (S8.2),
+S8.2 approved: `data.autoaugment` is a strict boolean defaulting to `False`,
+including when omitted from old saved configurations. When enabled, training
+uses torchvision v2 AutoAugment with the fixed CIFAR10 policy, NEAREST
+interpolation and fill 0, after crop/flip on uint8 images and before float32
+scaling and normalization. No other policy or options are exposed. Validation
+and final test evaluation never use AutoAugment. Disabling it preserves the
+existing transform sequence and RNG consumption.
+
+Still open:
 typed Adam recipe/construction interfaces (S8.4),
 candidate hyperparameters/names and extra ablations (S8.5), model dimensions
 and expert matching/recipe family (S8.6), smoke permissions/limits (S8.7) and

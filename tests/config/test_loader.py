@@ -9,6 +9,28 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.loader import load_config
 
 
+@pytest.mark.parametrize(argnames="enabled", argvalues=[None, False, True])
+def test_autoaugment_yaml_json_roundtrip(
+    tmp_path: Path, enabled: bool | None
+) -> None:
+    data = {} if enabled is None else {"autoaugment": enabled}
+    path = tmp_path / "autoaugment.yaml"
+    path.write_text(
+        data=yaml.safe_dump(
+            data={"name": "autoaugment", "seed": 0, "data": data}
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(path=path)
+    assert config.data.autoaugment is (False if enabled is None else enabled)
+    assert (
+        ExperimentConfig.model_validate_json(
+            json_data=config.model_dump_json()
+        )
+        == config
+    )
+
+
 @pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
 def test_smoothing_yaml_json_roundtrip(tmp_path: Path, epsilon: float) -> None:
     path = tmp_path / "smoothing.yaml"
@@ -142,6 +164,7 @@ def test_load_complete_yaml_matches_expected_settings(
             "dataset": "cifar100",
             "crop_padding": 4,
             "horizontal_flip_prob": 0.5,
+            "autoaugment": False,
             "num_workers": 0,
             "pin_memory": False,
             "train_drop_last": True,
@@ -183,6 +206,7 @@ def test_complete_yaml_load_preserves_explicit_settings(
     resolved = load_config(path=complete_config_path).model_dump(mode="json")
 
     values["optim"]["label_smoothing"] = 0.0
+    values["data"]["autoaugment"] = False
     assert values == resolved
 
 

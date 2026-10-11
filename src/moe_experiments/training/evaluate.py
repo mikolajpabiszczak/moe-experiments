@@ -414,6 +414,7 @@ def evaluate(
             split_seed=data.split_seed,
             crop_padding=data.crop_padding,
             horizontal_flip_prob=data.horizontal_flip_prob,
+            autoaugment=data.autoaugment,
             batch_size=data.batch_size,
             num_workers=data.num_workers,
             pin_memory=data.pin_memory,
