@@ -353,15 +353,22 @@ set for validation, so its accuracy is not a directly comparable target.
   - Open: policy configuration and interpolation/fill settings.
     Recommendation: built-in torchvision behavior with documented differences
     from the reference's custom implementation.
-- [ ] **S8.3** Configurable label smoothing.
+- [x] **S8.3** Configurable label smoothing.
   - Wire configuration through classification loss, LightningModule and both
     training/evaluation construction, including resolved-config provenance.
   - Verify loss/gradient values from an independently constructed target
     distribution and exact ordinary cross-entropy preservation at zero.
-  - Open: smoothing formula and stage policy. Recommendation: PyTorch's
-    standard formula, training smoothing 0.1 and ordinary validation/test
-    cross-entropy. The reference instead distributes smoothing mass only
-    among incorrect classes and uses its criterion for validation too.
+  - Approved: finite strict `optim.label_smoothing` in `[0,1]`, default 0.0;
+    PyTorch uniform-mixture smoothing during training only. Validation/test
+    explicitly use zero. Required keyword-only implementation settings,
+    old-config zero fallback and unchanged state-dict keys. Existing recipes
+    and auxiliary weighting remain unchanged.
+  - Verified: 21 new cases failed before implementation; final configuration,
+    training and pipeline regressions passed 751 cases on CPU. Independent
+    loss/gradient references, stage separation, MoE objectives, provenance,
+    old-config compatibility and checkpoint keys pass. Lint, format, type
+    and whitespace checks pass; review approved. No recipe/dependency changes,
+    downloads or full training.
 - [ ] **S8.4** Explicit Adam optimizer recipe.
   - Add typed Adam configuration and optimizer selection while preserving
     existing AdamW recipes and behavior; no new dependency.

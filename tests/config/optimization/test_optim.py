@@ -16,6 +16,7 @@ def test_optim_defaults_match_specification() -> None:
             "eps": 1e-8,
         },
         "epochs": 200,
+        "label_smoothing": 0.0,
         "warmup_epochs": 10,
         "min_lr": 1e-6,
         "gradient_clip_val": 1.0,
@@ -195,3 +196,36 @@ def test_optim_field_descriptions_are_in_json_schema() -> None:
         description = properties[field]["description"]
         assert isinstance(description, str)
         assert description.strip()
+
+
+@pytest.mark.parametrize(argnames="value", argvalues=[0.0, 0.1, 1.0])
+def test_label_smoothing_roundtrip(value: float) -> None:
+    config = OptimConfig(label_smoothing=value)
+    assert config.label_smoothing == value
+    assert (
+        OptimConfig.model_validate_json(json_data=config.model_dump_json())
+        == config
+    )
+    field = OptimConfig.model_json_schema()["properties"]["label_smoothing"]
+    assert field["default"] == 0.0
+    assert field["minimum"] == 0.0
+    assert field["maximum"] == 1.0
+    assert field["description"]
+
+
+@pytest.mark.parametrize(
+    argnames="value",
+    argvalues=[
+        -0.1,
+        1.1,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        True,
+        "0.1",
+        None,
+    ],
+)
+def test_invalid_label_smoothing(value: object) -> None:
+    with pytest.raises(expected_exception=ValidationError):
+        OptimConfig.model_validate(obj={"label_smoothing": value})

@@ -315,7 +315,15 @@ The shared [ClassificationModule](../src/moe_experiments/training/module.py) wra
 an explicit ViT and takes optimization settings. Forward is raw logits; steps accept tuple/
 default-collated image/int64-label batches. [classification_loss](../src/moe_experiments/training/loss.py)
 returns differentiable batch-mean cross-entropy from `(B,N)` logits, `(B,)` targets
-in `[0,N)`; no softmax, class weights or label smoothing.
+in `[0,N)`; no softmax or class weights. Its required keyword-only
+`label_smoothing` setting uses PyTorch's uniform mixture:
+`q = (1 - epsilon) * one_hot(target) + epsilon / N`.
+`optim.label_smoothing` is a strict finite float in `[0,1]`, defaulting to
+`0.0` (including old saved configurations without the field). Only training
+uses the configured value; validation and test explicitly use zero.
+ClassificationModule requires this keyword-only setting; training and
+evaluation reconstruction both supply it. It adds no state-dict keys.
+Accuracy and the once-weighted auxiliary objective are unchanged.
 
 Positive-weight MoE training minimizes
 `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`, weighting once in the
@@ -597,8 +605,8 @@ Keep our held-out validation protocol instead. Equal epochs do not match its
 training budget; report protocol, capacity and budget differences, and do not
 claim an individual change caused an improvement without a controlled comparison.
 
-Still open: AutoAugment configuration/interpolation/fill (S8.2), smoothing
-formula and stage policy (S8.3), typed Adam recipe/construction interfaces (S8.4),
+Still open: AutoAugment configuration/interpolation/fill (S8.2),
+typed Adam recipe/construction interfaces (S8.4),
 candidate hyperparameters/names and extra ablations (S8.5), model dimensions
 and expert matching/recipe family (S8.6), smoke permissions/limits (S8.7) and
 owner-launched run matrix/reporting scope (S8.8). Proposed roadmap values are

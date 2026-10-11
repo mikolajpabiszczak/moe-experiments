@@ -6,6 +6,50 @@ import torch
 from moe_experiments.training.loss import classification_loss
 
 
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
+@pytest.mark.parametrize(argnames="num_classes", argvalues=[1, 5])
+@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
+@pytest.mark.parametrize(argnames="scale", argvalues=[1.0, 1000.0])
+def test_smoothed_loss_and_gradient(
+    device: torch.device,
+    seed: int,
+    num_classes: int,
+    epsilon: float,
+    scale: float,
+) -> None:
+    torch.manual_seed(seed=seed)
+    logits = torch.randn(
+        size=(4, num_classes), device=device, requires_grad=True
+    )
+    with torch.no_grad():
+        logits.mul_(other=scale)
+    targets = torch.arange(end=4, device=device) % num_classes
+    distribution = torch.full_like(
+        input=logits, fill_value=epsilon / num_classes
+    )
+    distribution[torch.arange(end=4, device=device), targets] += 1.0 - epsilon
+    expected = -(distribution * logits.log_softmax(dim=-1)).sum(dim=-1).mean()
+    expected_gradient = (logits.detach().softmax(dim=-1) - distribution) / 4.0
+
+    actual = classification_loss(
+        logits=logits, targets=targets, label_smoothing=epsilon
+    )
+    assert actual.shape == ()
+    assert torch.isfinite(input=actual)
+    torch.testing.assert_close(actual=actual, expected=expected)
+    actual.backward()
+    assert logits.grad is not None
+    assert torch.isfinite(input=logits.grad).all()
+    torch.testing.assert_close(actual=logits.grad, expected=expected_gradient)
+    if epsilon == 0.0:
+        ordinary = torch.nn.functional.cross_entropy(
+            input=logits, target=targets
+        )
+        torch.testing.assert_close(
+            actual=actual, expected=ordinary, rtol=0.0, atol=0.0
+        )
+
+
 def test_loss_matches_hand_calculated_probabilities(
     device: torch.device,
 ) -> None:
@@ -22,7 +66,9 @@ def test_loss_matches_hand_calculated_probabilities(
         data=(math.log(3.0) + math.log(2.0)) / 2.0, device=device
     )
 
-    actual = classification_loss(logits=logits, targets=targets)
+    actual = classification_loss(
+        logits=logits, targets=targets, label_smoothing=0.0
+    )
 
     torch.testing.assert_close(actual=actual, expected=expected)
 
@@ -47,7 +93,9 @@ def test_loss_matches_independent_log_sum_exp(
         losses.append(log_partition - row[target])
     expected = torch.tensor(data=sum(losses) / len(losses), device=device)
 
-    actual = classification_loss(logits=logits, targets=targets)
+    actual = classification_loss(
+        logits=logits, targets=targets, label_smoothing=0.0
+    )
 
     torch.testing.assert_close(actual=actual, expected=expected)
 
@@ -63,7 +111,9 @@ def test_loss_is_scalar(
     logits = torch.randn(size=(batch_size, num_classes), device=device)
     targets = torch.zeros(size=(batch_size,), dtype=torch.int64, device=device)
 
-    actual = classification_loss(logits=logits, targets=targets)
+    actual = classification_loss(
+        logits=logits, targets=targets, label_smoothing=0.0
+    )
 
     assert actual.shape == ()
 
@@ -81,7 +131,9 @@ def test_uniform_logits_have_log_class_count_loss(
     targets = torch.arange(end=batch_size, device=device) % num_classes
     expected = torch.tensor(data=math.log(num_classes), device=device)
 
-    actual = classification_loss(logits=logits, targets=targets)
+    actual = classification_loss(
+        logits=logits, targets=targets, label_smoothing=0.0
+    )
 
     torch.testing.assert_close(actual=actual, expected=expected)
 
@@ -97,7 +149,9 @@ def test_logits_gradient_matches_mean_cross_entropy(
     expected[torch.arange(end=4, device=device), targets] -= 1.0
     expected /= 4.0
 
-    loss = classification_loss(logits=logits, targets=targets)
+    loss = classification_loss(
+        logits=logits, targets=targets, label_smoothing=0.0
+    )
     loss.backward()
 
     assert logits.grad is not None
@@ -115,7 +169,9 @@ def test_large_logits_are_numerically_stable(
     targets = torch.tensor(data=[0, 0], device=device)
     expected = torch.tensor(data=(math.log(2.0) + 2000.0) / 2.0, device=device)
 
-    actual = classification_loss(logits=logits, targets=targets)
+    actual = classification_loss(
+        logits=logits, targets=targets, label_smoothing=0.0
+    )
     actual.backward()
 
     assert torch.isfinite(input=actual)

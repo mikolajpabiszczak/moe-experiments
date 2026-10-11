@@ -1594,3 +1594,15 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   Defer nonstandard architecture details to approved one-factor ablations.
   Reference accuracy is not an equivalent target or evidence that any single
   implementation detail caused an improvement.
+
+### 2026-10-11 · Training · Uniform-mixture label smoothing
+- **Context:** S8.3, approved configurable training-only smoothing.
+- **Observation:** PyTorch mixes one-hot targets with a uniform distribution
+  over all classes, including the correct class. Validation/test remain
+  ordinary cross-entropy even when training uses nonzero smoothing.
+- **Evidence / reasoning:** Independent target-distribution loss and
+  `(softmax - q) / B` gradient checks cover epsilon 0, 0.1 and 1, including
+  a one-class model; zero matches ordinary cross-entropy exactly.
+- **Consequence:** Store the setting in resolved configuration, not model
+  state. A zero default permits old saved configurations and unchanged
+  checkpoint keys; accuracy and auxiliary weighting are independent.

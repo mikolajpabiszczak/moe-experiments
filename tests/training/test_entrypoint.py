@@ -378,13 +378,19 @@ def test_cli_shows_training_progress_and_model_summary(
     assert "Total params" in output
 
 
+@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1])
 def test_real_cli_seeds_trains_logs_and_reloads(
     arguments: list[str],
     dataset_boundary: DatasetBoundary,
     device: torch.device,
     tmp_path: Path,
     epoch_states: list[list[EpochState]],
+    epsilon: float,
 ) -> None:
+    config_path = tmp_path / "recipe.yaml"
+    values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
+    values["optim"]["label_smoothing"] = epsilon
+    config_path.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
     torch.manual_seed(seed=7)
     expected_initial = make_model(device=device).state_dict()
     observed: list[ClassificationModule] = []
@@ -455,6 +461,7 @@ def test_real_cli_seeds_trains_logs_and_reloads(
         eps=1e-8,
         warmup_epochs=1,
         min_lr=1e-6,
+        label_smoothing=epsilon,
         map_location=device,
         weights_only=True,
     )
@@ -497,6 +504,18 @@ def test_real_cli_seeds_trains_logs_and_reloads(
             stream=(tmp_path / "recipe.yaml").read_text(encoding="utf-8")
         )
     )
+    trained = observed[0]
+    trained.trainer = None
+    targets = torch.zeros(size=(2,), dtype=torch.int64, device=device)
+    logits = trained(x=images)
+    q = torch.full_like(input=logits, fill_value=epsilon / logits.shape[1])
+    q[:, 0] += 1.0 - epsilon
+    expected = -(q * logits.log_softmax(dim=-1)).sum(dim=-1).mean()
+    with pytest.warns(
+        expected_warning=UserWarning, match="self.trainer.*not registered"
+    ):
+        actual = trained.training_step(batch=[images, targets], batch_idx=0)
+    torch.testing.assert_close(actual=actual, expected=expected)
 
 
 @pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
@@ -591,6 +610,7 @@ def test_real_moe_cli_trains_logs_and_reloads(
         eps=1e-8,
         warmup_epochs=1,
         min_lr=1e-6,
+        label_smoothing=0.0,
         map_location=device,
         weights_only=True,
     )
@@ -967,6 +987,7 @@ def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
         eps=1e-8,
         warmup_epochs=1,
         min_lr=1e-6,
+        label_smoothing=0.0,
         aux_loss_weight=0.01 if top_k is not None else 0.0,
         map_location=device,
         weights_only=True,

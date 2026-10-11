@@ -396,6 +396,7 @@ def evaluate(
             eps=optim.optimizer.eps,
             warmup_epochs=optim.warmup_epochs,
             min_lr=optim.min_lr,
+            label_smoothing=optim.label_smoothing,
             aux_loss_weight=moe.aux_loss_weight if moe is not None else 0.0,
         )
         module.load_state_dict(state_dict=state, strict=True)

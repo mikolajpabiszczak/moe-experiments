@@ -138,6 +138,7 @@ def train(
         eps=optim.optimizer.eps,
         warmup_epochs=optim.warmup_epochs,
         min_lr=optim.min_lr,
+        label_smoothing=optim.label_smoothing,
         aux_loss_weight=moe.aux_loss_weight if moe is not None else 0.0,
     )
     tracking_logger = build_mlflow_logger(

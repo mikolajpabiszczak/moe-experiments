@@ -27,11 +27,68 @@ def expected_loss(*, labels: list[int]) -> float:
     ) / len(labels)
 
 
+@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
+def test_dense_smoothing_stage_loss_accuracy_and_gradient(
+    module: ClassificationModule,
+    device: torch.device,
+    stage: str,
+    epsilon: float,
+) -> None:
+    smoothed = ClassificationModule(
+        model=module.model,
+        lr=0.03,
+        weight_decay=0.05,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=1,
+        min_lr=0.003,
+        label_smoothing=epsilon,
+    ).to(device=device)
+    assert smoothed.state_dict().keys() == module.state_dict().keys()
+    set_constant_logits(module=smoothed, device=device)
+    images = torch.randn(size=(3, 3, 4, 4), device=device)
+    targets = torch.tensor(data=[0, 0, 2], device=device)
+    logits = smoothed(x=images)
+    effective = epsilon if stage == "train" else 0.0
+    q = torch.full_like(input=logits, fill_value=effective / 3.0)
+    q[torch.arange(end=3, device=device), targets] += 1.0 - effective
+    expected = -(q * logits.log_softmax(dim=-1)).sum(dim=-1).mean()
+    step = {
+        "train": smoothed.training_step,
+        "val": smoothed.validation_step,
+        "test": smoothed.test_step,
+    }[stage]
+    with pytest.warns(
+        expected_warning=UserWarning, match="self.trainer.*not registered"
+    ):
+        actual = step(batch=[images, targets], batch_idx=0)
+    assert actual.shape == ()
+    torch.testing.assert_close(actual=actual, expected=expected)
+    actual.backward()
+    assert smoothed.model.head.bias.grad is not None
+    torch.testing.assert_close(
+        actual=smoothed.model.head.bias.grad,
+        expected=(logits.detach().softmax(dim=-1) - q).mean(dim=0),
+    )
+    metric = {
+        "train": smoothed.train_accuracy,
+        "val": smoothed.val_accuracy,
+        "test": smoothed.test_accuracy,
+    }[stage]
+    assert metric.update_count == 1
+    torch.testing.assert_close(
+        actual=MulticlassAccuracy.compute(self=metric),
+        expected=torch.tensor(data=2.0 / 3.0, device=device),
+    )
+
+
 def make_balanced_loss_module(
     *,
     device: torch.device,
     weight: float,
     lr: float = 0.03,
+    label_smoothing: float = 0.0,
 ) -> ClassificationModule:
     model = make_small_moe_vit(device=device)
     with torch.no_grad():
@@ -52,6 +109,7 @@ def make_balanced_loss_module(
             )
     with device:
         return ClassificationModule(
+            label_smoothing=label_smoothing,
             model=model,
             lr=lr,
             weight_decay=0.05,
@@ -64,20 +122,26 @@ def make_balanced_loss_module(
 
 
 @pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.01, 0.2])
+@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
 @pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
 def test_auxiliary_objective_and_stage_separation(
     device: torch.device,
     weight: float,
     stage: str,
+    epsilon: float,
 ) -> None:
     torch.manual_seed(seed=0)
-    module = make_balanced_loss_module(device=device, weight=weight)
+    module = make_balanced_loss_module(
+        device=device, weight=weight, label_smoothing=epsilon
+    )
     images = torch.randn(size=(2, 3, 4, 4), device=device)
     targets = torch.tensor(data=[0, 1], device=device)
     classification = (
         math.log(sum(math.exp(value) for value in (2.0, 0.0, -1.0, -2.0, 1.0)))
         - 1.0
     )
+    if stage == "train":
+        classification += epsilon
     # Losses are 3*.6 and 3*.5; their mean is 1.65, regardless of overflow.
     expected = classification + (weight * 1.65 if stage == "train" else 0.0)
     step = {
@@ -128,12 +192,16 @@ def test_auxiliary_objective_and_stage_separation(
             )
 
 
+@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
 def test_auxiliary_training_metrics_weight_examples(
     device: torch.device,
     tmp_path: Path,
+    epsilon: float,
 ) -> None:
     # A negligible positive LR preserves the hand-calculated reference.
-    module = make_balanced_loss_module(device=device, weight=0.2, lr=1e-30)
+    module = make_balanced_loss_module(
+        device=device, weight=0.2, lr=1e-30, label_smoothing=epsilon
+    )
     loader = make_loader(device=device, labels=[0, 0, 0, 1, 2])
     trainer = make_trainer(device=device, tmp_path=tmp_path)
 
@@ -157,6 +225,7 @@ def test_auxiliary_training_metrics_weight_examples(
     classification = (
         math.log(sum(math.exp(value) for value in (2.0, 0.0, -1.0, -2.0, 1.0)))
         - 1.0
+        + epsilon
     )
     torch.testing.assert_close(
         actual=metrics["train_classification_loss"],
@@ -311,6 +380,7 @@ def test_one_class_model_retains_supported_accuracy(
             cls_init_std=0.02,
         )
         module = ClassificationModule(
+            label_smoothing=0.0,
             model=model,
             lr=0.03,
             weight_decay=0.05,
