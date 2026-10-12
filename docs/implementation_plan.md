@@ -496,3 +496,67 @@ to all variants. Full runs remain owner-launched.
     contract. Choose the policy on validation before final evaluation.
     Verify independent two-view aggregation, output shapes and once-only
     final-test behavior.
+
+## Phase 10: SoftMoE (differentiable routing and dynamic expert allocation)
+
+Differentiable routing and layer-wise learned expert allocation based on
+[Zasada et al., ICML 2026](https://arxiv.org/abs/2606.17952) and the
+[dlcuda/SoftMoE reference implementation](https://github.com/dlcuda/SoftMoE).
+Unlike standard discrete top-$k$, SoftMoE uses a continuous LapSum relaxation
+yielding fully differentiable routing gates, dynamic per-token expert truncation,
+and an optional global expert budget parameterized across layers (`learn_k`).
+
+These steps schedule future candidate work and remain unchecked `[ ]`. Each step
+requires fresh Plan-gate approval, formal specification in `experiment_spec.md`,
+failing tests, and surgical implementation following the project standards.
+
+- [ ] **S10.1** Continuous `SoftTopK` autograd operator.
+  - Custom `torch.autograd.Function` implementing the truncated LapSum soft
+    top-$k$ relaxation.
+  - Forward pass finds the root shift $b$ via cumulative log-sum-exp,
+    `torch.searchsorted` interval lookup, and closed-form quadratic solving,
+    evaluating Laplace CDFs such that $\sum_j p_j = k$ for target $k \in (0, E)$.
+  - Analytical backward pass computes exact gradients $\partial \mathcal{L}/\partial r$
+    w.r.t. router logits $r$, $\partial \mathcal{L}/\partial k$ w.r.t. target $k$,
+    and $\partial \mathcal{L}/\partial \alpha$ w.r.t. temperature $\alpha$.
+  - Pure PyTorch on CPU, MPS, and CUDA; verified against finite differences via
+    `torch.autograd.gradcheck` and invariance $\sum p = k$.
+- [ ] **S10.2** SoftMoE router and dynamic score truncation.
+  - `SoftTopKRouter` module in `models/router.py`. Projects normalized tokens
+    to logits, applies `soft_top_k`, and imposes dynamic thresholding:
+    $\text{threshold} = \text{clamp}(\tau \cdot \frac{k}{E}, \min=p_{(\text{cap})}, \max=p_{(1)})$
+    where $\text{cap} = \lceil k \cdot \text{hard\_threshold\_coeff} \rceil$.
+  - Gates below threshold are zeroed, producing dynamic sparsity where each token
+    activates a variable number of experts $K_t \in [1, \text{cap}]$.
+  - Optional cosine temperature schedule for $\alpha$ during training.
+- [ ] **S10.3** Variable-expert dispatch and capacity handling in `MoEFFN`.
+  - Generalize `MoEFFN._dispatch` from fixed-$K$ to variable non-zero expert
+    assignments per token without padding or fixed-$K$ scatter shapes.
+  - Per-expert assignment capacity $C = \lceil k \cdot \frac{T}{E} \cdot \text{capacity\_factor} \rceil$,
+    overflow truncation prioritizing highest gate weights, and weighted output
+    accumulation preserving token order.
+  - Verify identical-expert behavior, selective gradients, and dropped-token
+    handling.
+- [ ] **S10.4** Global layer-wise budget and learnable $k$ (`learn_k`).
+  - Add learnable scalar parameter $\eta_l \in \mathbb{R}$ per MoE layer.
+  - In `ViT`, assemble $\boldsymbol{\eta} = [\eta_1, \dots, \eta_L]$ and compute
+    layer capacities $k_l = \text{softmax}(\boldsymbol{\eta})_l \cdot L \cdot (k_{\text{target}} - 1) + 1$,
+    strictly conserving the network-wide average active expert budget $k_{\text{target}}$.
+  - Pass dynamic $k_l$ to each block's router and dispatch during forward passes;
+    verify gradient flow through $\boldsymbol{\eta}$ and conservation invariants.
+- [ ] **S10.5** SoftMoE configuration schemas.
+  - Extend Pydantic configuration schemas under `config/moe.py` with validated
+    routing mode (`top_k` vs `soft_moe`), float $k$ target, temperature $\alpha$
+    and schedule parameters, threshold coefficients, and `learn_k` toggle.
+  - Strict validation, JSON schema descriptions, and YAML round-trip tests.
+- [ ] **S10.6** SoftMoE metrics collection and MLflow logging.
+  - Track SoftMoE diagnostics per layer and epoch: mean active experts per token
+    $\bar{K}_l = \frac{1}{T}\sum_t \sum_e \mathbb{I}(p_{t,e} > 0)$, distribution
+    of learned $k_l$ across layers, router entropy, overflow count, and tokens dropped.
+  - Log to SQLite-backed MLflow run artifacts with unit tests for metric reduction.
+- [ ] **S10.7** Controlled comparison recipes and evaluation.
+  - Define benchmark recipes (e.g. `softmoe4_k1-aa.yaml`, `softmoe4_learn_k-aa.yaml`)
+    matching backbone, optimization, data, and seed settings of the approved S8.6
+    baseline family.
+  - Document parameter counts, active compute ratios, and validation-based
+    comparison protocol.
