@@ -6,6 +6,7 @@ user commits. One step = one concept = one commit.
 
 Status: `[ ]` not yet complete · `[x]` done (marked only after verification
 passes and the user approves the review, before the user commits).
+Steps labelled skipped or deferred remain unchecked; neither status means done.
 
 Open decisions are listed under the step where they will be raised at the Plan
 gate. They are not decided in advance. Requirements and approved decisions
@@ -320,8 +321,10 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 ## Phase 8: CIFAR-oriented baseline and controlled comparisons
 
-Approximate alignment with [ViT-CIFAR at ab9043e](https://github.com/omihub777/ViT-CIFAR/tree/ab9043ea44cfe8311d30295fc0e0467d676187f1),
-separating training-recipe changes from increased model capacity. These steps
+Approximate alignment with [ViT-CIFAR at ab9043e](https://github.com/omihub777/ViT-CIFAR/tree/ab9043ea44cfe8311d30295fc0e0467d676187f1).
+The owner subsequently selected the current [dense-aa recipe](../configs/dense-aa.yaml)
+as the full S8.6 baseline, without increasing its backbone size or changing
+its optimizer settings; S8.4/S8.5 are skipped. These steps
 schedule work, not approve new implementation contracts; resolve open choices
 at each Plan gate and record approved decisions in the experiment specification.
 Preserve existing recipes and run artifacts. The reference reports 66.54% on
@@ -359,8 +362,7 @@ set for validation, so its accuracy is not a directly comparable target.
     CLI/MLflow wiring checks. Baseline: 223 affected tests passed; initial
     contract tests failed before implementation (19 failed, 90 passed).
     Final verification: 247 affected CPU tests and 36 selected MPS tests pass;
-    Ruff lint/format, ty and diff whitespace checks pass. This step remains
-    unchecked pending the owner's Review approval.
+    Ruff lint/format, ty and diff whitespace checks pass; review approved.
 - [x] **S8.3** Configurable label smoothing.
   - Wire configuration through classification loss, LightningModule and both
     training/evaluation construction, including resolved-config provenance.
@@ -377,56 +379,120 @@ set for validation, so its accuracy is not a directly comparable target.
     old-config compatibility and checkpoint keys pass. Lint, format, type
     and whitespace checks pass; review approved. No recipe/dependency changes,
     downloads or full training.
-- [ ] **S8.4** Explicit Adam optimizer recipe.
-  - Add typed Adam configuration and optimizer selection while preserving
-    existing AdamW recipes and behavior; no new dependency.
-  - Retain the update-indexed warmup/cosine scheduler. Verify optimizer
-    identity/settings, actual parameter updates against independent
-    expectations and scheduler integration, including AdamW regressions.
-  - Open: typed recipe composition and optimizer-construction interface;
-    follow existing explicit-setting and discriminated-union requirements.
-    Adam's coupled decay is not reproduced by changing AdamW's decay value.
-- [ ] **S8.5** Training-recipe-only dense comparison.
-  - Add a separately named candidate, preserving the current width-192,
-    six-block, FFN-768 backbone and all existing recipes.
-  - Proposed settings: Adam, lr=0.001, weight_decay=0.00005,
-    warmup_epochs=5, min_lr=0.00001, AutoAugment and smoothing 0.1.
-    Retain 200 epochs, nominal effective batch size 128 and current clipping.
-  - Verify raw/resolved settings, unchanged dimensions and the dense
-    parameter total of 2,710,948. This step creates a recipe, not a full run.
-  - Open: final recipe values/name and whether additional single-factor
-    training-recipe ablations are warranted.
-- [ ] **S8.6** Reference-sized dense and matching MoE recipes.
-  - Proposed shared backbone: d_model=384, num_layers=7, num_heads=12,
-    ffn_hidden_dim=384, retaining 4x4 patches and 65 tokens.
-  - Add a separate six-variant recipe family with identical shared backbone,
-    data, optimizer, schedule, budget and loader policies. Preserve existing
-    capacity/gating contracts; do not tune shared settings per variant.
-  - Recalculate explicit expert widths and parameter accounting. Four
-    width-96 experts match dense FFN linear weights, not active compute;
+- [ ] **S8.4** Explicit Adam optimizer recipe — skipped by user decision.
+  - Not planned for implementation. Retain AdamW; do not add Adam support.
+- [ ] **S8.5** Training-recipe-only dense comparison — skipped by user decision.
+  - Not planned for implementation. The owner supplied the existing dense-aa
+    baseline instead; do not create the previously proposed Adam recipe.
+- [x] **S8.6** User-specified dense-aa baseline and matching MoE recipes.
+  - Approved baseline: the current [dense-aa recipe](../configs/dense-aa.yaml),
+    selected by the user, not an agent-chosen optimum. Retain all its shared
+    settings, including d_model=192, num_layers=6, num_heads=3,
+    ffn_hidden_dim=768, 4x4 patches and 65 tokens; no backbone enlargement.
+  - Keep AdamW with lr=0.0003, weight_decay=0.05, betas=(0.9, 0.999),
+    eps=1e-8; 200 epochs, 10 warmup epochs, min_lr=0.000001,
+    gradient_clip_val=1.0 and accumulation 1. Keep training AutoAugment,
+    smoothing 0.1, the 45k/5k split with split_seed=42, batch size 128,
+    seed 1, MPS/float32 and the remaining recipe settings unchanged.
+  - Implemented five standalone recipes: `moe2-aa.yaml`, `moe4-aa.yaml`,
+    `moe8-aa.yaml`, `moe4_matched-aa.yaml` and `moe4_top2-aa.yaml`, alongside
+    the user-supplied dense-aa sixth member, added earlier in this PR and
+    reused unchanged during S8.6. Names and exact settings
+    are recorded in the [approved family](experiment_spec.md#approved-s86-autoaugment-comparison-family).
+    Only name/model.moe differ; capacity_factor=1.25 and aux_loss_weight=0.01.
+  - Expert count/top-k/width: 2/1/768, 4/1/768, 8/1/768, 4/1/192 and 4/2/768.
+    Model totals (dense first) are 2,710,948; 4,488,496; 8,041,276;
+    15,146,836; 2,719,036; 8,041,276. Total/active FFN linear-weight ratios
+    are 1/1, 2/1, 4/1, 8/1, 1/0.25 and 4/2, excluding biases/routers.
+    Four width-192 experts match dense FFN linear weights, not active compute;
     whole-model parameter matching remains approximate.
-  - Verify the dense total of 6,303,460, all variant parameter counts and
-    total/active FFN ratios, shared-setting equality and explicit output shapes.
-  - Open: dimensions, recipe family/names and final expert widths/matching
-    choices; approve them before creating recipes.
-- [ ] **S8.7** Bounded candidate smoke verification.
-  - Exercise real model, optimizer, augmentation, loss, checkpoint and local
-    MLflow integration using tiny inputs, under existing testing permissions.
-  - Verify output shapes, finite losses/gradients, resolved-config provenance
-    and checkpoint reload behavior; retain dense/MoE regression contracts.
-  - Open: exact smoke cases and device/batch/update limits. Any prepared-data
-    smoke run requires separate approval. No downloads, full training or
-    official-test evaluation.
-- [ ] **S8.8** Controlled-comparison launch and reporting documentation.
-  - Document current dense baseline -> training-recipe-only dense ->
-    reference-sized dense comparisons, followed by the shared dense/MoE
-    comparison; no recipe discovery, generators or multi-run scheduler.
-  - Full runs remain owner-launched. Use validation results for exploratory
-    choices; final comparisons use seeds 1, 2, 3, best-validation checkpoints
-    and the existing once-only official-test protocol.
-  - Report capacity and training-budget differences alongside accuracy.
-    Equal epochs on the retained 45k split do not reproduce the reference's
-    50k training budget. Do not attribute gains to an individual change
-    without a corresponding controlled comparison.
-  - Open: owner-approved run matrix, reporting scope and additional ablations.
-    Verify documented commands against actual CLI/Task interfaces.
+  - Verification passed: existing configuration and parameter-count regression
+    tests (530 tests), raw/resolved shared-setting equality, explicit approved
+    settings including runtime, JSON roundtrips and constructed-model counts;
+    Ruff lint/format, ty and git diff whitespace checks passed.
+    No new/modified tests or shape/MPS-specific checks: existing configuration
+    coverage was accepted by the owner. No forward pass or training was run.
+  - The seven original configs remain byte-identical to `d624cdc`.
+    S8.6 started from `0ff629c`, which also contains the user-supplied dense-aa:
+    all eight configs present at that step's start, plus source and tests,
+    remain unchanged by S8.6. All six AA recipes are additions relative to
+    the PR base. Dense-aa SHA-256 before/after S8.6:
+    `2f2ff1b8e3801e25452977116b68562835c2d86ffb72864ad7e0fef1b1ed2f92`.
+    No defaults, Adam, deferred Phase 9 or launch-documentation changes.
+  - Implementation verified; review approved. No commit has been made.
+- [ ] **S8.7** Bounded candidate smoke verification — skipped by user decision.
+  - No additional smoke run is planned. S8.6 verified recipes and parameter
+    counts, not combined MoE/AutoAugment/smoothing training; skipping this
+    optional integration check does not mean it was performed.
+- [ ] **S8.8** Controlled-comparison launch and reporting documentation — skipped by user decision.
+  - No separate launch-guide update is planned. Existing instructions apply
+    using the AA recipe paths and distinct output directories.
+  - Shared-setting fairness, validation-based selection, final comparison
+    seeds 1, 2, 3 and once-only test evaluation remain required. Full runs
+    remain owner-launched; report protocol/capacity/budget differences and
+    do not attribute gains without controlled comparisons.
+
+## Phase 9: Deferred accuracy experiments
+
+Idea backlog only: the owner is not planning to implement these steps now.
+All steps remain unchecked and need fresh Plan-gate approval before any code,
+recipe changes or runs. Keep the current dense-aa backbone size and AdamW
+optimizer fixed. Suggested settings below are experimental starting points,
+not approved defaults or promised accuracy gains. Do not incorporate them
+into S8.6.
+
+Use validation, not repeated test-set comparisons, to choose candidates.
+Test changes separately before combining them; confirm promising settings
+across seeds. Final evaluations retain the once-only protocol. If a chosen
+recipe later becomes a dense/MoE baseline, apply its shared settings equally
+to all variants. Full runs remain owner-launched.
+
+- [ ] **S9.1** Longer-training ablation — deferred.
+  - Candidate: 300-400 epochs, retaining 10 warmup epochs and other baseline
+    settings. Extending duration stretches the existing cosine schedule;
+    this is a fresh run, not resumption at the old final learning rate.
+  - No extra inference cost. Open: training budget and run matrix.
+    Compare validation curves and best-validation accuracy under the stated
+    budgets; additional training is not guaranteed to improve generalization.
+- [ ] **S9.2** Dropout ablation — deferred.
+  - Candidate: model.dropout=0.1 with attention_dropout=0.0; keep other
+    settings fixed. Parameter count stays unchanged and evaluation disables
+    dropout. Additional regularization can also hurt an augmented model.
+  - Open: tested probabilities/run matrix. Verify dropout training/evaluation
+    behavior and unchanged parameter accounting before comparisons.
+- [ ] **S9.3** Label-smoothing-strength ablation — deferred.
+  - Compare training smoothing 0.05 and 0.2 with the baseline 0.1, separately
+    from other changes. Validation/test remain ordinary cross-entropy.
+  - Open: values/run matrix. Use validation accuracy for selection; stronger
+    smoothing need not improve top-1 accuracy. No extra inference cost.
+- [ ] **S9.4** Training-only MixUp — deferred.
+  - Blend images and targets; alpha=0.2 is a candidate starting point.
+    No inference-model enlargement or extra forward-pass cost.
+  - Open: alpha, application probability, target/loss contract, interaction
+    with smoothing and interpretation of training accuracy. Verify outputs,
+    independently weighted losses/gradients and unchanged validation/test.
+    Do not immediately stack it with CutMix or stronger smoothing.
+- [ ] **S9.5** Training-only CutMix — deferred.
+  - Replace image regions and weight targets by actual clipped replacement
+    area; candidate alpha=1.0 on roughly half of training batches.
+    No inference-model enlargement or extra forward-pass cost.
+  - Open: sampling/application probability, area rounding, target/loss
+    contract, smoothing interaction and training-accuracy interpretation.
+    Verify patch placement, actual area and independent loss/gradient
+    expectations; keep validation/test unmixed.
+- [ ] **S9.6** Exponential moving average weights — deferred.
+  - Maintain a smoothed weight copy during training and deploy one model
+    using selected EMA weights, not an ensemble. Extra training memory/work,
+    but unchanged deployed parameter count and forward-pass cost.
+  - Open: decay, initialization/warmup, update timing, buffer policy and
+    raw-versus-EMA validation/checkpoint selection. Verify analytical updates,
+    checkpoint/provenance round-trips and exact selected inference weights.
+    Wire the selected-weight policy through final evaluation.
+- [ ] **S9.7** Optional horizontal-flip test-time augmentation — deferred.
+  - Candidate: average original/flipped-image class probabilities using the
+    same weights. Parameter count is unchanged, but inference work roughly
+    doubles; it is not a free inference improvement.
+  - Open: inference budget, aggregation rule and evaluation/provenance
+    contract. Choose the policy on validation before final evaluation.
+    Verify independent two-view aggregation, output shapes and once-only
+    final-test behavior.

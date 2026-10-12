@@ -1622,3 +1622,73 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   with no model/checkpoint state changes. Validation and final evaluation
   remain normalization-only, including saved configurations enabling training
   AutoAugment. Seeded replay covers main-process and one-worker loaders.
+
+### 2026-10-12 · Experiment · User-specified dense-aa comparison baseline
+- **Context:** Documentation-only revision of Phase 8 and deferred Phase 9.
+- **Observation:** The owner chose not to implement S8.4/S8.5 and specified
+  the current [dense-aa recipe](configs/dense-aa.yaml) as the full S8.6 base,
+  including its current backbone size and AdamW settings. Longer training,
+  dropout/smoothing ablations, MixUp, CutMix, EMA and optional flip-based
+  test-time augmentation are recorded as deferred ideas, not planned work.
+- **Evidence / reasoning:** Explicit owner request and Plan-gate confirmation
+  to keep all dense-aa settings, including the model size. The recipe uses
+  width 192, six blocks, three heads, FFN width 768, AdamW lr 0.0003/decay 0.05,
+  200 epochs, AutoAugment and training smoothing 0.1. No optimality claim is
+  made; the decision does not implement new recipes or evaluate models.
+- **Consequence:** S8.6 retains the current backbone and shared recipe
+  settings across variants; expert matching remains a later decision.
+  Skipped/deferred steps remain unchecked. Preserve existing configs and
+  artifacts, and require fresh approval before any Phase 9 work.
+
+### 2026-10-12 · Architecture · AA MoE family and FFN accounting
+Superseded by "2026-10-12 · Implementation · AA recipe provenance clarification"
+for recipe provenance and baseline-count wording only.
+- **Context:** Approved S8.6 implementation on baseline commit `0ff629c`;
+  review approval is pending. No training or MLflow runs.
+- **Observation:** The existing dense-aa is the sixth family member; five new
+  standalone AA/smoothing recipes change only name and model.moe. Expert
+  count/top-k/width choices are 2/1/768, 4/1/768, 8/1/768, 4/1/192 and 4/2/768,
+  all with capacity 1.25 and auxiliary weight 0.01. Model totals, dense first,
+  are 2,710,948; 4,488,496; 8,041,276; 15,146,836; 2,719,036; 8,041,276.
+- **Evidence / reasoning:** Read-only loading of all six actual YAML files
+  checked explicit settings, raw/resolved shared-setting equality and JSON
+  roundtrips. Constructed models confirmed totals and FFN linear weights:
+  1,769,472; 3,538,944; 7,077,888; 14,155,776; 1,769,472; 7,077,888.
+  Existing configuration/parameter-count tests passed (530 tests); Ruff,
+  formatting, ty and whitespace checks passed. SHA-256 and byte comparisons
+  confirmed all eight pre-existing configs and all source/tests unchanged.
+  Exact contracts are in the
+  [specification](docs/experiment_spec.md#approved-s86-autoaugment-comparison-family).
+- **Consequence:** The backbone and all shared baseline settings stay fixed;
+  stored expert banks intentionally grow. Total/nominal active FFN
+  linear-weight ratios are 1/1, 2/1, 4/1, 8/1, 1/0.25 and 4/2, excluding
+  biases/routers and before capacity dropping. Matched experts exactly match
+  dense FFN linear weights, not active compute; their whole-model total is
+  8,088 larger. No whole-model FLOP, throughput or wall-clock equality follows.
+
+### 2026-10-12 · Implementation · Optional Phase 8 follow-up steps skipped
+- **Context:** Documentation-only owner decision after S8.6 review approval.
+- **Observation:** The owner skipped S8.7's additional smoke verification and
+  S8.8's separate launch/reporting documentation update. Both remain unchecked,
+  explicitly labelled skipped, rather than recorded as completed.
+- **Evidence / reasoning:** S8.6 adds recipes using existing functionality.
+  Its checks cover configuration and parameter counts, not combined
+  MoE/AutoAugment/smoothing training. Existing launch instructions accept
+  the new recipe paths; no new command-line behavior needs documenting.
+- **Consequence:** No additional smoke run or launch-guide update is planned.
+  Preserve shared-setting fairness, validation-based selection, final
+  comparison seeds 1, 2, 3 and once-only test evaluation. Phase 9 stays deferred.
+
+### 2026-10-12 · Implementation · AA recipe provenance clarification
+- **Context:** Relevant provenance comments on PR #14; documentation-only fix.
+- **Observation:** Seven original recipes exist at `d624cdc`: dense,
+  dense_smoke and the five original MoE recipes. The PR adds six AA recipes.
+  The user-supplied dense-aa was committed earlier in the branch at `0ff629c`,
+  so S8.6 started with eight recipes and added only five MoE-AA recipes.
+  "Existing" in the earlier entry meant the S8.6 step baseline, not PR base.
+- **Evidence / reasoning:** Read-only git tree/history checks confirmed the
+  additions. Byte comparisons found no changes to the seven original recipes
+  from `d624cdc`, or to dense-aa, source and tests from `0ff629c`.
+- **Consequence:** Distinguish PR provenance from step provenance in the
+  specification and plan. The earlier eight-file comparison is scoped to
+  S8.6; it does not imply eight recipes predated this PR. No recipe changed.
