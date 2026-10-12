@@ -20,6 +20,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.tracking.client import MlflowClient
 from torch.utils.data import DataLoader, TensorDataset
 from torchvision.datasets import FakeData
+from torchvision.transforms import functional as F
 from typer.testing import CliRunner
 
 from moe_experiments.config.experiment import ExperimentConfig
@@ -273,6 +274,7 @@ def make_source(
     device: torch.device,
     cifar_archive: CifarArchive,
     top_k: int,
+    label_smoothing: float = 0.0,
 ) -> SourceRun:
     shutil.copytree(
         src=cifar_archive.source / "cifar-100-python",
@@ -298,7 +300,11 @@ def make_source(
                 else None,
             },
             "data": {"batch_size": 4096},
-            "optim": {"epochs": 2, "warmup_epochs": 0},
+            "optim": {
+                "epochs": 2,
+                "warmup_epochs": 0,
+                "label_smoothing": label_smoothing,
+            },
             "runtime": {
                 "device": device.type,
                 "limit_train_batches": 1,
@@ -343,6 +349,7 @@ def make_source(
                     )
                     block.ffn.router.requires_grad_(requires_grad=False)
         module = ClassificationModule(
+            label_smoothing=label_smoothing,
             model=model,
             lr=0.001,
             weight_decay=0.1,
@@ -513,19 +520,52 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
 
 
 @pytest.mark.parametrize("top_k", [0, 1, 2], ids=["dense", "top1", "top2"])
+@pytest.mark.parametrize(argnames="smoothing", argvalues=[None, 0.1])
 def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     tmp_path: Path,
     device: torch.device,
     cifar_archive: CifarArchive,
     dataset_boundary: DatasetBoundary,
     top_k: int,
+    smoothing: float | None,
 ) -> None:
     source = make_source(
         tmp_path=tmp_path,
         device=device,
         cifar_archive=cifar_archive,
         top_k=top_k,
+        label_smoothing=smoothing if smoothing is not None else 0.0,
     )
+    if smoothing is None:
+        old_config = source.config.copy()
+        optim = old_config["optim"]
+        assert isinstance(optim, dict)
+        optim = optim.copy()
+        old_config["optim"] = optim
+        del optim["label_smoothing"]
+        data = old_config["data"]
+        assert isinstance(data, dict)
+        data = data.copy()
+        old_config["data"] = data
+        del data["autoaugment"]
+        source.client.log_dict(
+            run_id=source.run_id,
+            dictionary=old_config,
+            artifact_file="config/resolved.json",
+        )
+    else:
+        enabled_config = source.config.copy()
+        data = enabled_config["data"]
+        assert isinstance(data, dict)
+        data = data.copy()
+        enabled_config["data"] = data
+        data["autoaugment"] = True
+        source.config["data"] = data
+        source.client.log_dict(
+            run_id=source.run_id,
+            dictionary=enabled_config,
+            artifact_file="config/resolved.json",
+        )
     checkpoint_bytes = source.checkpoint.read_bytes()
     saved = torch.load(f=source.checkpoint, weights_only=True)
     assert saved["epoch"] == 0
@@ -547,8 +587,31 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     def observe(
         module: torch.nn.Module,
         inputs: tuple[object, ...],
+        kwargs: dict[str, object],
         output: object,
     ) -> None:
+        if owners and module is owners[0].model.embedding and not batches:
+            images = kwargs["x"]
+            assert isinstance(images, torch.Tensor)
+            raw = FakeData(
+                size=10000,
+                image_size=(3, 32, 32),
+                num_classes=100,
+                random_offset=50000,
+            )[0][0]
+            pixels = (
+                F.pil_to_tensor(pic=raw).to(device=device, dtype=torch.float32)
+                / 255
+            )
+            mean = torch.tensor(
+                data=[0.5071, 0.4867, 0.4408], device=device
+            ).reshape(shape=(3, 1, 1))
+            std = torch.tensor(
+                data=[0.2675, 0.2565, 0.2761], device=device
+            ).reshape(shape=(3, 1, 1))
+            torch.testing.assert_close(
+                actual=images[0], expected=(pixels - mean) / std
+            )
         if owners and module is owners[0].model.head:
             assert isinstance(output, torch.Tensor)
             assert output.shape[1] == 100
@@ -574,7 +637,9 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
             hook=register
         )
     )
-    hook = torch.nn.modules.module.register_module_forward_hook(hook=observe)
+    hook = torch.nn.modules.module.register_module_forward_hook(
+        hook=observe, with_kwargs=True
+    )
     try:
         invoke(source=source, device=device)
     finally:

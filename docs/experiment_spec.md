@@ -315,7 +315,15 @@ The shared [ClassificationModule](../src/moe_experiments/training/module.py) wra
 an explicit ViT and takes optimization settings. Forward is raw logits; steps accept tuple/
 default-collated image/int64-label batches. [classification_loss](../src/moe_experiments/training/loss.py)
 returns differentiable batch-mean cross-entropy from `(B,N)` logits, `(B,)` targets
-in `[0,N)`; no softmax, class weights or label smoothing.
+in `[0,N)`; no softmax or class weights. Its required keyword-only
+`label_smoothing` setting uses PyTorch's uniform mixture:
+`q = (1 - epsilon) * one_hot(target) + epsilon / N`.
+`optim.label_smoothing` is a strict finite float in `[0,1]`, defaulting to
+`0.0` (including old saved configurations without the field). Only training
+uses the configured value; validation and test explicitly use zero.
+ClassificationModule requires this keyword-only setting; training and
+evaluation reconstruction both supply it. It adds no state-dict keys.
+Accuracy and the once-weighted auxiliary objective are unchanged.
 
 Positive-weight MoE training minimizes
 `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`, weighting once in the
@@ -550,6 +558,67 @@ exact evidence/rationale remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
 ## Future comparison and open decisions
 
 These requirements remain approved but are not claims of implemented behavior.
+
+### Approximate CIFAR-oriented alignment
+
+S8.1 approves approximate alignment with
+[ViT-CIFAR at ab9043e](https://github.com/omihub777/ViT-CIFAR/tree/ab9043ea44cfe8311d30295fc0e0467d676187f1),
+not exact reproduction or a promised accuracy target. This future contract
+does not change current implementation, configuration defaults or recipes.
+Feature settings and candidate recipes require their own later Plan gates.
+
+Preserve native RGB 32x32 inputs, 4x4 pixel patches and 64 patches plus CLS.
+The reference's patch=8 denotes eight patches per side, not eight-pixel patches.
+Keep the existing convolutional patch projection and locally implemented ViT.
+Retain the fixed 45000/5000 split with split_seed=42, model selection only by
+validation accuracy and the separate once-only official-test protocol.
+
+Retain these implementation choices for the core alignment:
+
+- Standard attention scaling by the inverse square root of head width.
+- The existing FFN with GELU only between its two linear maps.
+- Current initialization: CLS uses configured cls_init_std, positions start
+  at zero and linear/convolution layers use PyTorch defaults.
+- Configured global gradient-norm clipping, currently 1.0 in full recipes.
+- Float32 execution and the existing optimizer-update-indexed linear
+  warmup/cosine schedule, including its endpoint and accumulation-tail rules.
+- Existing MoE gating, capacity, auxiliary-loss and diagnostic contracts.
+
+The reference instead scales attention by embedding width's square root,
+adds a second FFN GELU, initializes CLS/positions from standard normal,
+configures no explicit clipping, uses mixed precision on its reported GPU
+and advances warmup/cosine per epoch. These are documented differences, not
+changes authorized by core alignment. Its attention scaling, second GELU
+and token initialization remain deferred to separately approved one-factor
+ablations.
+
+Preserve existing recipes/defaults and historical run artifacts; create
+separately named candidates. Compare training-recipe changes on the current
+dense backbone before attributing effects to reference-sized model capacity.
+Within each dense/MoE family, only the FFN slot differs: share attention, data,
+augmentation, optimizer, schedule, optimization steps, nominal effective batch
+size and loader/accumulation-tail policies. Never tune shared settings per variant.
+
+The reference reports 66.54% CIFAR-100 accuracy, trains on all 50000 training
+images and uses official test images for validation throughout training.
+Keep our held-out validation protocol instead. Equal epochs do not match its
+training budget; report protocol, capacity and budget differences, and do not
+claim an individual change caused an improvement without a controlled comparison.
+
+S8.2 approved: `data.autoaugment` is a strict boolean defaulting to `False`,
+including when omitted from old saved configurations. When enabled, training
+uses torchvision v2 AutoAugment with the fixed CIFAR10 policy, NEAREST
+interpolation and fill 0, after crop/flip on uint8 images and before float32
+scaling and normalization. No other policy or options are exposed. Validation
+and final test evaluation never use AutoAugment. Disabling it preserves the
+existing transform sequence and RNG consumption.
+
+Still open:
+typed Adam recipe/construction interfaces (S8.4),
+candidate hyperparameters/names and extra ablations (S8.5), model dimensions
+and expert matching/recipe family (S8.6), smoke permissions/limits (S8.7) and
+owner-launched run matrix/reporting scope (S8.8). Proposed roadmap values are
+not approved settings. No new dependencies, downloads or training are authorized.
 
 ### Future routing
 

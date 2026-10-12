@@ -13,10 +13,34 @@ def test_data_defaults_match_specification() -> None:
         "dataset": "cifar100",
         "crop_padding": 4,
         "horizontal_flip_prob": 0.5,
+        "autoaugment": False,
         "num_workers": 0,
         "pin_memory": False,
         "train_drop_last": True,
     }
+
+
+@pytest.mark.parametrize(argnames="enabled", argvalues=[False, True])
+def test_autoaugment_roundtrip(enabled: bool) -> None:
+    config = DataConfig(autoaugment=enabled)
+    assert config.autoaugment is enabled
+    assert (
+        DataConfig.model_validate_json(json_data=config.model_dump_json())
+        == config
+    )
+    schema = DataConfig.model_json_schema()["properties"]["autoaugment"]
+    assert schema["type"] == "boolean"
+    assert schema["default"] is False
+
+
+@pytest.mark.parametrize(
+    argnames="value", argvalues=["true", "false", 0, 1, None]
+)
+def test_autoaugment_rejects_non_booleans(value: object) -> None:
+    with pytest.raises(
+        expected_exception=ValidationError, match="autoaugment"
+    ):
+        DataConfig.model_validate(obj={"autoaugment": value})
 
 
 @pytest.mark.parametrize(

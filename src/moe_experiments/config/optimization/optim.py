@@ -27,6 +27,15 @@ class OptimConfig(BaseModel):
             "AdamW recipe."
         ),
     )
+    label_smoothing: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Finite training-only uniform-mixture label smoothing in [0, 1]. "
+            "Zero preserves ordinary cross-entropy; validation/test use zero."
+        ),
+    )
     epochs: int = Field(
         default=200,
         gt=0,

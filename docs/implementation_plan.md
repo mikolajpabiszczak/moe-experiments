@@ -317,3 +317,116 @@ Unnumbered maintenance follows the same gates without changing these statuses.
     launch/evaluation dry-runs passed; quality and whitespace checks pass.
     No code, recipes, dependencies, downloads, experiment training or
     official-test evaluation changed or ran; review approved.
+
+## Phase 8: CIFAR-oriented baseline and controlled comparisons
+
+Approximate alignment with [ViT-CIFAR at ab9043e](https://github.com/omihub777/ViT-CIFAR/tree/ab9043ea44cfe8311d30295fc0e0467d676187f1),
+separating training-recipe changes from increased model capacity. These steps
+schedule work, not approve new implementation contracts; resolve open choices
+at each Plan gate and record approved decisions in the experiment specification.
+Preserve existing recipes and run artifacts. The reference reports 66.54% on
+CIFAR-100, but trains on all 50000 training images and uses the official test
+set for validation, so its accuracy is not a directly comparable target.
+
+- [x] **S8.1** Define the approximate-alignment contract.
+  - Approved: approximate alignment, not exact reproduction or an accuracy
+    promise. Preserve native 32x32 inputs, 4x4 patches, the fixed 45k/5k split,
+    best-validation selection and once-only final test evaluation.
+  - Retain standard attention scaling, the one-GELU FFN, current initialization,
+    configured clipping, float32, the update-indexed schedule and existing MoE
+    contracts. Preserve defaults/recipes/artifacts; separate training-recipe
+    changes from resizing and keep shared dense/MoE settings identical.
+  - Record protocol/budget and implementation differences from the pinned
+    reference. Nonstandard architecture ablations remain deferred; S8.2-S8.8
+    feature settings and proposed recipe values remain open.
+  - Verified: documentation-only contract and observation entry checked
+    against inspected reference/current requirements; lint, format, type and
+    whitespace checks pass. No runtime changes, downloads or training;
+    review approved.
+- [x] **S8.2** Configurable training-only AutoAugment.
+  - Use torchvision's CIFAR-10 policy for CIFAR-100 after crop/flip and before
+    float conversion/normalization; no new dependency or copied policy code.
+    Wire configuration through DataModule and transform construction.
+  - Preserve current behavior when disabled and leave evaluation transforms
+    unchanged. Verify output shape/dtype, seeded replay, augmentation behavior
+    and independent evaluation-normalization expectations.
+  - Approved scope: strict `data.autoaugment=False`, required keyword-only
+    transform/DataModule flag, fixed CIFAR10/NEAREST/fill=0 settings and
+    training/evaluation constructor wiring. Old configs default to false;
+    evaluation remains unaugmented. No recipe, model or Taskfile changes.
+  - Implemented with strict config/roundtrip tests, independent seeded
+    inversion and disabled output/RNG oracles, worker/epoch replay and offline
+    CLI/MLflow wiring checks. Baseline: 223 affected tests passed; initial
+    contract tests failed before implementation (19 failed, 90 passed).
+    Final verification: 247 affected CPU tests and 36 selected MPS tests pass;
+    Ruff lint/format, ty and diff whitespace checks pass. This step remains
+    unchecked pending the owner's Review approval.
+- [x] **S8.3** Configurable label smoothing.
+  - Wire configuration through classification loss, LightningModule and both
+    training/evaluation construction, including resolved-config provenance.
+  - Verify loss/gradient values from an independently constructed target
+    distribution and exact ordinary cross-entropy preservation at zero.
+  - Approved: finite strict `optim.label_smoothing` in `[0,1]`, default 0.0;
+    PyTorch uniform-mixture smoothing during training only. Validation/test
+    explicitly use zero. Required keyword-only implementation settings,
+    old-config zero fallback and unchanged state-dict keys. Existing recipes
+    and auxiliary weighting remain unchanged.
+  - Verified: 21 new cases failed before implementation; final configuration,
+    training and pipeline regressions passed 751 cases on CPU. Independent
+    loss/gradient references, stage separation, MoE objectives, provenance,
+    old-config compatibility and checkpoint keys pass. Lint, format, type
+    and whitespace checks pass; review approved. No recipe/dependency changes,
+    downloads or full training.
+- [ ] **S8.4** Explicit Adam optimizer recipe.
+  - Add typed Adam configuration and optimizer selection while preserving
+    existing AdamW recipes and behavior; no new dependency.
+  - Retain the update-indexed warmup/cosine scheduler. Verify optimizer
+    identity/settings, actual parameter updates against independent
+    expectations and scheduler integration, including AdamW regressions.
+  - Open: typed recipe composition and optimizer-construction interface;
+    follow existing explicit-setting and discriminated-union requirements.
+    Adam's coupled decay is not reproduced by changing AdamW's decay value.
+- [ ] **S8.5** Training-recipe-only dense comparison.
+  - Add a separately named candidate, preserving the current width-192,
+    six-block, FFN-768 backbone and all existing recipes.
+  - Proposed settings: Adam, lr=0.001, weight_decay=0.00005,
+    warmup_epochs=5, min_lr=0.00001, AutoAugment and smoothing 0.1.
+    Retain 200 epochs, nominal effective batch size 128 and current clipping.
+  - Verify raw/resolved settings, unchanged dimensions and the dense
+    parameter total of 2,710,948. This step creates a recipe, not a full run.
+  - Open: final recipe values/name and whether additional single-factor
+    training-recipe ablations are warranted.
+- [ ] **S8.6** Reference-sized dense and matching MoE recipes.
+  - Proposed shared backbone: d_model=384, num_layers=7, num_heads=12,
+    ffn_hidden_dim=384, retaining 4x4 patches and 65 tokens.
+  - Add a separate six-variant recipe family with identical shared backbone,
+    data, optimizer, schedule, budget and loader policies. Preserve existing
+    capacity/gating contracts; do not tune shared settings per variant.
+  - Recalculate explicit expert widths and parameter accounting. Four
+    width-96 experts match dense FFN linear weights, not active compute;
+    whole-model parameter matching remains approximate.
+  - Verify the dense total of 6,303,460, all variant parameter counts and
+    total/active FFN ratios, shared-setting equality and explicit output shapes.
+  - Open: dimensions, recipe family/names and final expert widths/matching
+    choices; approve them before creating recipes.
+- [ ] **S8.7** Bounded candidate smoke verification.
+  - Exercise real model, optimizer, augmentation, loss, checkpoint and local
+    MLflow integration using tiny inputs, under existing testing permissions.
+  - Verify output shapes, finite losses/gradients, resolved-config provenance
+    and checkpoint reload behavior; retain dense/MoE regression contracts.
+  - Open: exact smoke cases and device/batch/update limits. Any prepared-data
+    smoke run requires separate approval. No downloads, full training or
+    official-test evaluation.
+- [ ] **S8.8** Controlled-comparison launch and reporting documentation.
+  - Document current dense baseline -> training-recipe-only dense ->
+    reference-sized dense comparisons, followed by the shared dense/MoE
+    comparison; no recipe discovery, generators or multi-run scheduler.
+  - Full runs remain owner-launched. Use validation results for exploratory
+    choices; final comparisons use seeds 1, 2, 3, best-validation checkpoints
+    and the existing once-only official-test protocol.
+  - Report capacity and training-budget differences alongside accuracy.
+    Equal epochs on the retained 45k split do not reproduce the reference's
+    50k training budget. Do not attribute gains to an individual change
+    without a corresponding controlled comparison.
+  - Open: owner-approved run matrix, reporting scope and additional ablations.
+    Verify documented commands against actual CLI/Task interfaces.

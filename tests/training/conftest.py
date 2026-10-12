@@ -36,6 +36,7 @@ def module(device: torch.device) -> ClassificationModule:
             cls_init_std=0.02,
         )
         return ClassificationModule(
+            label_smoothing=0.0,
             model=model,
             lr=0.03,
             weight_decay=0.05,

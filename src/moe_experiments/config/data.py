@@ -83,6 +83,15 @@ class DataConfig(BaseModel):
             "in [0, 1]. Zero disables flipping; one always flips."
         ),
     )
+    autoaugment: bool = Field(
+        default=False,
+        description=(
+            "Enable training-only torchvision CIFAR10 AutoAugment after "
+            "crop/flip and before float scaling/normalization, with NEAREST "
+            "interpolation and fill 0; a strict boolean. Evaluation never "
+            "uses AutoAugment."
+        ),
+    )
     num_workers: int = Field(
         default=0,
         ge=0,

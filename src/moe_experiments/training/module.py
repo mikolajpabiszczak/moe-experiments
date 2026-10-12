@@ -33,6 +33,8 @@ class ClassificationModule(LightningModule):
         warmup_epochs: Nonnegative number of initial warmup epochs; the
             configured training duration must leave a cosine-decay phase.
         min_lr: Finite nonnegative final learning rate, no greater than lr.
+        label_smoothing: Validated uniform-mixture weight in [0, 1], used
+            during training only. Validation and test use zero.
         aux_loss_weight: Finite nonnegative auxiliary weight from validated
             configuration. Positive values add the weighted mean MoE loss
             during training only; zero keeps classification-only training
@@ -49,6 +51,7 @@ class ClassificationModule(LightningModule):
         eps: float,
         warmup_epochs: int,
         min_lr: float,
+        label_smoothing: float,
         aux_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
@@ -59,6 +62,7 @@ class ClassificationModule(LightningModule):
         self._eps = eps
         self._warmup_epochs = warmup_epochs
         self._min_lr = min_lr
+        self._label_smoothing = label_smoothing
         self._aux_loss_weight = aux_loss_weight
         # Class inference preserves valid one-class models.
         self.train_accuracy = MulticlassAccuracy(average="micro", top_k=1)
@@ -186,7 +190,11 @@ class ClassificationModule(LightningModule):
             self._log_routing_metrics(stage=stage, layer_metrics=layer_metrics)
         else:
             logits = self(x=images)  # (B, N)
-        classification = classification_loss(logits=logits, targets=targets)
+        classification = classification_loss(
+            logits=logits,
+            targets=targets,
+            label_smoothing=self._label_smoothing if stage == "train" else 0.0,
+        )
         loss = classification
         if (
             stage == "train"

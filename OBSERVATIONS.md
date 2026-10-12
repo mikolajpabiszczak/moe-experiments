@@ -1574,3 +1574,51 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   inferred destination so existing symlinks are rejected before reservation.
   Output precedence, containment, once-only evaluation and no-overwrite
   behavior remain unchanged.
+
+### 2026-10-11 · Architecture · Approximate CIFAR-oriented alignment boundary
+- **Context:** S8.1, approved scope for Phase 8 before feature implementation.
+- **Observation:** The owner approved approximate alignment, retaining native
+  inputs/patches, held-out validation, standard attention scaling, the one-GELU
+  FFN, current initialization, configured clipping, float32, the update-indexed
+  schedule and existing MoE contracts. Candidate settings remain separate
+  decisions; existing defaults, recipes and historical runs stay intact.
+- **Evidence / reasoning:** Inspection of
+  [ViT-CIFAR at ab9043e](https://github.com/omihub777/ViT-CIFAR/tree/ab9043ea44cfe8311d30295fc0e0467d676187f1)
+  shows a related pre-norm ViT, but embedding-width attention scaling, a second
+  FFN GELU and standard-normal CLS/positions. Its reported 66.54% CIFAR-100
+  accuracy uses all 50000 training images and official test data for validation,
+  unlike our fixed 45k/5k split and separate final evaluation.
+- **Consequence:** Record the approved boundary in the specification's future
+  section without changing current behavior. Separate training-recipe changes
+  from resizing; shared settings stay identical within each dense/MoE family.
+  Defer nonstandard architecture details to approved one-factor ablations.
+  Reference accuracy is not an equivalent target or evidence that any single
+  implementation detail caused an improvement.
+
+### 2026-10-11 · Training · Uniform-mixture label smoothing
+- **Context:** S8.3, approved configurable training-only smoothing.
+- **Observation:** PyTorch mixes one-hot targets with a uniform distribution
+  over all classes, including the correct class. Validation/test remain
+  ordinary cross-entropy even when training uses nonzero smoothing.
+- **Evidence / reasoning:** Independent target-distribution loss and
+  `(softmax - q) / B` gradient checks cover epsilon 0, 0.1 and 1, including
+  a one-class model; zero matches ordinary cross-entropy exactly.
+- **Consequence:** Store the setting in resolved configuration, not model
+  state. A zero default permits old saved configurations and unchanged
+  checkpoint keys; accuracy and auxiliary weighting are independent.
+
+### 2026-10-11 · Data · Fixed training-only torchvision AutoAugment
+- **Context:** S8.2, approved optional AutoAugment for CIFAR-100 training.
+- **Observation:** Use torchvision v2's CIFAR10 policy on uint8 images after
+  crop/flip, with explicit NEAREST interpolation and fill 0, before scaling
+  and normalization. This is the installed library policy, not the pinned
+  reference's custom implementation; no reference policy code is copied.
+- **Evidence / reasoning:** torchvision 0.29.1 forward samples torch RNG;
+  its `get_params` is not the forward sampling oracle. A bounded seed search
+  found seed 185 (after the flip draw) produces inversion-only pixels,
+  independently checked as `255 - image`. A separately assembled pipeline
+  checks composition; the disabled pipeline matches legacy output and RNG.
+- **Consequence:** A strict false default keeps old saved configs compatible,
+  with no model/checkpoint state changes. Validation and final evaluation
+  remain normalization-only, including saved configurations enabling training
+  AutoAugment. Seeded replay covers main-process and one-worker loaders.

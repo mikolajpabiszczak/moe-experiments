@@ -1,7 +1,7 @@
 from typing import Literal
 
 import torch
-from torchvision.transforms import v2
+from torchvision.transforms import AutoAugmentPolicy, InterpolationMode, v2
 
 _NORMALIZATION: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {
     "cifar100": (
@@ -22,6 +22,7 @@ def build_train_transform(
     dataset: Literal["cifar100"],
     crop_padding: int,
     horizontal_flip_prob: float,
+    autoaugment: bool,
 ) -> v2.Compose:
     """Build training augmentation and dataset-specific normalization.
 
@@ -30,6 +31,7 @@ def build_train_transform(
         dataset: Dataset identifier selecting fixed normalization statistics.
         crop_padding: Nonnegative constant-zero padding on each image edge.
         horizontal_flip_prob: Finite horizontal flip probability in `[0, 1]`.
+        autoaugment: Enable fixed CIFAR10 AutoAugment on uint8 training images.
 
     Returns:
         A transform for PIL RGB images or uint8 tensors shaped `(3, H, W)`,
@@ -37,11 +39,22 @@ def build_train_transform(
         uint8 pixels to `[0, 1]` before normalization, never resizes images
         and does not reset random seeds.
     """
+    transforms = [
+        v2.ToImage(),
+        v2.RandomCrop(size=image_size, padding=crop_padding),
+        v2.RandomHorizontalFlip(p=horizontal_flip_prob),
+    ]
+    if autoaugment:
+        transforms.append(
+            v2.AutoAugment(
+                policy=AutoAugmentPolicy.CIFAR10,
+                interpolation=InterpolationMode.NEAREST,
+                fill=0,
+            )
+        )
     return v2.Compose(
         transforms=[
-            v2.ToImage(),
-            v2.RandomCrop(size=image_size, padding=crop_padding),
-            v2.RandomHorizontalFlip(p=horizontal_flip_prob),
+            *transforms,
             v2.ToDtype(dtype=torch.float32, scale=True),
             _normalization(dataset=dataset),
         ]
