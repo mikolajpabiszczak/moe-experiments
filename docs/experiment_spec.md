@@ -624,9 +624,11 @@ existing transform sequence and RNG consumption.
 ### Approved S8.6 AutoAugment comparison family
 
 The original recipes remain unchanged and separate from this AA/smoothing
-family. The existing `configs/dense-aa.yaml` is its sixth member; no duplicate
-dense recipe is created. Five standalone YAML recipes copy every explicit
-baseline setting, changing only `name` and `model.moe`:
+family. The user-supplied `configs/dense-aa.yaml`, added in this PR before
+S8.6, is its dense member. S8.6 reuses it unchanged rather than creating a
+duplicate. Five standalone MoE YAML recipes copy every explicit baseline
+setting, changing only `name` and `model.moe`; all six AA recipes are new
+relative to the PR base:
 
 | Recipe in `configs/` | Run name | Experts / top-k / expert width | Model parameters | Total FFN linear weights | Total / active FFN weight ratios |
 | --- | --- | --- | --- | --- | --- |

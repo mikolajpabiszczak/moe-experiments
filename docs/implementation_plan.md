@@ -396,7 +396,8 @@ set for validation, so its accuracy is not a directly comparable target.
     seed 1, MPS/float32 and the remaining recipe settings unchanged.
   - Implemented five standalone recipes: `moe2-aa.yaml`, `moe4-aa.yaml`,
     `moe8-aa.yaml`, `moe4_matched-aa.yaml` and `moe4_top2-aa.yaml`, alongside
-    the unchanged existing dense-aa sixth member. Names and exact settings
+    the user-supplied dense-aa sixth member, added earlier in this PR and
+    reused unchanged during S8.6. Names and exact settings
     are recorded in the [approved family](experiment_spec.md#approved-s86-autoaugment-comparison-family).
     Only name/model.moe differ; capacity_factor=1.25 and aux_loss_weight=0.01.
   - Expert count/top-k/width: 2/1/768, 4/1/768, 8/1/768, 4/1/192 and 4/2/768.
@@ -411,8 +412,11 @@ set for validation, so its accuracy is not a directly comparable target.
     Ruff lint/format, ty and git diff whitespace checks passed.
     No new/modified tests or shape/MPS-specific checks: existing configuration
     coverage was accepted by the owner. No forward pass or training was run.
-  - All eight pre-existing configs, source and tests remain byte-identical to
-    HEAD; baseline SHA-256 before/after:
+  - The seven original configs remain byte-identical to `d624cdc`.
+    S8.6 started from `0ff629c`, which also contains the user-supplied dense-aa:
+    all eight configs present at that step's start, plus source and tests,
+    remain unchanged by S8.6. All six AA recipes are additions relative to
+    the PR base. Dense-aa SHA-256 before/after S8.6:
     `2f2ff1b8e3801e25452977116b68562835c2d86ffb72864ad7e0fef1b1ed2f92`.
     No defaults, Adam, deferred Phase 9 or launch-documentation changes.
   - Implementation verified; review approved. No commit has been made.

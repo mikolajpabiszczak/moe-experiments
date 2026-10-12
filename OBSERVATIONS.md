@@ -1641,6 +1641,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   artifacts, and require fresh approval before any Phase 9 work.
 
 ### 2026-10-12 · Architecture · AA MoE family and FFN accounting
+Superseded by "2026-10-12 · Implementation · AA recipe provenance clarification"
+for recipe provenance and baseline-count wording only.
 - **Context:** Approved S8.6 implementation on baseline commit `0ff629c`;
   review approval is pending. No training or MLflow runs.
 - **Observation:** The existing dense-aa is the sixth family member; five new
@@ -1676,3 +1678,17 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** No additional smoke run or launch-guide update is planned.
   Preserve shared-setting fairness, validation-based selection, final
   comparison seeds 1, 2, 3 and once-only test evaluation. Phase 9 stays deferred.
+
+### 2026-10-12 · Implementation · AA recipe provenance clarification
+- **Context:** Relevant provenance comments on PR #14; documentation-only fix.
+- **Observation:** Seven original recipes exist at `d624cdc`: dense,
+  dense_smoke and the five original MoE recipes. The PR adds six AA recipes.
+  The user-supplied dense-aa was committed earlier in the branch at `0ff629c`,
+  so S8.6 started with eight recipes and added only five MoE-AA recipes.
+  "Existing" in the earlier entry meant the S8.6 step baseline, not PR base.
+- **Evidence / reasoning:** Read-only git tree/history checks confirmed the
+  additions. Byte comparisons found no changes to the seven original recipes
+  from `d624cdc`, or to dense-aa, source and tests from `0ff629c`.
+- **Consequence:** Distinguish PR provenance from step provenance in the
+  specification and plan. The earlier eight-file comparison is scoped to
+  S8.6; it does not imply eight recipes predated this PR. No recipe changed.
