@@ -621,9 +621,47 @@ scaling and normalization. No other policy or options are exposed. Validation
 and final test evaluation never use AutoAugment. Disabling it preserves the
 existing transform sequence and RNG consumption.
 
-Still open: expert matching/recipe family (S8.6), smoke permissions/limits
-(S8.7) and owner-launched run matrix/reporting scope (S8.8). No Adam support
-or larger backbone is planned. Phase 9 records deferred ideas only: longer
+### Approved S8.6 AutoAugment comparison family
+
+The original recipes remain unchanged and separate from this AA/smoothing
+family. The existing `configs/dense-aa.yaml` is its sixth member; no duplicate
+dense recipe is created. Five standalone YAML recipes copy every explicit
+baseline setting, changing only `name` and `model.moe`:
+
+| Recipe in `configs/` | Run name | Experts / top-k / expert width | Model parameters | Total FFN linear weights | Total / active FFN weight ratios |
+| --- | --- | --- | --- | --- | --- |
+| `dense-aa.yaml` | `dense_autoaugment_smoothing` | dense / — / 768 | 2,710,948 | 1,769,472 | 1 / 1 |
+| `moe2-aa.yaml` | `moe2_autoaugment_smoothing` | 2 / 1 / 768 | 4,488,496 | 3,538,944 | 2 / 1 |
+| `moe4-aa.yaml` | `moe4_autoaugment_smoothing` | 4 / 1 / 768 | 8,041,276 | 7,077,888 | 4 / 1 |
+| `moe8-aa.yaml` | `moe8_autoaugment_smoothing` | 8 / 1 / 768 | 15,146,836 | 14,155,776 | 8 / 1 |
+| `moe4_matched-aa.yaml` | `moe4_matched_autoaugment_smoothing` | 4 / 1 / 192 | 2,719,036 | 1,769,472 | 1 / 0.25 |
+| `moe4_top2-aa.yaml` | `moe4_top2_autoaugment_smoothing` | 4 / 2 / 768 | 8,041,276 | 7,077,888 | 4 / 2 |
+
+All MoE recipes set capacity_factor=1.25 and aux_loss_weight=0.01.
+Shared settings include native 32x32 RGB images, 100 classes, patch size 4,
+65 tokens, width 192, six blocks, three heads, dense FFN width 768, both
+dropouts 0 and cls_init_std=0.02. Data retain crop padding 4, flip probability
+0.5, num_workers=0, pin_memory=false and train_drop_last=true.
+All use the baseline's MPS device, `32-true` precision, logging every 50
+steps and null train/validation batch limits, alongside the seed, split,
+AutoAugment, smoothing, optimizer and schedule settings above.
+
+Model totals include biases and routers. FFN linear-weight counts and ratios
+exclude biases and routers: total weights are
+`6 * E * 2 * 192 * expert_hidden_dim`, and nominal active weights substitute
+top-k for E, before capacity dropping. Four width-192 experts exactly match
+dense FFN linear weights but only approximately match whole-model parameters
+(8,088 extra parameters), with one quarter of the nominal active FFN weights.
+The shared backbone does not grow; wider stored expert banks intentionally
+increase model totals. These ratios do not claim equal whole-model FLOPs,
+throughput or wall-clock compute.
+
+The owner skipped S8.7's optional additional smoke verification and S8.8's
+separate launch/reporting documentation update. This is not a claim that
+combined MoE/AutoAugment/smoothing training was exercised in S8.6. Existing
+launch instructions apply with AA recipe paths and distinct output directories;
+the comparison and final-evaluation safeguards below remain unchanged.
+No Adam support or larger backbone is planned. Phase 9 records deferred ideas only: longer
 training, dropout/smoothing ablations, MixUp, CutMix, EMA weights and optional
 flip-based test-time augmentation. The owner is not implementing them now;
 none is part of the S8.6 baseline or authorized behavior. Their settings and

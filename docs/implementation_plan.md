@@ -384,7 +384,7 @@ set for validation, so its accuracy is not a directly comparable target.
 - [ ] **S8.5** Training-recipe-only dense comparison — skipped by user decision.
   - Not planned for implementation. The owner supplied the existing dense-aa
     baseline instead; do not create the previously proposed Adam recipe.
-- [ ] **S8.6** User-specified dense-aa baseline and matching MoE recipes.
+- [x] **S8.6** User-specified dense-aa baseline and matching MoE recipes.
   - Approved baseline: the current [dense-aa recipe](../configs/dense-aa.yaml),
     selected by the user, not an agent-chosen optimum. Retain all its shared
     settings, including d_model=192, num_layers=6, num_heads=3,
@@ -394,39 +394,39 @@ set for validation, so its accuracy is not a directly comparable target.
     gradient_clip_val=1.0 and accumulation 1. Keep training AutoAugment,
     smoothing 0.1, the 45k/5k split with split_seed=42, batch size 128,
     seed 1, MPS/float32 and the remaining recipe settings unchanged.
-  - Add a separate six-variant recipe family with identical shared backbone,
-    data, optimizer, schedule, budget and loader policies. Preserve existing
-    capacity/gating contracts; do not tune shared settings per variant.
-  - Recalculate explicit expert widths and parameter accounting. Four
-    width-192 experts match dense FFN linear weights, not active compute;
+  - Implemented five standalone recipes: `moe2-aa.yaml`, `moe4-aa.yaml`,
+    `moe8-aa.yaml`, `moe4_matched-aa.yaml` and `moe4_top2-aa.yaml`, alongside
+    the unchanged existing dense-aa sixth member. Names and exact settings
+    are recorded in the [approved family](experiment_spec.md#approved-s86-autoaugment-comparison-family).
+    Only name/model.moe differ; capacity_factor=1.25 and aux_loss_weight=0.01.
+  - Expert count/top-k/width: 2/1/768, 4/1/768, 8/1/768, 4/1/192 and 4/2/768.
+    Model totals (dense first) are 2,710,948; 4,488,496; 8,041,276;
+    15,146,836; 2,719,036; 8,041,276. Total/active FFN linear-weight ratios
+    are 1/1, 2/1, 4/1, 8/1, 1/0.25 and 4/2, excluding biases/routers.
+    Four width-192 experts match dense FFN linear weights, not active compute;
     whole-model parameter matching remains approximate.
-  - Verify the dense total of 2,710,948, all variant parameter counts and
-    total/active FFN ratios, shared-setting equality and explicit output shapes.
-  - Open: recipe family/names and final expert widths/matching choices;
-    approve them before creating recipes. Do not overwrite existing recipes
-    or add deferred Phase 9 changes to this baseline.
-- [ ] **S8.7** Bounded candidate smoke verification.
-  - Exercise real model, optimizer, augmentation, loss, checkpoint and local
-    MLflow integration using tiny inputs, under existing testing permissions.
-  - Verify output shapes, finite losses/gradients, resolved-config provenance
-    and checkpoint reload behavior; retain dense/MoE regression contracts.
-  - Open: exact smoke cases and device/batch/update limits. Any prepared-data
-    smoke run requires separate approval. No downloads, full training or
-    official-test evaluation.
-- [ ] **S8.8** Controlled-comparison launch and reporting documentation.
-  - Document the six-variant comparison using the user-specified dense-aa
-    baseline, not the skipped Adam or enlarged-backbone proposals.
-    Any original-dense comparison must be identified separately; no recipe
-    discovery, generators or multi-run scheduler.
-  - Full runs remain owner-launched. Use validation results for exploratory
-    choices; final comparisons use seeds 1, 2, 3, best-validation checkpoints
-    and the existing once-only official-test protocol.
-  - Report capacity and training-budget differences alongside accuracy.
-    Equal epochs on the retained 45k split do not reproduce the reference's
-    50k training budget. Do not attribute gains to an individual change
-    without a corresponding controlled comparison.
-  - Open: owner-approved run matrix, reporting scope and additional ablations.
-    Verify documented commands against actual CLI/Task interfaces.
+  - Verification passed: existing configuration and parameter-count regression
+    tests (530 tests), raw/resolved shared-setting equality, explicit approved
+    settings including runtime, JSON roundtrips and constructed-model counts;
+    Ruff lint/format, ty and git diff whitespace checks passed.
+    No new/modified tests or shape/MPS-specific checks: existing configuration
+    coverage was accepted by the owner. No forward pass or training was run.
+  - All eight pre-existing configs, source and tests remain byte-identical to
+    HEAD; baseline SHA-256 before/after:
+    `2f2ff1b8e3801e25452977116b68562835c2d86ffb72864ad7e0fef1b1ed2f92`.
+    No defaults, Adam, deferred Phase 9 or launch-documentation changes.
+  - Implementation verified; review approved. No commit has been made.
+- [ ] **S8.7** Bounded candidate smoke verification — skipped by user decision.
+  - No additional smoke run is planned. S8.6 verified recipes and parameter
+    counts, not combined MoE/AutoAugment/smoothing training; skipping this
+    optional integration check does not mean it was performed.
+- [ ] **S8.8** Controlled-comparison launch and reporting documentation — skipped by user decision.
+  - No separate launch-guide update is planned. Existing instructions apply
+    using the AA recipe paths and distinct output directories.
+  - Shared-setting fairness, validation-based selection, final comparison
+    seeds 1, 2, 3 and once-only test evaluation remain required. Full runs
+    remain owner-launched; report protocol/capacity/budget differences and
+    do not attribute gains without controlled comparisons.
 
 ## Phase 9: Deferred accuracy experiments
 
