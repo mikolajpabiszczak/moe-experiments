@@ -593,8 +593,16 @@ and token initialization remain deferred to separately approved one-factor
 ablations.
 
 Preserve existing recipes/defaults and historical run artifacts; create
-separately named candidates. Compare training-recipe changes on the current
-dense backbone before attributing effects to reference-sized model capacity.
+separately named comparison recipes. The owner skipped S8.4 (Adam support)
+and S8.5 (the proposed Adam-based dense recipe) and specified the current
+[dense-aa recipe](../configs/dense-aa.yaml) as the full S8.6 baseline.
+This user-specified baseline replaces the enlarged-backbone proposal: retain
+d_model=192, num_layers=6, num_heads=3, ffn_hidden_dim=768 and all shared
+recipe settings. Keep AdamW (lr=0.0003, weight_decay=0.05, betas=(0.9, 0.999),
+eps=1e-8), 200 epochs, 10 warmup epochs, min_lr=0.000001, clipping 1.0,
+accumulation 1, AutoAugment and training smoothing 0.1. Retain the 45k/5k
+split with split_seed=42, batch size 128, seed 1, MPS/float32 and remaining
+recipe settings. This is an owner choice, not a claim of optimal settings.
 Within each dense/MoE family, only the FFN slot differs: share attention, data,
 augmentation, optimizer, schedule, optimization steps, nominal effective batch
 size and loader/accumulation-tail policies. Never tune shared settings per variant.
@@ -613,12 +621,14 @@ scaling and normalization. No other policy or options are exposed. Validation
 and final test evaluation never use AutoAugment. Disabling it preserves the
 existing transform sequence and RNG consumption.
 
-Still open:
-typed Adam recipe/construction interfaces (S8.4),
-candidate hyperparameters/names and extra ablations (S8.5), model dimensions
-and expert matching/recipe family (S8.6), smoke permissions/limits (S8.7) and
-owner-launched run matrix/reporting scope (S8.8). Proposed roadmap values are
-not approved settings. No new dependencies, downloads or training are authorized.
+Still open: expert matching/recipe family (S8.6), smoke permissions/limits
+(S8.7) and owner-launched run matrix/reporting scope (S8.8). No Adam support
+or larger backbone is planned. Phase 9 records deferred ideas only: longer
+training, dropout/smoothing ablations, MixUp, CutMix, EMA weights and optional
+flip-based test-time augmentation. The owner is not implementing them now;
+none is part of the S8.6 baseline or authorized behavior. Their settings and
+contracts require future approval. No new dependencies, downloads or training
+are authorized by this roadmap revision.
 
 ### Future routing
 

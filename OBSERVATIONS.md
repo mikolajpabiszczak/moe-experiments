@@ -1622,3 +1622,20 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   with no model/checkpoint state changes. Validation and final evaluation
   remain normalization-only, including saved configurations enabling training
   AutoAugment. Seeded replay covers main-process and one-worker loaders.
+
+### 2026-10-12 · Experiment · User-specified dense-aa comparison baseline
+- **Context:** Documentation-only revision of Phase 8 and deferred Phase 9.
+- **Observation:** The owner chose not to implement S8.4/S8.5 and specified
+  the current [dense-aa recipe](configs/dense-aa.yaml) as the full S8.6 base,
+  including its current backbone size and AdamW settings. Longer training,
+  dropout/smoothing ablations, MixUp, CutMix, EMA and optional flip-based
+  test-time augmentation are recorded as deferred ideas, not planned work.
+- **Evidence / reasoning:** Explicit owner request and Plan-gate confirmation
+  to keep all dense-aa settings, including the model size. The recipe uses
+  width 192, six blocks, three heads, FFN width 768, AdamW lr 0.0003/decay 0.05,
+  200 epochs, AutoAugment and training smoothing 0.1. No optimality claim is
+  made; the decision does not implement new recipes or evaluate models.
+- **Consequence:** S8.6 retains the current backbone and shared recipe
+  settings across variants; expert matching remains a later decision.
+  Skipped/deferred steps remain unchecked. Preserve existing configs and
+  artifacts, and require fresh approval before any Phase 9 work.
