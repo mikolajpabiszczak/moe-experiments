@@ -561,13 +561,26 @@ failing tests, and surgical implementation following the project standards.
     selected native MPS checks passed. After the review naming clarification,
     all 54 MoEFFN tests and lint/format/type/whitespace checks passed again.
     CUDA remains unexecuted. Review approved; no commit or training run.
-- [ ] **S10.4** Global layer-wise budget and learnable $k$ (`learn_k`).
+- [x] **S10.4** Global layer-wise budget and learnable $k$ (`learn_k`).
   - Add learnable scalar parameter $\eta_l \in \mathbb{R}$ per MoE layer.
   - In `ViT`, assemble $\boldsymbol{\eta} = [\eta_1, \dots, \eta_L]$ and compute
     layer capacities $k_l = \text{softmax}(\boldsymbol{\eta})_l \cdot L \cdot (k_{\text{target}} - 1) + 1$,
     strictly conserving the network-wide average active expert budget $k_{\text{target}}$.
   - Pass dynamic $k_l$ to each block's router and dispatch during forward passes;
     verify gradient flow through $\boldsymbol{\eta}$ and conservation invariants.
+  - Approved explicit programmatic soft-forward composition; configuration,
+    production training, soft auxiliary loss and metrics remain deferred.
+    Zero-initialized per-router eta parameters conserve continuous budgets.
+    Learned targets require `1 <= k_target < 1+(E-1)/M`; fixed soft budgets
+    retain `(0, E)`. Invalid budgets raise without clamping.
+  - Verified analytical allocation/Jacobians, conservation after updates,
+    independent multi-layer logits/task gradients and distinct capacities,
+    registration/reload and uninstrumented operational boundaries.
+    Fixed-budget staging produced two behavioral assertion failures.
+    128 CPU model regressions, two existing CLI checkpoint integrations and
+    three selected native MPS checks passed; CPU float64 Jacobians and
+    lint/format/type/whitespace checks passed. CUDA is unexecuted.
+    Review approved; no commit or experiment run.
 - [ ] **S10.5** SoftMoE configuration schemas.
   - Extend Pydantic configuration schemas under `config/moe.py` with validated
     routing mode (`top_k` vs `soft_moe`), float $k$ target, temperature $\alpha$

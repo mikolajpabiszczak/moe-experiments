@@ -123,7 +123,7 @@ class TransformerBlock(nn.Module):
                 f"Expected embedding width {self.d_model}, got {x.shape[-1]}"
             )
 
-        x = x + self.attention(x=self.norm1(input=x))
+        x = self._attention_residual(x=x)
         normalized = self.norm2(input=x)
         if with_metrics and isinstance(self.ffn, MoEFFN):
             transformed, auxiliary, metrics = self.ffn.forward_with_metrics(
@@ -136,3 +136,36 @@ class TransformerBlock(nn.Module):
             )
             return x + transformed, auxiliary, None
         return x + self.ffn(x=normalized), None, None
+
+    def forward_with_soft_routing(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+    ) -> Float[Tensor, "B L D"]:
+        """Apply pre-norm residual updates with explicit soft routing.
+
+        Args:
+            x: Tokens shaped (B, L, D).
+            k: Scalar layer budget matching token dtype and device.
+            alpha: Positive scalar temperature matching token dtype/device.
+
+        Returns:
+            Residual-updated tokens shaped (B, L, D).
+
+        Raises:
+            ValueError: If width is wrong, the FFN is not soft, or routing
+                inputs violate the FFN tensor contract.
+        """
+        if x.shape[-1] != self.d_model or not isinstance(self.ffn, MoEFFN):
+            raise ValueError("Soft routing requires matching MoE tokens")
+        x = self._attention_residual(x=x)
+        return x + self.ffn.forward_with_soft_routing(
+            x=self.norm2(input=x), k=k, alpha=alpha
+        )
+
+    def _attention_residual(
+        self, *, x: Float[Tensor, "B L D"]
+    ) -> Float[Tensor, "B L D"]:
+        return x + self.attention(x=self.norm1(input=x))

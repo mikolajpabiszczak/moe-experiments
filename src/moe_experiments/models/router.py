@@ -17,6 +17,7 @@ class SoftTopKRouter(nn.Module):
         tau: Finite nonnegative threshold coefficient from configuration.
         hard_threshold_coeff: Finite positive cap coefficient from
             configuration.
+        learn_k: Whether to register a scalar layer-allocation parameter.
     """
 
     def __init__(
@@ -26,12 +27,14 @@ class SoftTopKRouter(nn.Module):
         num_experts: int,
         tau: float,
         hard_threshold_coeff: float,
+        learn_k: bool = False,
     ) -> None:
         super().__init__()
         self.d_model = d_model
         self.num_experts = num_experts
         self.tau = tau
         self.hard_threshold_coeff = hard_threshold_coeff
+        self.eta = nn.Parameter(data=torch.zeros(size=())) if learn_k else None
         self.proj = nn.Linear(
             in_features=d_model, out_features=num_experts, bias=True
         )

@@ -1,4 +1,5 @@
-from typing import override
+import math
+from typing import Final, override
 
 import torch
 from jaxtyping import Float
@@ -8,7 +9,10 @@ from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.embedding import ViTEmbedding
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
+
+_LAYER_SHAPE: Final[str] = "M"
 
 
 class ViT(nn.Module):
@@ -45,9 +49,13 @@ class ViT(nn.Module):
             in both training and evaluation.
         top_k: Expert selection count in [1, num_experts] from validated
             configuration; used only for MoE FFNs.
+        k_target: Continuous soft budget, or None for legacy routing.
+        learn_k: Whether soft layers learn a conserved allocation.
+        tau: Required threshold coefficient for soft routing.
+        hard_threshold_coeff: Required cap coefficient for soft routing.
 
     Raises:
-        ValueError: If only some of the three MoE settings are supplied.
+        ValueError: If MoE/soft settings are incomplete or budgets invalid.
     """
 
     def __init__(
@@ -68,6 +76,10 @@ class ViT(nn.Module):
         expert_hidden_dim: int | None = None,
         capacity_factor: float | None = None,
         top_k: int = 1,
+        k_target: float | None = None,
+        learn_k: bool = False,
+        tau: float | None = None,
+        hard_threshold_coeff: float | None = None,
     ) -> None:
         super().__init__()
         if (
@@ -83,6 +95,22 @@ class ViT(nn.Module):
                 "Supply num_experts, expert_hidden_dim and capacity_factor "
                 "together, or leave all three as None for dense FFNs"
             )
+        if k_target is None:
+            if learn_k or tau is not None or hard_threshold_coeff is not None:
+                raise ValueError("Soft settings require k_target")
+        elif (
+            num_experts is None
+            or tau is None
+            or hard_threshold_coeff is None
+            or not math.isfinite(k_target)
+            or not 0 < k_target < num_experts
+            or (
+                learn_k
+                and not 1 <= k_target < 1 + (num_experts - 1) / num_layers
+            )
+        ):
+            raise ValueError("Incomplete soft settings or invalid budget")
+        self.k_target = k_target
         self.embedding = ViTEmbedding(
             image_size=image_size,
             patch_size=patch_size,
@@ -106,6 +134,19 @@ class ViT(nn.Module):
                             dropout=dropout,
                             capacity_factor=capacity_factor,
                             top_k=top_k,
+                            soft_router=(
+                                SoftTopKRouter(
+                                    d_model=d_model,
+                                    num_experts=num_experts,
+                                    tau=tau,
+                                    hard_threshold_coeff=hard_threshold_coeff,
+                                    learn_k=learn_k,
+                                )
+                                if k_target is not None
+                                and tau is not None
+                                and hard_threshold_coeff is not None
+                                else None
+                            ),
                         )
                         if num_experts is not None
                         and expert_hidden_dim is not None
@@ -206,6 +247,8 @@ class ViT(nn.Module):
         Float[Tensor, ""] | None,
         dict[int, RoutingMetrics],
     ]:
+        if self.k_target is not None:
+            raise ValueError("Use forward_with_soft_routing for a soft ViT")
         tokens = self.embedding(x=x)  # (B, L, D)
         layer_losses: list[Tensor] = []
         layer_metrics: dict[int, RoutingMetrics] = {}
@@ -233,3 +276,81 @@ class ViT(nn.Module):
             torch.stack(tensors=layer_losses).mean() if layer_losses else None
         )
         return logits, auxiliary, layer_metrics
+
+    def layer_expert_budgets(self) -> Float[Tensor, _LAYER_SHAPE]:
+        """Return continuous budgets in soft block order.
+
+        Returns:
+            Budgets shaped (M,), conserving M times the target budget.
+
+        Raises:
+            ValueError: If the model is not soft or computed budgets invalid.
+        """
+        if self.k_target is None:
+            raise ValueError("Layer budgets require a soft model")
+        routers: list[SoftTopKRouter] = []
+        for block in self.blocks:
+            if (
+                not isinstance(block, TransformerBlock)
+                or not isinstance(block.ffn, MoEFFN)
+                or not isinstance(block.ffn.router, SoftTopKRouter)
+            ):
+                raise ValueError("All soft model blocks must use soft routers")
+            routers.append(block.ffn.router)
+        if not routers:
+            raise ValueError("Soft models require participating layers")
+        parameters = [router.eta for router in routers]
+        if all(parameter is None for parameter in parameters):
+            budgets = routers[0].proj.weight.new_full(
+                size=(len(routers),), fill_value=self.k_target
+            )
+        else:
+            if any(parameter is None for parameter in parameters):
+                raise ValueError("Allocation mode must match across layers")
+            eta = torch.stack(
+                tensors=[
+                    parameter
+                    for parameter in parameters
+                    if parameter is not None
+                ]
+            )  # (M,), preserving each registered scalar's gradient
+            budgets = 1 + len(routers) * (self.k_target - 1) * eta.softmax(
+                dim=0
+            )
+        if (
+            not torch.isfinite(input=budgets).all().item()
+            or (budgets <= 0).any().item()
+            or any(
+                (budgets[index] >= router.num_experts).item()
+                for index, router in enumerate(routers)
+            )
+        ):
+            raise ValueError("Computed budgets must be finite and in (0, E)")
+        return budgets
+
+    def forward_with_soft_routing(
+        self,
+        x: Float[Tensor, "B C IH IW"],
+        *,
+        alpha: Float[Tensor, ""],
+    ) -> Float[Tensor, "B N"]:
+        """Classify images using explicit soft routing and layer budgets.
+
+        Args:
+            x: Images shaped (B, C, IH, IW), matching embedding settings.
+            alpha: Positive scalar temperature matching model dtype/device.
+
+        Returns:
+            Raw classification logits shaped (B, N).
+
+        Raises:
+            ValueError: If model composition, budgets or inputs are invalid.
+        """
+        budgets = self.layer_expert_budgets()  # (M,)
+        tokens = self.embedding(x=x)  # (B, L, D)
+        for index, block in enumerate(self.blocks):
+            assert isinstance(block, TransformerBlock)
+            tokens = block.forward_with_soft_routing(
+                x=tokens, k=budgets[index], alpha=alpha
+            )
+        return self.head(input=self.norm(input=tokens)[:, 0, :])  # (B, N)

@@ -298,6 +298,32 @@ multi-point cosine with current_iter/total_iters; ours is a stateless
 single-segment helper with explicit first/last-update endpoints. These are
 implementation differences, not claims of flaws in the paper.
 
+### Layer-wise soft expert budget (S10.4 contract)
+
+Programmatic soft models opt in with ViT constructor settings `k_target`,
+`tau`, `hard_threshold_coeff` and `learn_k`. Configuration and production
+training integration remain future work. Soft routers register one scalar
+`eta`, initialized to zero, only when learning allocation is enabled.
+For M participating layers, ViT stacks these parameters without detaching and
+computes `k_l = 1 + M*(k_target-1)*softmax(eta)_l`.
+Learned targets require `1 <= k_target < 1+(E-1)/M`; fixed targets retain
+`0 < k_target < E`. Computed budgets must be finite and strictly below E.
+Invalid combinations or budgets raise ValueError without clamping.
+
+`ViT.layer_expert_budgets()` returns differentiable budgets shaped `(M,)`;
+fixed mode registers no allocation parameters. Target one and a single
+participating layer cannot redistribute budget and have zero eta gradients.
+Conservation describes continuous gate mass, not actual expert counts or
+FLOPs after thresholding and dropping.
+
+`forward_with_soft_routing(x, *, alpha)` returns logits from ViT.
+TransformerBlock and MoEFFN expose the same explicit path with an additional
+scalar tensor `k`; each layer passes the same budget to its router and
+supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
+reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
+Dense/discrete models retain their interfaces, initialization and checkpoint
+keys. Soft loss, metrics, recipes and production lifecycle remain deferred.
+
 ### Load-balancing loss and forward interfaces
 
 [load_balancing_loss](../src/moe_experiments/models/load_balancing.py) uses all

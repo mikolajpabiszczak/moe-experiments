@@ -8,7 +8,11 @@ from torch import Tensor, nn
 from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.experts import ExpertBank
 from moe_experiments.models.load_balancing import load_balancing_loss
-from moe_experiments.models.router import Top1Router, TopKRouter
+from moe_experiments.models.router import (
+    SoftTopKRouter,
+    Top1Router,
+    TopKRouter,
+)
 
 _EXPERT_SHAPE: Final[str] = "E"
 _ASSIGNMENT_SHAPE: Final[str] = "A"
@@ -32,6 +36,11 @@ class MoEFFN(nn.Module):
             training and evaluation.
         top_k: Expert selection count in [1, num_experts] from validated
             configuration.
+        soft_router: Optional registered soft router replacing discrete
+            routing. Its width and expert count must match this FFN.
+
+    Raises:
+        ValueError: If the supplied router dimensions do not match.
     """
 
     def __init__(
@@ -43,15 +52,25 @@ class MoEFFN(nn.Module):
         dropout: float,
         capacity_factor: float,
         top_k: int = 1,
+        soft_router: SoftTopKRouter | None = None,
     ) -> None:
         super().__init__()
         self.capacity_factor = capacity_factor
         self.top_k = top_k
+        if soft_router is not None and (
+            soft_router.d_model != d_model
+            or soft_router.num_experts != num_experts
+        ):
+            raise ValueError("Soft router dimensions must match the FFN")
         self.router = (
-            Top1Router(d_model=d_model, num_experts=num_experts)
-            if top_k == 1
-            else TopKRouter(
-                d_model=d_model, num_experts=num_experts, top_k=top_k
+            soft_router
+            if soft_router is not None
+            else (
+                Top1Router(d_model=d_model, num_experts=num_experts)
+                if top_k == 1
+                else TopKRouter(
+                    d_model=d_model, num_experts=num_experts, top_k=top_k
+                )
             )
         )
         self.experts = ExpertBank(
@@ -80,6 +99,8 @@ class MoEFFN(nn.Module):
         Raises:
             ValueError: If the input embedding width differs from d_model.
         """
+        if isinstance(self.router, SoftTopKRouter):
+            raise ValueError("Use forward_with_soft_routing for a soft FFN")
         _, indices, gates = self.router(x=x)
         output, _, _, _ = self._dispatch(
             x=x, expert_indices=indices, gates=gates, with_metrics=False
@@ -104,6 +125,8 @@ class MoEFFN(nn.Module):
                 empty.
             RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
+        if isinstance(self.router, SoftTopKRouter):
+            raise ValueError("Soft auxiliary loss is not implemented")
         probabilities, indices, gates = self.router(x=x)
         output, _, _, _ = self._dispatch(
             x=x, expert_indices=indices, gates=gates, with_metrics=False
@@ -132,6 +155,8 @@ class MoEFFN(nn.Module):
                 empty.
             RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
+        if isinstance(self.router, SoftTopKRouter):
+            raise ValueError("Soft routing metrics are not implemented")
         probabilities, indices, gates = self.router(x=x)
         auxiliary = load_balancing_loss(
             router_probabilities=probabilities, expert_indices=indices
@@ -164,6 +189,32 @@ class MoEFFN(nn.Module):
             capacity=capacity,
         )
         return output, auxiliary, metrics
+
+    def forward_with_soft_routing(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+    ) -> Float[Tensor, "B L D"]:
+        """Route and dispatch tokens using a differentiable scalar budget.
+
+        Args:
+            x: Normalized tokens shaped (B, L, D).
+            k: Scalar budget in (0, E), matching token dtype and device.
+            alpha: Positive scalar temperature matching token dtype/device.
+
+        Returns:
+            Raw-gated retained expert outputs shaped (B, L, D).
+
+        Raises:
+            ValueError: If this FFN is discrete or tensor contracts
+                are invalid.
+        """
+        if not isinstance(self.router, SoftTopKRouter):
+            raise ValueError("Soft routing requires a soft router")
+        _, gates = self.router(x=x, k=k, alpha=alpha)
+        return self.forward_with_gates(x=x, gates=gates, k=k)
 
     def _dispatch(
         self,

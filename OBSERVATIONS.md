@@ -2019,3 +2019,28 @@ for recipe provenance and baseline-count wording only.
   auxiliary losses, metrics, recipes and ViT integration are not implied.
   Empty reductions preserve zero-request backward without multiplying rejected
   values by zero. No new dependencies, downloads or training are needed.
+
+### 2026-10-13 · Architecture · Conserved layer-wise soft budgets
+- **Context:** S10.4, approved explicit programmatic soft-forward composition.
+- **Observation:** Zero-initialized scalar eta parameters produce uniform
+  initial allocation. Stacking them in ViT preserves gradients through
+  `k_l = 1 + M*(k_target-1)*softmax(eta)_l`. This formula can exceed E;
+  the owner approved restricting learned targets to
+  `1 <= k_target < 1+(E-1)/M`, rather than silently clamping or changing the
+  allocation formula. Fixed budgets retain the operator's full (0, E) range.
+- **Evidence / reasoning:** With six layers, four experts and target two,
+  concentrated allocation approaches seven. Hand-calculated budgets and
+  Jacobians, conservation after optimizer updates, and an independent
+  multi-layer sparse-dispatch reference protect allocation and task gradients.
+  Fixed-budget staging failed both budget and model-logit assertions.
+  CPU model regressions, CPU float64 Jacobians, selected native MPS
+  forward/backward checks, uninstrumented operational checks and existing
+  dense/discrete CLI checkpoint integrations pass. Initial collection/tool
+  setup failures are not counted as behavioral regression evidence.
+- **Consequence:** The conserved quantity is continuous gate mass, not actual
+  retained expert count or FLOPs. Target one and single-layer allocation have
+  zero eta gradients. Soft models require explicit alpha and soft-forward
+  entry points; auxiliary losses, metrics, configuration, training-clock
+  ownership and recipes remain deferred. Existing dense/discrete state and
+  initialization remain unchanged. CUDA is unexecuted; no dataset download
+  or experiment run was performed.

@@ -161,6 +161,7 @@ def test_overflow_tokens_contribute_auxiliary_router_gradients(
         dropout=0.0,
         capacity_factor=0.5,
     ).to(device=device)
+    assert isinstance(layer.router, TopKRouter)
     set_router_weights(router=layer.router, device=device)
     x = imbalanced_tokens(device=device).requires_grad_()
     output = layer(x=x)
