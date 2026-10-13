@@ -189,6 +189,29 @@ Task gradients use retained gates/expert outputs, not discrete selection;
 fully dropped tokens have no FFN task gradient. Identical experts without
 dropping produce `sum_selected(p)*DenseFFN(x)`; only K=E guarantees equivalence.
 
+### Continuous soft top-k operator
+
+The standalone `models/soft_top_k.py` interface is
+`soft_top_k(*, logits: Tensor[T,E], k: Tensor[], alpha: Tensor[]) -> Tensor[T,E]`.
+It selects larger logits using the Laplace CDF:
+`p[t,e] = F_Laplace((logits[t,e] - b[t]) / alpha)`, with each row summing
+to the shared, possibly fractional budget `k`. Smaller `alpha` sharpens gates.
+The root uses sorted cumulative log-sum-exp, interval lookup and a closed-form
+quadratic, not iterative optimization or post-hoc normalization.
+
+Inputs must be finite, nonempty float32/float64 tensors on the same device
+and with the same dtype; `k` and `alpha` are scalars, `0 < k < E` and
+`alpha > 0`. Invalid inputs raise `ValueError`. Output preserves shape,
+device, dtype and expert order, with gates in [0,1] up to numerical precision.
+Analytical first-order gradients cover logits, k and alpha; higher-order
+differentiation is unsupported. Inputs and retained graphs are not mutated.
+
+This is a continuous relaxation, not a sparse router. Hard gate truncation
+belongs to S10.2; existing routers, configurations and models are unchanged.
+CPU float64 gradcheck and CPU/MPS float32 numerical checks establish local
+verification. MPS does not support float64; CUDA checks require a CUDA host
+and must not be claimed executed on this machine.
+
 ### Load-balancing loss and forward interfaces
 
 [load_balancing_loss](../src/moe_experiments/models/load_balancing.py) uses all

@@ -1942,3 +1942,25 @@ for recipe provenance and baseline-count wording only.
   future requirements stay separate. README is the starting guide, AGENTS
   owns workflow/standards, the plan owns status and this log owns reasoning.
   No runtime/configuration/test changes or numbered-step status updates.
+
+### 2026-10-13 · Architecture · Continuous LapSum soft top-k
+- **Context:** S10.1, approved standalone operator; no router integration.
+- **Observation:** The LapSum relaxation conserves a fractional scalar budget
+  per token. Hard truncation is a separate operation, scheduled for S10.2.
+  Scalar tensor budget/temperature support the planned per-layer budget;
+  only first-order differentiation is supported.
+- **Evidence / reasoning:** Independent derivation from the
+  [paper, sections 3–4](https://arxiv.org/html/2606.17952v1) and
+  [reference at a785339](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch).
+  The local implementation uses log-space quadratic solving in saturated gaps
+  and immutable saved tensors, rather than the reference's mutating backward.
+  CPU double-precision bisection comparisons and gradcheck, mass derivatives,
+  retained-graph traversal and native MPS float32 checks pass. Before adding
+  analytical backward, gradcheck detected the missing logit Jacobian.
+- **Consequence:** Existing routers/configuration remain unchanged. MPS
+  cannot run float64 gradcheck; CUDA is unavailable and remains unexecuted.
+  Tests compare output devices to actual input devices (`mps:0`, not the
+  unindexed fixture selector). Their CPU double-precision reference first
+  transfers to CPU, then converts dtype: combined MPS-to-CPU/float64 transfer
+  returned zero tensors in the initial backend test on PyTorch 2.14.1.
+  No numerical thresholds were weakened and no CPU fallback was enabled.

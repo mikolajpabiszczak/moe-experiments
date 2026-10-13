@@ -513,13 +513,13 @@ Unlike standard discrete top-$k$, SoftMoE uses a continuous LapSum relaxation
 yielding fully differentiable routing gates, dynamic per-token expert truncation,
 and an optional global expert budget parameterized across layers (`learn_k`).
 
-These steps schedule future candidate work and remain unchecked `[ ]`. Each step
+Unchecked steps schedule future candidate work. Each step
 requires fresh Plan-gate approval, formal specification in `experiment_spec.md`,
 failing tests, and surgical implementation following the project standards.
 
-- [ ] **S10.1** Continuous `SoftTopK` autograd operator.
-  - Custom `torch.autograd.Function` implementing the truncated LapSum soft
-    top-$k$ relaxation.
+- [x] **S10.1** Continuous `SoftTopK` autograd operator.
+  - Custom `torch.autograd.Function` implementing the continuous LapSum soft
+    top-$k$ relaxation; hard gate truncation belongs to S10.2.
   - Forward pass finds the root shift $b$ via cumulative log-sum-exp,
     `torch.searchsorted` interval lookup, and closed-form quadratic solving,
     evaluating Laplace CDFs such that $\sum_j p_j = k$ for target $k \in (0, E)$.
@@ -528,6 +528,9 @@ failing tests, and surgical implementation following the project standards.
     and $\partial \mathcal{L}/\partial \alpha$ w.r.t. temperature $\alpha$.
   - Pure PyTorch on CPU, MPS, and CUDA; verified against finite differences via
     `torch.autograd.gradcheck` and invariance $\sum p = k$.
+  - Verified: CPU float64 reference/gradcheck, native CPU/MPS float32 forward
+    and gradients, immutable retained graphs and existing routing regressions.
+    CUDA is unavailable and remains unexecuted.
 - [ ] **S10.2** SoftMoE router and dynamic score truncation.
   - `SoftTopKRouter` module in `models/router.py`. Projects normalized tokens
     to logits, applies `soft_top_k`, and imposes dynamic thresholding:
