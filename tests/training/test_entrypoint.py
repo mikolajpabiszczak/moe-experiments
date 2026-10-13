@@ -87,43 +87,55 @@ def epoch_states() -> Iterator[list[list[EpochState]]]:
 def attach_training_callback(
     *, factory: Callable[[], Callback]
 ) -> Iterator[None]:
-    owners: dict[torch.nn.Module, ClassificationModule] = {}
+    previous = ClassificationModule.configure_callbacks
 
-    def register(
-        module: torch.nn.Module,
-        name: str,
-        child: torch.nn.Module | None,
-    ) -> None:
-        if (
-            isinstance(module, ClassificationModule)
-            and name == "model"
-            and isinstance(child, ViT)
-        ):
-            owners[child.embedding] = module
-
-    def observe(module: torch.nn.Module, inputs: tuple[object, ...]) -> None:
-        # Both ViT forward paths invoke the real embedding through __call__.
-        if module.training and module in owners:
-            owner = owners.pop(module)
-            trainer = owner.trainer
-            assert hasattr(trainer, "callbacks")
-            callbacks = trainer.callbacks
-            assert isinstance(callbacks, list)
-            callbacks.append(factory())
-
-    registration = (
-        torch.nn.modules.module.register_module_module_registration_hook(
-            hook=register
+    def configure_callbacks(self: ClassificationModule) -> list[Callback]:
+        existing = previous(self=self)
+        callbacks = (
+            [existing] if isinstance(existing, Callback) else list(existing)
         )
-    )
-    forward = torch.nn.modules.module.register_module_forward_pre_hook(
-        hook=observe
-    )
-    try:
+        return [*callbacks, factory()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            target=ClassificationModule,
+            name="configure_callbacks",
+            value=configure_callbacks,
+        )
         yield
-    finally:
-        registration.remove()
-        forward.remove()
+
+
+def test_callback_attachment_composes_and_restores_after_exception(
+    module: ClassificationModule, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = Callback()
+    outer = Callback()
+    inner = Callback()
+
+    def configure_callbacks(self: ClassificationModule) -> Callback:
+        return existing
+
+    monkeypatch.setattr(
+        target=ClassificationModule,
+        name="configure_callbacks",
+        value=configure_callbacks,
+    )
+
+    def fail_attachment() -> None:
+        with attach_training_callback(factory=lambda: inner):
+            assert module.configure_callbacks() == [existing, outer, inner]
+            raise RuntimeError("attachment failed")
+
+    with attach_training_callback(factory=lambda: outer):
+        assert module.configure_callbacks() == [existing, outer]
+        with pytest.raises(
+            expected_exception=RuntimeError, match="attachment"
+        ):
+            fail_attachment()
+        assert module.configure_callbacks() == [existing, outer]
+
+    assert ClassificationModule.configure_callbacks is configure_callbacks
+    assert module.configure_callbacks() is existing
 
 
 def assert_selected_state(*, checkpoint: Path, expected: EpochState) -> None:
