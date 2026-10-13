@@ -1926,3 +1926,19 @@ for recipe provenance and baseline-count wording only.
   status changes were introduced. CUDA was not executed. Other pipeline
   tests retain useful path, freshness, failure and safe-dependency contracts
   and were left unchanged.
+
+### 2026-10-13 · Implementation · Keep documentation roles distinct
+- **Context:** Approved documentation-only maintenance outside the numbered
+  implementation plan.
+- **Observation:** Completed AutoAugment/recipe contracts appeared under
+  future work, and specification/README prose repeated approval history
+  and detailed usage. Both also described comparison recipes as CPU-based,
+  although all shipped recipes select MPS; the runtime schema still defaults
+  to CPU.
+- **Evidence / reasoning:** Compared the implementation plan, configuration
+  schemas, shipped YAML and Task wiring. Documentation checks cover local
+  links/anchors, shortening and preservation of future routing/comparison text.
+- **Consequence:** The specification describes current contracts in place;
+  future requirements stay separate. README is the starting guide, AGENTS
+  owns workflow/standards, the plan owns status and this log owns reasoning.
+  No runtime/configuration/test changes or numbered-step status updates.
