@@ -531,7 +531,7 @@ failing tests, and surgical implementation following the project standards.
   - Verified: CPU float64 reference/gradcheck, native CPU/MPS float32 forward
     and gradients, immutable retained graphs and existing routing regressions.
     CUDA is unavailable and remains unexecuted.
-- [ ] **S10.2** SoftMoE router and dynamic score truncation.
+- [x] **S10.2** SoftMoE router and dynamic score truncation.
   - `SoftTopKRouter` module in `models/router.py`. Projects normalized tokens
     to logits, applies `soft_top_k`, and imposes dynamic thresholding:
     $\text{threshold} = \text{clamp}(\tau \cdot \frac{k}{E}, \min=p_{(\text{cap})}, \max=p_{(1)})$

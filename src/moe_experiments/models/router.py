@@ -1,7 +1,94 @@
+import math
 from typing import override
 
+import torch
 from jaxtyping import Float, Int
 from torch import Tensor, nn
+
+from moe_experiments.models.soft_top_k import soft_top_k
+
+
+class SoftTopKRouter(nn.Module):
+    """Project normalized tokens to continuous and truncated LapSum gates.
+
+    Args:
+        d_model: Positive input embedding width from validated configuration.
+        num_experts: Expert count from validated configuration.
+        tau: Finite nonnegative threshold coefficient from configuration.
+        hard_threshold_coeff: Finite positive cap coefficient from
+            configuration.
+    """
+
+    def __init__(
+        self,
+        *,
+        d_model: int,
+        num_experts: int,
+        tau: float,
+        hard_threshold_coeff: float,
+    ) -> None:
+        super().__init__()
+        self.d_model = d_model
+        self.num_experts = num_experts
+        self.tau = tau
+        self.hard_threshold_coeff = hard_threshold_coeff
+        self.proj = nn.Linear(
+            in_features=d_model, out_features=num_experts, bias=True
+        )
+
+    @override
+    def forward(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+    ) -> tuple[Float[Tensor, "B L E"], Float[Tensor, "B L E"]]:
+        """Return continuous and sparse gates in original expert order.
+
+        Args:
+            x: Already-normalized tokens shaped (B, L, D), D=d_model.
+            k: Scalar tensor budget in (0, E), matching logits dtype/device.
+            alpha: Positive scalar tensor temperature matching logits.
+
+        Returns:
+            Continuous and unnormalized sparse gates shaped (B, L, E).
+            Selection is discrete; retained continuous gates carry gradients.
+
+        Raises:
+            ValueError: If width or standalone operator inputs are invalid.
+        """
+        if x.shape[-1] != self.d_model:
+            raise ValueError(
+                f"Expected embedding width {self.d_model}, got {x.shape[-1]}"
+            )
+        logits = self.proj(input=x)  # (B, L, E)
+        gates = soft_top_k(
+            logits=logits.reshape(shape=(-1, self.num_experts)),  # (B*L, E)
+            k=k,
+            alpha=alpha,
+        ).reshape(shape=logits.shape)  # (B, L, E)
+        cap = min(
+            self.num_experts,
+            math.ceil(k.detach().item() * self.hard_threshold_coeff),
+        )
+        # Detached selection keeps gradients only through retained gate values.
+        scores, indices = gates.detach().sort(
+            dim=-1, descending=True, stable=True
+        )  # each (B, L, E)
+        threshold = (self.tau * k.detach() / self.num_experts).clamp(
+            min=scores[:, :, cap - 1 : cap], max=scores[:, :, :1]
+        )  # (B, L, 1)
+        keep_sorted = scores >= threshold  # (B, L, E)
+        # Rank masking makes the cap strict even when the cutoff is tied.
+        keep_sorted[:, :, cap:] = False
+        keep = torch.zeros_like(input=keep_sorted).scatter(
+            dim=-1, index=indices, src=keep_sorted
+        )  # (B, L, E), original expert order
+        # Unlike fixed-K routers' probabilities/indices/gates, variable counts
+        # use full continuous scores and sparse gates in expert order; zeros
+        # identify unselected experts without padded indices.
+        return gates, gates * keep
 
 
 class TopKRouter(nn.Module):

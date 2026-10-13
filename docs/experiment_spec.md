@@ -206,11 +206,71 @@ device, dtype and expert order, with gates in [0,1] up to numerical precision.
 Analytical first-order gradients cover logits, k and alpha; higher-order
 differentiation is unsupported. Inputs and retained graphs are not mutated.
 
-This is a continuous relaxation, not a sparse router. Hard gate truncation
-belongs to S10.2; existing routers, configurations and models are unchanged.
+This is a continuous relaxation, not a sparse router. S10.2 adds hard gate
+truncation separately below; existing discrete routers, configurations and
+models are unchanged.
 CPU float64 gradcheck and CPU/MPS float32 numerical checks establish local
 verification. MPS does not support float64; CUDA checks require a CUDA host
 and must not be claimed executed on this machine.
+
+### Soft top-k router and temperature helper
+
+S10.2 adds `SoftTopKRouter(*, d_model: int, num_experts: int, tau: float,
+hard_threshold_coeff: float)`. Its `forward(x: Tensor[B,L,D], *,
+k: Tensor[], alpha: Tensor[])` returns continuous and sparse gates, both
+`(B,L,E)` in original expert order. A biased default linear projection consumes
+already-normalized tokens; there is no extra normalization, noise or softmax.
+Reshaping flattens B*L for the standalone operator, preserving noncontiguous
+input support and native float32/float64. Tensor k and alpha remain differentiable;
+the operator's existing validation applies. Width mismatch raises ValueError.
+Finite nonnegative tau and finite positive hard_threshold_coeff are validated
+settings preconditions; scalar settings validation belongs to S10.5 config.
+
+The routing layouts differ because soft routing selects a variable number
+of experts per token:
+
+| Layout | Fixed top-k routing | Soft top-k routing |
+| --- | --- | --- |
+| Selected expert count | Fixed K per token | Variable K_t per token, bounded by c |
+| Full scores | Softmax probabilities `(B,L,E)`, sum to 1 | Continuous LapSum gates `(B,L,E)`, sum to k |
+| Selected assignments | Expert indices and raw gates `(B,L,K)` | Sparse gates `(B,L,E)` in original expert order; zero means unselected |
+| Return tuple | `(probabilities, indices, gates)` | `(continuous_gates, sparse_gates)` |
+
+`Top1Router` squeezes its selected indices/gates to `(B,L)`. Soft routing
+avoids padding variable-length index lists: sparse gates encode selection
+and weights together. Neither router renormalizes selected gates.
+`SoftTopKRouter` is not a drop-in replacement for the current fixed-K
+`MoEFFN` dispatch; extracting variable nonzero assignments and wiring dispatch
+belong to S10.3.
+
+The discrete cap is `c = min(E, ceil(k * hard_threshold_coeff))`, using detached
+k only for this cap. Stable descending sorting breaks ties by lower expert
+index. With descending scores p_(j), the threshold is
+`clamp(tau*k/E, min=p_(c), max=p_(1))`. Keep only scores >= threshold among
+the first c positions, ensuring `1 <= K_t <= c` even on ties. Do not
+renormalize: sparse mass can differ from k. Gradients flow through retained
+continuous gates, not the discrete mask/cap; LapSum coupling can still give
+masked logits gradients. Training and evaluation use identical settings.
+
+`cosine_temperature(*, alpha_start: float, alpha_end: float, step: int,
+total_steps: int) -> float` is pure and stateless. Finite positive endpoints
+are validated settings preconditions. Negative step or nonpositive total_steps
+raises ValueError. For N>1 use progress=step/(N-1) and
+`alpha_end + (alpha_start-alpha_end)*(1+cos(pi*progress))/2`; step>=N-1
+returns alpha_end. Thus first/last updates use start/end; N=1 uses end,
+and equal endpoints remain constant. It does not own a training clock.
+
+The [paper, sections 4–5](https://arxiv.org/html/2606.17952v1) describes
+threshold truncation, input-dependent counts, bounds on active experts and
+cosine temperature annealing. Those descriptions are distinct from executable
+details in the [pinned implementation](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch):
+`compute_soft_topk` uses >=threshold without a strict tie cap, an unclamped
+ceil cap passed to torch.topk, and forced float32 scores before output casting.
+Our deliberate differences are stable strict tie handling, cap saturation at E
+and S10.1 native float32/float64. Its `SoftTopKAlphaScheduler` is stateful,
+multi-point cosine with current_iter/total_iters; ours is a stateless
+single-segment helper with explicit first/last-update endpoints. These are
+implementation differences, not claims of flaws in the paper.
 
 ### Load-balancing loss and forward interfaces
 

@@ -1964,3 +1964,36 @@ for recipe provenance and baseline-count wording only.
   transfers to CPU, then converts dtype: combined MPS-to-CPU/float64 transfer
   returned zero tensors in the initial backend test on PyTorch 2.14.1.
   No numerical thresholds were weakened and no CPU fallback was enabled.
+
+### 2026-10-13 · Implementation · Strict soft routing caps and explicit temperature endpoints
+- **Context:** S10.2, approved router and pure schedule helper; no dispatch,
+  configuration, lifecycle or recipe integration.
+- **Observation:** Sparse gates retain raw LapSum values, with a stable
+  rank mask enforcing the cap even for uniform or cutoff-tied scores.
+  The ceil cap saturates at E. Only discrete selection detaches k; retained
+  gates preserve derivatives through tokens, projection, k and alpha.
+  Temperature is a stateless single cosine segment whose first/last updates
+  use start/end; a one-update schedule uses end.
+- **Evidence / reasoning:** The
+  [paper, sections 4–5](https://arxiv.org/html/2606.17952v1) describes
+  threshold truncation, input-dependent counts, an expansion-factor upper
+  bound and cosine annealing. Separately, the
+  [pinned patch at a785339](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch)
+  uses >=threshold without a rank tie mask, passes an unclamped ceil cap to
+  torch.topk, forces float32 before casting output, and owns a stateful
+  multi-point current_iter/total_iters scheduler. These executable details
+  are not attributed to the paper. Independent inverse-CDF gate cases cover
+  clamps, raw mass, fractional caps, saturation and ties. Continuous-only
+  router and constant-temperature staging produced seven behavioral
+  assertion failures (five router, two schedule) before implementation.
+  CPU float64 public-router gradcheck and projection gradients pass;
+  masked logits retain root-coupled gradients. Related CPU checks pass
+  (102 tests versus 87 before changes); native MPS float32 forward/backward
+  passes, alongside the explicitly CPU numerical tests in the MPS selection.
+- **Consequence:** Strict stable ties make the advertised upper bound literal;
+  E saturation avoids invalid topk sizes. Native float32/float64 preserves
+  S10.1 numerical testing rather than matching the patch's forced conversion.
+  The helper deliberately does not reproduce multi-point scheduling or own
+  a clock; later wiring supplies the optimizer-update index. MPS float64
+  gradcheck is unsupported; CUDA is unavailable and unexecuted. Configuration
+  will validate finite scalar settings in S10.5, not in these implementations.

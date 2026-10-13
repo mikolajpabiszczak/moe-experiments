@@ -6,7 +6,45 @@ import torch
 from torch import nn
 from torch.optim import AdamW
 
-from moe_experiments.training.schedule import build_lr_scheduler
+from moe_experiments.training.schedule import (
+    build_lr_scheduler,
+    cosine_temperature,
+)
+
+
+@pytest.mark.parametrize(
+    argnames=("start", "end", "steps", "expected"),
+    argvalues=[
+        (
+            5.0,
+            1.0,
+            5,
+            [5.0, 3.0 + math.sqrt(2.0), 3.0, 3.0 - math.sqrt(2.0), 1.0, 1.0],
+        ),
+        (2.0, 2.0, 3, [2.0] * 4),
+        (5.0, 1.0, 1, [1.0, 1.0]),
+    ],
+)
+def test_cosine_temperature_values(
+    start: float, end: float, steps: int, expected: list[float]
+) -> None:
+    actual = [
+        cosine_temperature(
+            alpha_start=start, alpha_end=end, step=step, total_steps=steps
+        )
+        for step in range(len(expected))
+    ]
+    assert actual == pytest.approx(expected=expected)
+
+
+@pytest.mark.parametrize(
+    argnames=("step", "total_steps"), argvalues=[(-1, 5), (0, 0), (0, -1)]
+)
+def test_cosine_temperature_invalid_steps(step: int, total_steps: int) -> None:
+    with pytest.raises(expected_exception=ValueError, match="step"):
+        cosine_temperature(
+            alpha_start=5.0, alpha_end=1.0, step=step, total_steps=total_steps
+        )
 
 
 def make_optimizer(*, device: torch.device, lr: float = 1.0) -> AdamW:

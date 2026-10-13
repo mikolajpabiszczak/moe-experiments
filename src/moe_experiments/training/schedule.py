@@ -5,6 +5,37 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LambdaLR, LRScheduler
 
 
+def cosine_temperature(
+    *, alpha_start: float, alpha_end: float, step: int, total_steps: int
+) -> float:
+    """Return a stateless cosine temperature for an optimizer update.
+
+    Args:
+        alpha_start: Validated finite positive initial temperature.
+        alpha_end: Validated finite positive final temperature.
+        step: Nonnegative zero-based optimizer update index.
+        total_steps: Positive number of optimizer updates.
+
+    Returns:
+        Temperature with explicit first/last update endpoints; one-update
+        and completed schedules use alpha_end.
+
+    Raises:
+        ValueError: If step is negative or total_steps is nonpositive.
+    """
+    if step < 0 or total_steps <= 0:
+        raise ValueError("Require nonnegative step and positive total_steps")
+    if step >= total_steps - 1:
+        return alpha_end
+    progress = step / (total_steps - 1)
+    return (
+        alpha_end
+        + (alpha_start - alpha_end)
+        * (1.0 + math.cos(math.pi * progress))
+        / 2.0
+    )
+
+
 def build_lr_scheduler(
     *,
     optimizer: Optimizer,
