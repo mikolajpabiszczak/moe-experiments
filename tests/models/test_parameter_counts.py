@@ -192,3 +192,13 @@ def test_exact_parameter_breakdown(
         == expected_ffn_weights
     )
     assert all(parameter.requires_grad for parameter in model.parameters())
+
+    model.eval()
+    images = torch.randn(
+        size=(1, in_channels, image_size, image_size), device=device
+    )
+    with torch.no_grad():
+        logits = model(x=images)
+
+    assert logits.shape == (1, num_classes)
+    assert torch.isfinite(input=logits).all()

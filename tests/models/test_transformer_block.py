@@ -201,6 +201,50 @@ def test_training_dropout_preserves_residual(
     torch.testing.assert_close(actual=actual, expected=x, rtol=0.0, atol=0.0)
 
 
+def test_training_adds_component_outputs_without_extra_dropout(
+    device: torch.device,
+) -> None:
+    # Regression: fully dropped branches cannot reveal extra block dropout.
+    torch.manual_seed(seed=0)
+    block = TransformerBlock(
+        d_model=8,
+        num_heads=2,
+        dropout=0.4,
+        attention_dropout=0.3,
+        ffn=DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.4).to(
+            device=device
+        ),
+    ).to(device=device)
+    block.train()
+    x = torch.randn(size=(2, 5, 8), device=device)
+    outputs: list[Tensor] = []
+
+    def capture(
+        module: nn.Module, inputs: tuple[object, ...], output: Tensor
+    ) -> None:
+        outputs.append(output.detach().clone())
+
+    attention_hook = block.attention.register_forward_hook(hook=capture)
+    ffn_hook = block.ffn.register_forward_hook(hook=capture)
+    try:
+        actual = block(x=x)
+    finally:
+        attention_hook.remove()
+        ffn_hook.remove()
+
+    assert len(outputs) == 2
+    attention_output, ffn_output = outputs
+    assert attention_output.abs().sum() > 0
+    assert ffn_output.abs().sum() > 0
+    assert actual.shape == x.shape
+    torch.testing.assert_close(
+        actual=actual,
+        expected=x + attention_output + ffn_output,
+        rtol=0.0,
+        atol=0.0,
+    )
+
+
 def test_evaluation_is_deterministic_and_disables_branch_dropout(
     device: torch.device,
 ) -> None:
