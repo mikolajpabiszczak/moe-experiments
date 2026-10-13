@@ -1,10 +1,8 @@
 import hashlib
 import json
 import math
-import re
 import shutil
 import subprocess
-import warnings
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -12,7 +10,6 @@ from pathlib import Path
 import pytest
 import torch
 import yaml
-from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint
 from mlflow.entities import Metric
@@ -33,8 +30,7 @@ from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
-from tests.training.conftest import loader_advisory
-from tests.training.test_entrypoint import _MPS_DETERMINISM_WARNING
+from tests.training.conftest import device_advisories, loader_advisory
 from tests.training.test_tracking import (
     capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
 )
@@ -370,12 +366,7 @@ def make_source(
         resolved_config=config.model_dump(mode="json"),
     )
     checkpoint = tmp_path / "checkpoints" / "best.ckpt"
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.filterwarnings(
-            action="always",
-            message=r"GPU available but not used\.",
-            category=PossibleUserWarning,
-        )
+    with device_advisories(device=device):
         trainer = Trainer(
             accelerator=device.type,
             devices=1,
@@ -400,10 +391,6 @@ def make_source(
             enable_progress_bar=False,
             enable_model_summary=False,
         )
-    for warning in caught:
-        assert device.type == "cpu"
-        assert issubclass(warning.category, PossibleUserWarning)
-        assert str(warning.message).startswith("GPU available but not used.")
     loader = DataLoader(
         dataset=TensorDataset(images, targets),
         batch_size=3,
@@ -448,69 +435,14 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
     previous = torch.are_deterministic_algorithms_enabled()
     warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
     benchmark = torch.backends.cudnn.benchmark
-    deprecation = (
-        "`isinstance(treespec, LeafSpec)` is deprecated, use "
-        "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
-    )
     try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.filterwarnings(
-                action="always",
-                message=r"GPU available but not used\.",
-                category=PossibleUserWarning,
-            )
-            warnings.filterwarnings(
-                action="always",
-                message="The 'test_dataloader' does not have many workers",
-                category=PossibleUserWarning,
-            )
-            if device.type == "mps":
-                warnings.filterwarnings(
-                    action="always",
-                    message=_MPS_DETERMINISM_WARNING,
-                    category=UserWarning,
-                    module=r"^moe_experiments\.models\.moe$",
-                )
-            warnings.filterwarnings(
-                action="always",
-                message=f"{re.escape(pattern=deprecation)}$",
-                category=FutureWarning,
-                module=(
-                    r"(lightning\.pytorch\.utilities\._pytree"
-                    r"|torch\.utils\._pytree)$"
-                ),
-            )
+        with (
+            device_advisories(
+                device=device, allow_mps_determinism_warnings=True
+            ),
+            loader_advisory(stage="test"),
+        ):
             result = CliRunner().invoke(app=app, args=source.arguments)
-        for warning in caught:
-            if issubclass(warning.category, FutureWarning):
-                assert str(warning.message) == deprecation
-                assert warning.filename.endswith(
-                    (
-                        "/lightning/pytorch/utilities/_pytree.py",
-                        "/torch/utils/_pytree.py",
-                    )
-                )
-            elif warning.category is UserWarning:
-                assert device.type == "mps"
-                match = re.fullmatch(
-                    pattern=_MPS_DETERMINISM_WARNING,
-                    string=str(warning.message),
-                )
-                assert match is not None
-                assert match.group(1) == "index_put_with_accumulate_mps"
-                assert warning.filename.endswith(
-                    "/moe_experiments/models/moe.py"
-                )
-            else:
-                assert issubclass(warning.category, PossibleUserWarning)
-                if str(warning.message).startswith(
-                    "GPU available but not used."
-                ):
-                    assert device.type == "cpu"
-                else:
-                    assert str(warning.message).startswith(
-                        "The 'test_dataloader' does not have many workers"
-                    )
         if result.exception is not None:
             raise result.exception
         assert result.exit_code == 0, result.output

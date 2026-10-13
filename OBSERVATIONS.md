@@ -1816,3 +1816,37 @@ for recipe provenance and baseline-count wording only.
   dependencies, mocks, downloads or numbered-plan status changed. Full-suite
   execution and CUDA verification were not performed. CLI/tracking/final
   evaluation fixture and warning cleanup remain separately approved work.
+
+### 2026-10-13 · Implementation · Consolidate CLI and tracking contracts
+- **Context:** Approved integration maintenance, with final-evaluation
+  fixture redesign deferred to a separate step. Evaluation changes only
+  adapt existing warning handling to the shared test helpers.
+- **Observation:** CLI cases decreased from 28 to 14 and tracking cases
+  from 25 to 20. The four changed Python files decreased from 3,132 to
+  2,937 lines. One dense CLI fit uses AutoAugment and smoothing 0.1; one
+  MoE fit uses top-2. Progress/model-summary checks reuse the dense fit.
+  Four dense checkpoint-selection trajectories and one top-2 later-tie
+  case replace twelve fits without removing a distinct trajectory.
+- **Evidence / reasoning:** The 58-case CPU baseline, including a full
+  top-2 final evaluation and pipeline consumers, passed before editing.
+  The corresponding 39-case selection passed afterward, then the full
+  CPU suite passed all 629 cases without coverage. Seven selected MPS
+  cases passed: dense/MoE CLI training, dense exact replay, top-2 checkpoint
+  tie selection, top-1/top-2 SQLite metric aggregation and interruption
+  after a completed epoch. SQLite references retain hand-calculated
+  token-weighted means and summed counts across unequal batches, layers,
+  epochs and stages, with zero and nonzero auxiliary weights.
+- **Consequence:** CLI smoothing forwarding is checked through a public
+  training step against PyTorch, rather than repeating the loss derivation.
+  Dense validation metric-key checks reuse the existing fit; the separate
+  test-stage check remains. Upload timing, configuration/provenance,
+  initialization cleanup, storage failures and both interrupt timings
+  remain protected. Local device/loader/deprecation filters no longer
+  require warning occurrence, full prose or source filenames. Probes
+  allowed seven known warnings and rejected twelve unrelated/out-of-scope
+  warnings, with filters restored. Ruff lint/format and ty pass. No
+  production code, dependencies, new test doubles, external downloads or
+  numbered-plan status changed. CUDA and MoE MPS exact replay were not
+  executed; the existing exact-replay limitation remains explicit.
+  Evaluation fixtures and repeated full-cardinality checks still need
+  their separately approved cleanup.

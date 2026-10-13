@@ -80,13 +80,7 @@ def make_trainer(
     logger: Logger | bool = False,
     log_every_n_steps: int | None = None,
 ) -> Trainer:
-    with warnings.catch_warnings():
-        if device.type == "cpu":
-            warnings.filterwarnings(
-                action="ignore",
-                message=r"GPU available but not used",
-                category=PossibleUserWarning,
-            )
+    with device_advisories(device=device):
         trainer = Trainer(
             accelerator="gpu" if device.type == "cuda" else device.type,
             devices=1,
@@ -104,6 +98,35 @@ def make_trainer(
             enable_model_summary=False,
         )
     return trainer
+
+
+@contextmanager
+def device_advisories(
+    *,
+    device: torch.device,
+    allow_mps_determinism_warnings: bool = False,
+) -> Iterator[None]:
+    with warnings.catch_warnings():
+        if device.type == "cpu":
+            warnings.filterwarnings(
+                action="ignore",
+                message=r"GPU available but not used",
+                category=PossibleUserWarning,
+            )
+        if device.type == "mps" and allow_mps_determinism_warnings:
+            warnings.filterwarnings(
+                action="ignore",
+                message=(
+                    r"(index_put_with_accumulate_mps|scatter_reduce_mps)"
+                    r" does not have a deterministic implementation"
+                ),
+                category=UserWarning,
+                module=(
+                    r"(moe_experiments\.models\.moe"
+                    r"|torch\.autograd\.graph)$"
+                ),
+            )
+        yield
 
 
 @contextmanager

@@ -1,7 +1,6 @@
 import json
 import re
 import shutil
-import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -13,9 +12,9 @@ from typing import override
 import pytest
 import torch
 import yaml
-from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Callback, LightningModule, Trainer
 from mlflow.tracking.client import MlflowClient
+from torch.nn import functional as F
 from torchvision.transforms import v2
 from typer.testing import CliRunner
 
@@ -29,26 +28,16 @@ from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
-from tests.training.test_tracking import _SQLALCHEMY_DEPRECATION
+from tests.training.conftest import (
+    device_advisories,
+    loader_advisory,
+    unattached_logging,
+)
 from tests.training.test_tracking import (
     capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
 )
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
-_MPS_DETERMINISM_WARNING: str = (
-    r"(index_put_with_accumulate_mps|scatter_reduce_mps)"
-    + re.escape(
-        pattern=(
-            " does not have a deterministic implementation, but you set "
-            "'torch.use_deterministic_algorithms(True, warn_only=True)'. "
-            "You can file an issue at "
-            "https://github.com/pytorch/pytorch/issues "
-            "to help us prioritize adding deterministic support for this "
-            "operation."
-        )
-    )
-    + r" \(Triggered internally at [^\n]+/aten/src/ATen/Context\.cpp:\d+\.\)$"
-)
 
 
 @dataclass
@@ -244,153 +233,36 @@ def invoke(
     device: torch.device,
     expect_mps_determinism_warnings: bool = False,
 ) -> str:
-    deprecation = (
-        "`isinstance(treespec, LeafSpec)` is deprecated, use "
-        "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
-    )
-    loader_messages = (
-        "The 'train_dataloader' does not have many workers",
-        "The 'val_dataloader' does not have many workers",
-    )
     previous_determinism = torch.are_deterministic_algorithms_enabled()
     previous_warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
     previous_benchmark = torch.backends.cudnn.benchmark
     try:
-        with warnings.catch_warnings(record=True) as caught:
-            if expect_mps_determinism_warnings and device.type == "mps":
-                warnings.filterwarnings(
-                    action="always",
-                    message=_MPS_DETERMINISM_WARNING,
-                    category=UserWarning,
-                    module=(
-                        r"^(moe_experiments\.models\.moe"
-                        r"|torch\.autograd\.graph)$"
-                    ),
-                )
-            if device.type == "cpu":
-                warnings.filterwarnings(
-                    action="always",
-                    message=r"GPU available but not used\.",
-                    category=PossibleUserWarning,
-                )
-            for message in loader_messages:
-                warnings.filterwarnings(
-                    action="always",
-                    message=message,
-                    category=PossibleUserWarning,
-                )
-            warnings.filterwarnings(
-                action="always",
-                message=f"{re.escape(pattern=deprecation)}$",
-                category=FutureWarning,
-                module=(
-                    r"(lightning\.pytorch\.utilities\._pytree"
-                    r"|torch\.utils\._pytree)$"
-                ),
-            )
-            warnings.filterwarnings(
-                action="always",
-                message=f"{re.escape(pattern=_SQLALCHEMY_DEPRECATION)}$",
-                category=DeprecationWarning,
-                module=(
-                    r"mlflow\.store\.tracking\.utils\.sql_trace_metrics_utils$"
-                ),
-            )
+        with (
+            device_advisories(
+                device=device,
+                allow_mps_determinism_warnings=expect_mps_determinism_warnings,
+            ),
+            loader_advisory(stage="train"),
+        ):
             result = CliRunner().invoke(app=app, args=arguments)
     finally:
         torch.use_deterministic_algorithms(
             mode=previous_determinism, warn_only=previous_warn_only
         )
         torch.backends.cudnn.benchmark = previous_benchmark
-    mps_operations: set[str] = set()
-    for warning in caught:
-        if warning.category.__name__ == "SADeprecationWarning":
-            assert warning.category.__module__ == "sqlalchemy.exc"
-            assert str(warning.message) == _SQLALCHEMY_DEPRECATION
-            assert warning.filename.endswith(
-                "/mlflow/store/tracking/utils/sql_trace_metrics_utils.py"
-            )
-        elif issubclass(warning.category, FutureWarning):
-            assert str(warning.message) == deprecation
-            assert warning.filename.endswith(
-                (
-                    "/lightning/pytorch/utilities/_pytree.py",
-                    "/torch/utils/_pytree.py",
-                )
-            )
-        elif warning.category is UserWarning:
-            assert expect_mps_determinism_warnings
-            assert device.type == "mps"
-            match = re.fullmatch(
-                pattern=_MPS_DETERMINISM_WARNING, string=str(warning.message)
-            )
-            assert match is not None
-            operation = match.group(1)
-            mps_operations.add(operation)
-            assert warning.filename.endswith(
-                (
-                    "/moe_experiments/models/moe.py",
-                    "/torch/autograd/graph.py",
-                )
-            )
-            if operation == "scatter_reduce_mps":
-                assert warning.filename.endswith("/torch/autograd/graph.py")
-        else:
-            assert issubclass(warning.category, PossibleUserWarning)
-            if str(warning.message).startswith("GPU available but not used."):
-                assert device.type == "cpu"
-            else:
-                assert str(warning.message).startswith(loader_messages)
     assert result.exit_code == 0, (result.output, result.exception)
-    if expect_mps_determinism_warnings and device.type == "mps":
-        assert "index_put_with_accumulate_mps" in mps_operations
     return result.output
 
 
-@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
-def test_cli_shows_training_progress_and_model_summary(
-    arguments: list[str],
-    dataset_boundary: DatasetBoundary,
-    device: torch.device,
-    tmp_path: Path,
-    use_moe: bool,
-) -> None:
-    if use_moe:
-        config_path = tmp_path / "recipe.yaml"
-        values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
-        values["model"]["moe"] = {
-            "num_experts": 2,
-            "expert_hidden_dim": 7,
-            "top_k": 1,
-            "capacity_factor": 1.25,
-            "aux_loss_weight": 0.01,
-        }
-        config_path.write_text(
-            data=yaml.safe_dump(data=values), encoding="utf-8"
-        )
-    output = invoke(
-        arguments=arguments,
-        device=device,
-        expect_mps_determinism_warnings=use_moe,
-    )
-    assert dataset_boundary.calls == [True, True]
-    assert re.search(pattern=r"Epoch 1/1.*3/3", string=output)
-    assert "ViT" in output
-    assert "Trainable params" in output
-    assert "Total params" in output
-
-
-@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1])
-@pytest.mark.parametrize(argnames="autoaugment", argvalues=[False, True])
 def test_real_cli_seeds_trains_logs_and_reloads(
     arguments: list[str],
     dataset_boundary: DatasetBoundary,
     device: torch.device,
     tmp_path: Path,
     epoch_states: list[list[EpochState]],
-    epsilon: float,
-    autoaugment: bool,
 ) -> None:
+    epsilon = 0.1
+    autoaugment = True
     config_path = tmp_path / "recipe.yaml"
     values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
     values["optim"]["label_smoothing"] = epsilon
@@ -456,10 +328,14 @@ def test_real_cli_seeds_trains_logs_and_reloads(
         hook=observe
     )
     try:
-        invoke(arguments=arguments, device=device)
+        output = invoke(arguments=arguments, device=device)
     finally:
         handle.remove()
     assert dataset_boundary.calls == [True, True]
+    assert re.search(pattern=r"Epoch 1/1.*3/3", string=output)
+    assert "ViT" in output
+    assert "Trainable params" in output
+    assert "Total params" in output
     assert len(norms) == 4
     assert all(0.0 < norm <= 0.010001 for norm in norms)
     checkpoint = tmp_path / "checkpoints" / "final.ckpt"
@@ -528,25 +404,22 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     trained.trainer = None
     targets = torch.zeros(size=(2,), dtype=torch.int64, device=device)
     logits = trained(x=images)
-    q = torch.full_like(input=logits, fill_value=epsilon / logits.shape[1])
-    q[:, 0] += 1.0 - epsilon
-    expected = -(q * logits.log_softmax(dim=-1)).sum(dim=-1).mean()
-    with pytest.warns(
-        expected_warning=UserWarning, match="self.trainer.*not registered"
-    ):
+    expected = F.cross_entropy(
+        input=logits, target=targets, label_smoothing=0.1
+    )
+    with unattached_logging():
         actual = trained.training_step(batch=[images, targets], batch_idx=0)
     torch.testing.assert_close(actual=actual, expected=expected)
 
 
-@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
 def test_real_moe_cli_trains_logs_and_reloads(
     arguments: list[str],
     dataset_boundary: DatasetBoundary,
     device: torch.device,
     tmp_path: Path,
-    top_k: int,
     epoch_states: list[list[EpochState]],
 ) -> None:
+    top_k = 2
     config_path = tmp_path / "recipe.yaml"
     values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
     values["model"]["moe"] = {
@@ -882,16 +755,22 @@ class ControlledValidation(Callback):
         self.expected_logits.append(pl_module.model.head.bias.detach().clone())
 
 
-@pytest.mark.parametrize(argnames="top_k", argvalues=[None, 1, 2])
 @pytest.mark.parametrize(
-    argnames=("correct_epochs", "best_epoch"),
+    argnames=("top_k", "correct_epochs", "best_epoch"),
     argvalues=[
-        ((True, False, False), 0),
-        ((False, True, False), 1),
-        ((False, True, True), 1),
-        ((True, True, True), 0),
+        (None, (True, False, False), 0),
+        (None, (False, True, False), 1),
+        (None, (False, True, True), 1),
+        (None, (True, True, True), 0),
+        (2, (False, True, True), 1),
     ],
-    ids=["worsening", "improving-then-worsening", "later-tie", "all-tied"],
+    ids=[
+        "dense-worsening",
+        "dense-improving-then-worsening",
+        "dense-later-tie",
+        "dense-all-tied",
+        "top2-later-tie",
+    ],
 )
 def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
     arguments: list[str],
