@@ -6,23 +6,31 @@ Instructions for AI coding agents working in this repository.
 
 This repository contains small-scale experiments comparing dense Vision
 Transformers with sparse Mixture-of-Experts (MoE) variants on CIFAR-100.
-See "Architecture" and "Experiments and reproducibility" for the comparison
-constraints.
+The [specification](docs/experiment_spec.md) owns experiment contracts;
+this file owns agent workflow and development standards.
 
 The owner wants to understand every line of code. Optimize for readability and
 small, reviewable steps over speed or cleverness.
 
 ## Key documents
 
-- [docs/experiment_spec.md](docs/experiment_spec.md): approved experiment
-  requirements and explicitly open decisions; the source of truth. If code
+- [README.md](README.md): setup and essential usage commands.
+- [docs/experiment_spec.md](docs/experiment_spec.md): authoritative current
+  contracts and separate future requirements/open decisions. If code
   disagrees or an open decision blocks implementation, stop and ask.
 - [docs/moe_cifar100_conversation.md](docs/moe_cifar100_conversation.md):
   historical background, not an authoritative specification.
 - [docs/implementation_plan.md](docs/implementation_plan.md): ordered list of
   implementation steps and their status.
-- [OBSERVATIONS.md](OBSERVATIONS.md): findings, decisions and library gotchas,
-  with log maintenance rules and an entry template.
+- [OBSERVATIONS.md](OBSERVATIONS.md): decision reasoning, findings and library
+  gotchas; append-only history with maintenance rules and an entry template.
+
+Keep each document in its role. Update specification contracts in place,
+replacing superseded wording rather than appending approval/step chronology.
+Record approved contracts in the same step, before implementation; once complete,
+describe implemented behavior directly. Preserve genuinely future requirements
+and unresolved decisions separately. Keep detailed usage/contracts out of
+the README when a short instruction and specification link suffice.
 
 ## Rule #1: Step protocol (always applies)
 
@@ -65,10 +73,8 @@ planned, stop, propose a split and go back to the Plan gate.
 scope; the design document is ambiguous or seems wrong; a new dependency, a
 dataset download or a run longer than a smoke test would be needed.
 
-Record approved design decisions in the experiment specification in the same
-step, before implementing them. Later approved specification revisions
-supersede earlier proposals; the plan schedules work and the observations log
-records reasoning, but neither overrides the specification.
+Later approved specification revisions supersede earlier proposals.
+The plan and observations log never override the specification.
 
 ## Change discipline
 
@@ -359,21 +365,19 @@ are listed in [the specification](docs/experiment_spec.md#verification-requireme
 - **Fair comparison.** Follow "Architecture"; keep data, augmentation,
   optimizer, schedule, number of optimisation steps and effective batch size
   identical. Never tune a setting for one variant only.
-- **Stages and paths.** An experiment is a DAG of stages (e.g. download →
-  split → train → evaluate). Each stage declares its inputs and outputs
-  explicitly. Code never invents or guesses file paths ("magic names"); every
-  path comes from the pipeline definition or the config. A run is fully
-  defined by its config; no settings through code edits or environment
-  variables. The pipeline tool is chosen in its own step; until then, don't
-  introduce pipeline or file-layout conventions.
+- **Stages and paths.** Task stages declare explicit inputs/outputs and
+  dependency edges. Paths come from explicit inputs or approved defaults,
+  never guesses. Numerical settings come from config, not code edits or
+  environment variables. Follow the
+  [pipeline contract](docs/experiment_spec.md#pipeline-and-local-artifacts);
+  new path/layout conventions need approval.
 - **Seeds.** All randomness (initialisation, augmentation, data loading) is
   seeded from the config. The train/validation split uses its own fixed seed,
   the same for every run.
 - **Test set.** Model selection uses only the validation set. The official test
   set is evaluated once, on the best validation checkpoint.
-- **Tracking.** Every run logs to MLflow: the full resolved config, the git
-  commit hash plus whether the working tree had uncommitted changes, the
-  metrics, and the MoE router metrics listed in the experiment specification.
+- **Tracking.** Preserve the specification's full resolved config, git
+  provenance, classification and router metrics in MLflow.
 - **Compute.** Agents run only smoke runs (a few steps on a tiny subset). The
   owner launches full training runs.
 
@@ -396,9 +400,8 @@ Source code (Python only):
 Documentation: `AGENTS.md`, `README.md`, `OBSERVATIONS.md`, `docs/`.
 
 Run artifacts (downloaded data, splits, checkpoints, MLflow data) never go into
-`src/` or `tests/`. They live in gitignored top-level directories (e.g.
-`data/`, `models/`); the exact names and structure are decided in the pipeline
-step.
+`src/` or `tests/`. Use the existing gitignored `data/`, `models/` and `mlflow/`
+directories through explicit stage inputs/approved defaults, not invented paths.
 
 ### Architecture
 
