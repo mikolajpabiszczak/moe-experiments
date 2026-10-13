@@ -50,6 +50,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Depend on and import only `lightning`.
 
 ### 2026-09-30 · Implementation · Tensor shapes: jaxtyping, checked only in tests
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for separate shape-test requirements; test-only instrumentation remains.
 - **Context:** S0.1 planning.
 - **Observation:** Tensor arguments and return values are annotated with
   jaxtyping; beartype checks them only when tests run, via jaxtyping's pytest
@@ -77,6 +79,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   artifacts go in gitignored top-level directories (owner preference).
 
 ### 2026-09-30 · Implementation · Tests first, with approved tests fixed
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for test design and approved consolidation; approval gates remain.
 - **Context:** S0.1 planning.
 - **Observation:** Tests are listed at the Plan gate, written first and shown
   failing; approved tests may not be changed without asking. Tests favour
@@ -529,6 +533,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   and failing quality checks, not an artificial failing runtime test.
 
 ### 2026-10-05 · Implementation · Default pytest source coverage
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for routine verification commands; pytest coverage defaults remain unchanged.
 - **Context:** Approved amendment to standalone code-quality maintenance.
 - **Observation:** The owner requested pytest-cov and a terminal report with
   uncovered lines on every pytest run. Measure statement coverage of the
@@ -913,6 +919,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   limits, not dataset size. Preserve the same tail policy for every variant.
 
 ### 2026-10-06 · Library · Trainer teardown moves the module to CPU
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for the learning-test criterion only; the teardown device warning remains.
 - **Context:** S4.4 post-training learning check on MPS.
 - **Observation:** The single-device strategy tears down by moving the
   LightningModule to CPU. Direct post-fit inference with tensors still on MPS
@@ -1692,3 +1700,53 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Distinguish PR provenance from step provenance in the
   specification and plan. The earlier eight-file comparison is scoped to
   S8.6; it does not imply eight recipes predated this PR. No recipe changed.
+
+### 2026-10-13 · Implementation · Risk-based testing policy
+- **Context:** Owner-approved documentation-only maintenance following a
+  read-only review of the testing strategy.
+- **Observation:** Tests should justify a distinct plausible repository bug,
+  not a coverage percentage or test count. Component correctness, learning
+  capability and integration behavior need different evidence. Boundary
+  doubles and separate shipped-recipe conformance checks are permitted under
+  the planning rules; separate shape tests and repeated validation matrices
+  are not mandatory.
+- **Evidence / reasoning:** Review found repeated framework checks, training
+  fixtures used for preflight path failures, and a learning test with only
+  class-zero targets. That loss can decrease by adjusting a classifier bias
+  without learning an input-dependent relationship. Strong MoE references,
+  gradients, data isolation and artifact checks remain valuable. This was
+  static evidence, not a runtime benchmark or a new test result.
+- **Consequence:** [AGENTS.md](AGENTS.md#testing) owns test mechanics;
+  [the specification](docs/experiment_spec.md#verification-requirements) owns
+  required experiment behaviors. Learning tests must establish input-dependent
+  multi-class fitting with loss and accuracy criteria approved in their own
+  step. Routine targeted commands use `--no-cov`; existing pytest defaults,
+  backend exceptions and type-check allowances remain unchanged. Historical
+  records are preserved. No tests have been pruned or replaced, and no source
+  or tool configuration changed; suite cleanup needs separate approval.
+
+### 2026-10-13 · Implementation · Consolidate configuration tests
+- **Context:** Approved configuration-and-recipe maintenance, the first part
+  of test-suite cleanup under the revised risk-based policy.
+- **Observation:** Configuration checks decreased from 528 to 262 collected
+  cases and from 1,636 to 1,258 lines, including 25 new recipe-conformance
+  cases. Removed schema-description/layout checks, arithmetic-only effective
+  batch-size checks and repeated validation permutations. Retained defaults,
+  per-field boundaries, representative strictness, cross-field constraints,
+  nested validation and YAML-specific errors.
+- **Evidence / reasoning:** The original 528 cases passed before editing.
+  All 262 consolidated cases pass without coverage. Nondefault YAML inputs
+  independently specify expected resolved values; dense/MoE round-trips and
+  omitted AutoAugment/smoothing defaults remain checked. Shipped-recipe tests
+  compare shared settings within the original and AA families and verify
+  declared expert layouts and specification-derived FFN weight budgets.
+  Four temporary recipe perturbations were rejected: a mismatched seed, an
+  AA optimizer mismatch, a changed expert width and a shared dense FFN budget
+  change. Real recipes were not edited. Repository Ruff lint/format and ty
+  checks pass; all 891 remaining tests collect without executing training.
+- **Consequence:** Recipe conformance now checks actual shipped YAML, not
+  variants reconstructed inside tests. CPU configuration tests need no
+  accelerator, model construction or dependency substitutes. No production
+  code, dependencies or pytest defaults changed. Numerical/component and
+  training/integration cleanup, including balanced learning checks, remain
+  separate steps; this is not evidence that those changes are complete.

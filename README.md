@@ -188,11 +188,20 @@ checkpoints. See the [tracking contract](docs/experiment_spec.md#tracking).
 ```bash
 task                          # list targets; never starts training
 task check                    # lint, format verification and types
-task test -- tests/config/test_data.py --device=cpu
+task test -- --no-cov tests/config/test_data.py
 uv run pytest                 # full suite; never downloads data
 ```
 
-Tests support `--device=cpu|mps|cuda` (default CPU) and report statement coverage
-without a minimum threshold. See [AGENTS.md](AGENTS.md) for detailed commands.
+Prefer targeted checks without coverage for routine development. The default
+full-suite command still reports statement coverage unless `--no-cov` is
+supplied; there is no minimum threshold and coverage is not an acceptance
+criterion. Tests support `--device=cpu|mps|cuda` (default CPU); accelerator
+verification targets numerical/model behavior, not configuration or filesystem
+tests. See the [testing policy](AGENTS.md#testing) and
+[commands](AGENTS.md#commands).
+Configuration unit tests use temporary, self-contained recipes. Separate
+[recipe-conformance tests](tests/config/test_recipes.py) load the shipped YAML
+files and check shared comparison settings and FFN weight budgets without
+building models or training.
 Direct CLI options: `uv run python -m moe_experiments.training.entrypoint --help`
 or `uv run python -m moe_experiments.training.evaluate --help`.

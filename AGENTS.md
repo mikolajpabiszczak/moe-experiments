@@ -41,6 +41,10 @@ they answer (use your question tool if one is available).
    - assumptions;
    - open decisions, each with options and a recommendation.
 
+   For test changes, identify the distinct regression risk and expected-value
+   source per test family, which existing tests can be reused, and any
+   expensive fixtures or dependency substitutes.
+
    Ask the user to approve. Make no file changes before approval.
 2. **Implement.** Change only what was approved (see "Change discipline").
 3. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
@@ -103,7 +107,8 @@ The test: every changed line must trace back to the approved mini-plan.
   `# noqa`, `pytest.skip`, `xfail` or weakened assertions without the user's
   approval. If approved, ignores must name the rule (`# ty: ignore[rule]`);
   `# type: ignore` has no effect in this project.
-- Use test doubles without Plan-gate approval (see "Testing").
+- Replace the behavior under test with a test double, or introduce
+  dependency-boundary doubles outside the approved testing plan.
 
 ## Tech stack
 
@@ -132,7 +137,7 @@ Run project tools through uv so the project environment is used:
 
 ```bash
 uv sync                                  # create/update the environment from uv.lock
-uv run pytest tests/models/test_ffn.py   # targeted tests (prefer during a step)
+uv run pytest --no-cov tests/models/test_ffn.py  # routine targeted tests
 uv run pytest                            # all tests
 uv run ruff check                        # lint
 uv run ruff format                       # format (add --check to only verify)
@@ -143,15 +148,17 @@ uvx pre-commit run --all-files           # all git hooks
 `TY_UV=1` enables ty's direct-dependency checks through uv (see
 [OBSERVATIONS.md](OBSERVATIONS.md) for tool explanations).
 
-Every pytest run measures statement coverage of `moe_experiments` and shows
-uncovered lines in the terminal. No minimum coverage threshold is enforced.
-Targeted runs measure only what their selected tests exercise; use the full
-suite for the overall package report. Coverage artifacts are gitignored.
+The current pytest configuration measures statement coverage of
+`moe_experiments` unless `--no-cov` is supplied. Prefer `--no-cov` for routine
+targeted checks. Coverage is an optional diagnostic, not an acceptance
+criterion; no minimum threshold is enforced. Targeted reports describe only
+their selected tests, not the full suite. Coverage artifacts are gitignored.
 
-Before the Review gate, run at least: `ruff check`, `ruff format --check`,
-`ty check` and the tests related to the step. Developer tools that are not
-project dependencies (uv, pre-commit, commitizen) are listed in
-[README.md](README.md).
+For code changes, before the Review gate run at least: `ruff check`,
+`ruff format --check`, `ty check` and the tests related to the step.
+Documentation-only changes need relevant documentation checks, if any,
+not Python lint/type checks or runtime tests. Developer tools that are not
+project dependencies (uv, pre-commit, commitizen) are listed in [README.md](README.md).
 
 ## Dependencies
 
@@ -246,51 +253,106 @@ def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:
 
 ## Testing
 
-Tests are the contract for a step and should be hard to satisfy by shortcut.
+Tests protect experiment correctness, not coverage numbers. Prefer a small
+suite that catches plausible repository bugs over exhaustive checks of every
+function, input type or dependency behavior. Required experiment behaviors
+are listed in [the specification](docs/experiment_spec.md#verification-requirements).
 
-- **Test behaviour through a component's public interface** (e.g. the whole
-  MoE layer, not its private helpers). Prefer checks that are hard to cheat:
-  - properties and invariants on random inputs over several seeds (e.g.
-    identical experts satisfy the approved gating formula);
-  - comparison with a simple, obviously correct reference implementation
-    (e.g. a per-token loop vs vectorised gather/scatter);
-  - small end-to-end checks (e.g. a tiny model overfits a few random batches,
-    so the loss clearly drops).
-- **Expected values are independent of the code under test**: computed by
-  hand, from the design document's formulas, or with a reference
-  implementation. No tests that only check "it runs" or restate the
-  implementation.
-- **Tests first.** The Plan gate lists the planned tests: what each one checks
-  and where its expected values come from. For behavior changes, after
-  approval, write the tests, show them failing, then implement.
-  Behavior-preserving maintenance uses existing behavior tests before and
-  after, plus failing quality checks where applicable; do not invent a failing
-  runtime test for a documentation or call-style change.
-- **Approved tests are fixed.** Don't change or delete them during
-  implementation without asking. The review summary lists any test changes and
-  the reasons.
-- Every component that returns tensors has an explicit output-shape test, in
-  addition to the jaxtyping annotations.
-- Required MoE sanity checks: identical-expert output follows the approved
-  gating formula; only selected experts receive task-loss gradients; router
-  gradients are checked against the approved loss source; token order is
-  preserved. The gating formula and gradient source remain open in
-  [docs/experiment_spec.md](docs/experiment_spec.md); resolve them before
-  implementing routing or approving its tests.
-- Tests live in `tests/` mirroring the source layout, use tiny sizes, set their
-  seeds and are fast. They never download data.
-- Tests are self-contained: never read user-editable experiment recipes from
-  `configs/`. Define inputs in the tests; file-based tests write their own
-  fixtures under pytest's `tmp_path`.
-- Tests create tensors and modules on the `device` fixture, never on a
-  hard-coded device. Choose it with `uv run pytest --device=cpu|mps|cuda`
-  (default `cpu`).
-- Compare floats with `torch.testing.assert_close`.
-- **Bug fixes** start with a test that reproduces the bug. The test itself
-  contains a comment describing the bug and why the test was added.
-- No mocks, monkeypatching or fake implementations of the code under test or
-  PyTorch; any test double needs Plan-gate approval with a reason. Prefer real
-  small objects: random-tensor datasets, MLflow writing to pytest's `tmp_path`.
+### Choosing tests
+
+- For each proposed test or parameterized family, explain briefly which
+  plausible bug it catches and why existing tests do not already catch it.
+  Extend an existing test when that gives the same protection more simply.
+- Test at the lowest level that exposes the behavior. Use integration tests
+  for wiring and lifecycle behavior that component tests cannot establish.
+  Do not repeat a component's full test matrix through every caller.
+- Focus effort on our decisions: tensor layout, routing and capacity,
+  gradients, data partitioning, loss composition, update scheduling, metric
+  aggregation, checkpoint selection and experiment reproducibility.
+- Test dependency configuration and integration, not the dependency itself.
+  A thin wrapper usually needs only representative argument-forwarding and
+  result checks, not a new mathematical or validation conformance suite.
+- Parameterize distinct behavioral cases and meaningful boundaries, not
+  arbitrary combinations. Additional seeds, shapes and model variants must
+  exercise a distinct risk; do not multiply them by default.
+
+### Assertions and references
+
+- Exercise behavior through the public interface of the component under test.
+  Prefer hand-calculated cases, invariants and simple reference algorithms.
+  A reference must not call the implementation it is intended to verify.
+  It may reuse lower-level components whose correctness is tested elsewhere.
+- Assert tensor output shapes in behavioral tests. Separate shape-only tests
+  are unnecessary when those tests already cover the relevant dimensions.
+- Keep controlled edge cases such as ties, identical experts, zero branches
+  and constant logits when they isolate a specific behavior. Do not use them
+  as evidence that the whole model learns.
+- Learning tests use a fixed tiny dataset with distinguishable inputs and
+  multiple balanced classes. Require both substantial loss reduction and
+  high training accuracy, so a constant predictor cannot pass. Establish a
+  bounded update budget and numerical criteria before implementation; do
+  not weaken them merely to obtain a pass.
+- Do not assert private framework state, exact random draw sequences, warning
+  wording or incidental serialization formatting unless that detail is an
+  explicit supported contract.
+- Use `torch.testing.assert_close` for tensor comparisons, with tolerances
+  appropriate to the numerical operation and backend.
+
+### Fixtures and integration boundaries
+
+- Keep the behavior under test real. Small datasets, real model components
+  and temporary local storage are preferred when inexpensive.
+- Test doubles are allowed at dependency boundaries when they make a test
+  substantially simpler, faster or able to reproduce a failure. Identify
+  the boundary and reason in the Plan gate. Do not replace the mathematical
+  implementation or gradient path being tested.
+- Fixtures prepare only what the assertion needs. Do not train a model to
+  test path validation, initialize tracking for argument parsing, or run a
+  whole test suite to check command forwarding.
+- Retain a small number of real end-to-end checks for important boundaries,
+  including checkpoint production/reloading and local tracking. Do not
+  multiply these by settings already covered in component tests.
+- Unit tests define their own inputs. A separate recipe-conformance suite
+  may read `configs/` to verify shipped recipes and comparison invariants;
+  it must not train, download data or turn current recipes into golden
+  snapshots of every setting.
+- Tests live in `tests/`, use tiny inputs and seed their randomness. They
+  must not download external data or depend on owner run artifacts.
+  Temporary files belong under `tmp_path`. Localhost download fixtures are
+  permitted for tests specifically exercising download behavior.
+
+### Devices, instrumentation and warnings
+
+- Numerical/backend tests use the `device` fixture, selected with
+  `--device=cpu|mps|cuda` (default CPU). Configuration, filesystem, tracking
+  and CPU data-preparation tests do not require an accelerator. Run selected
+  numerical and tiny-training checks on the production backend, rather than
+  repeating all infrastructure tests there.
+- Jaxtyping/beartype checks are diagnostic instrumentation, not evidence of
+  production validation. Keep one hook smoke test; verify promised runtime
+  checks without the hook when it would otherwise mask the behavior.
+- Keep unexpected warnings visible. Known third-party warnings may have
+  narrowly scoped, reviewed filters; do not require deprecated warnings to
+  occur or freeze their full text and source filenames.
+- Document backend limitations explicitly. Never silently fall back to CPU
+  or treat an unexecuted backend check as passing.
+
+### Changes and verification
+
+- For behavior changes and bug fixes, write a focused regression test and
+  demonstrate the relevant failure before implementing. An import or setup
+  failure alone does not prove that a test detects the intended bug.
+  Bug regressions include a short comment explaining the bug.
+- Behavior-preserving maintenance uses relevant existing tests before and
+  after. Documentation-only changes need no artificial runtime tests.
+- Tests may be consolidated or removed as approved maintenance. Preserve
+  distinct regression protection and explain what replaces it. Do not
+  quietly weaken an approved assertion during implementation.
+- Run the smallest relevant selection first. Broaden verification when
+  shared behavior or integration boundaries are affected.
+- Coverage is an optional diagnostic for finding unexplored code, not a
+  target or acceptance criterion. Add a test for a missing behavior, not
+  merely for an uncovered line.
 
 ## Experiments and reproducibility
 
@@ -362,8 +424,10 @@ At the Review gate, present these parts in this order, then ask for approval:
 3. **Concepts explained:** a short explanation of the key ideas and of the
    non-obvious lines (with links), for a reader who wants to understand every
    line.
-4. **Tests:** tests added; evidence that they failed before the
-   implementation; any change to approved tests and why.
+4. **Tests:** distinct behaviors protected; tests added, reused, consolidated
+   or removed; relevant pre-fix failure evidence; verification results and
+   remaining limitations. Test count and coverage percentage are not evidence
+   of correctness. Explain any change to approved tests.
 5. **Verification:** the commands run and their results.
 6. **Noticed, not changed:** unrelated problems found along the way.
 7. **OBSERVATIONS.md:** entries added in this step, if any (see "Observations
