@@ -1782,3 +1782,37 @@ for recipe provenance and baseline-count wording only.
   changes, warning-filter changes or downloads were introduced. Full-suite
   execution and CUDA verification were not performed; integration cleanup
   and balanced input-dependent learning checks still need their own step.
+
+### 2026-10-13 · Implementation · Consolidate training contracts
+- **Context:** Approved training-core cleanup, split from CLI/tracking/final
+  evaluation maintenance to keep the changes reviewable. The synthetic
+  learning recipe was recorded in the specification before implementation.
+- **Observation:** Changed test modules decreased from 116 to 26 cases:
+  loss 50 to 4, module 60 to 16, optimization still 6. Including the shared
+  fixture, these Python files decreased from 1,184 to 980 lines. Removed
+  repeated scalar/smoothing matrices, internal metric-state assertions and
+  duplicate fits. Retained actual metric weighting/isolation/reset,
+  optimizer coverage, update scheduling, accumulation tails and clipping.
+- **Evidence / reasoning:** The 136-case CPU baseline, including unchanged
+  scheduler tests and a real local-tracking smoke, passed before editing.
+  The corresponding 46-case selection now passes; 17 selected MPS cases
+  pass. Both selections include dense/MoE learning with exactly 40 updates,
+  final classification loss at most 25% of initial loss and at least 95%
+  accuracy on reordered balanced examples. The six-example accuracy
+  threshold requires all six correct. A constant predictor's best accuracy
+  was checked as one-third. Capacity equals the token count, isolating
+  learnability from overflow already protected by component tests.
+- **Consequence:** Parameter movement and single-class loss reduction are
+  no longer treated as learning evidence. The first learning-test run
+  stopped at Lightning's eval-mode advisory after the initial measurement;
+  restoring training mode before fit fixed setup without weakening criteria
+  or adding a suppression. Known shared warnings are narrowly allowed
+  without requiring their occurrence, full prose or source filenames.
+  Probes confirmed unrelated UserWarning, PossibleUserWarning and
+  FutureWarning still raise, including an unknown future warning from an
+  allowed dependency module. The frozen-objective fixture now uses a valid
+  zero minimum LR rather than one above its negligible base LR.
+  Ruff lint/format and ty pass; all 648 tests collect. No production code,
+  dependencies, mocks, downloads or numbered-plan status changed. Full-suite
+  execution and CUDA verification were not performed. CLI/tracking/final
+  evaluation fixture and warning cleanup remain separately approved work.

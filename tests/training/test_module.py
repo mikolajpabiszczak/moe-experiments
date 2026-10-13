@@ -12,11 +12,11 @@ from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
 from tests.models.test_vit import make_small_moe_vit
 from tests.training.conftest import (
-    assert_accuracy_reset,
     loader_advisory,
     make_loader,
     make_trainer,
     set_constant_logits,
+    unattached_logging,
 )
 
 
@@ -28,13 +28,12 @@ def expected_loss(*, labels: list[int]) -> float:
 
 
 @pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
-@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
 def test_dense_smoothing_stage_loss_accuracy_and_gradient(
     module: ClassificationModule,
     device: torch.device,
     stage: str,
-    epsilon: float,
 ) -> None:
+    epsilon = 0.1
     smoothed = ClassificationModule(
         model=module.model,
         lr=0.03,
@@ -45,7 +44,6 @@ def test_dense_smoothing_stage_loss_accuracy_and_gradient(
         min_lr=0.003,
         label_smoothing=epsilon,
     ).to(device=device)
-    assert smoothed.state_dict().keys() == module.state_dict().keys()
     set_constant_logits(module=smoothed, device=device)
     images = torch.randn(size=(3, 3, 4, 4), device=device)
     targets = torch.tensor(data=[0, 0, 2], device=device)
@@ -59,9 +57,7 @@ def test_dense_smoothing_stage_loss_accuracy_and_gradient(
         "val": smoothed.validation_step,
         "test": smoothed.test_step,
     }[stage]
-    with pytest.warns(
-        expected_warning=UserWarning, match="self.trainer.*not registered"
-    ):
+    with unattached_logging():
         actual = step(batch=[images, targets], batch_idx=0)
     assert actual.shape == ()
     torch.testing.assert_close(actual=actual, expected=expected)
@@ -76,7 +72,6 @@ def test_dense_smoothing_stage_loss_accuracy_and_gradient(
         "val": smoothed.val_accuracy,
         "test": smoothed.test_accuracy,
     }[stage]
-    assert metric.update_count == 1
     torch.testing.assert_close(
         actual=MulticlassAccuracy.compute(self=metric),
         expected=torch.tensor(data=2.0 / 3.0, device=device),
@@ -116,21 +111,22 @@ def make_balanced_loss_module(
             betas=(0.9, 0.999),
             eps=1e-8,
             warmup_epochs=0,
-            min_lr=0.003,
+            min_lr=0.0,
             aux_loss_weight=weight,
         )
 
 
-@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.01, 0.2])
-@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
-@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+@pytest.mark.parametrize(
+    argnames=("stage", "weight"),
+    argvalues=[("train", 0.0), ("train", 0.2), ("val", 0.2), ("test", 0.2)],
+)
 def test_auxiliary_objective_and_stage_separation(
     device: torch.device,
     weight: float,
     stage: str,
-    epsilon: float,
 ) -> None:
     torch.manual_seed(seed=0)
+    epsilon = 0.1
     module = make_balanced_loss_module(
         device=device, weight=weight, label_smoothing=epsilon
     )
@@ -149,24 +145,27 @@ def test_auxiliary_objective_and_stage_separation(
         "val": module.validation_step,
         "test": module.test_step,
     }[stage]
-    ordinary_calls: list[int] = []
+    calls: list[int] = []
 
     def observe(
         model: torch.nn.Module, inputs: tuple[object, ...], output: object
     ) -> None:
-        ordinary_calls.append(id(model))
+        calls.append(id(model))
 
-    handle = module.model.register_forward_hook(hook=observe)
+    watched: list[torch.nn.Module] = [module.model]
+    for block, selected in zip(module.model.blocks, (0, 2), strict=True):
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        watched.extend((block.ffn.router, block.ffn.experts[selected]))
+    handles = [model.register_forward_hook(hook=observe) for model in watched]
     try:
-        with pytest.warns(
-            expected_warning=UserWarning,
-            match="self.trainer.*not registered",
-        ):
+        with unattached_logging():
             actual = step(batch=[images, targets], batch_idx=0)
     finally:
-        handle.remove()
+        for handle in handles:
+            handle.remove()
 
-    assert len(ordinary_calls) == 0
+    assert sorted(calls) == sorted(id(model) for model in watched[1:])
     assert actual.shape == ()
     torch.testing.assert_close(
         actual=actual, expected=torch.tensor(data=expected, device=device)
@@ -192,12 +191,11 @@ def test_auxiliary_objective_and_stage_separation(
             )
 
 
-@pytest.mark.parametrize(argnames="epsilon", argvalues=[0.0, 0.1, 1.0])
 def test_auxiliary_training_metrics_weight_examples(
     device: torch.device,
     tmp_path: Path,
-    epsilon: float,
 ) -> None:
+    epsilon = 0.1
     # A negligible positive LR preserves the hand-calculated reference.
     module = make_balanced_loss_module(
         device=device, weight=0.2, lr=1e-30, label_smoothing=epsilon
@@ -237,80 +235,18 @@ def test_auxiliary_training_metrics_weight_examples(
     )
 
 
-@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.2])
-@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
-def test_routing_diagnostics_execute_each_router_and_expert_once(
-    device: torch.device,
-    weight: float,
-    stage: str,
-) -> None:
-    torch.manual_seed(seed=3)
-    module = make_balanced_loss_module(device=device, weight=weight)
-    images = torch.randn(size=(2, 3, 4, 4), device=device)
-    targets = torch.tensor(data=[0, 1], device=device)
-    calls: list[int] = []
-
-    def observe(
-        model: torch.nn.Module, inputs: tuple[object, ...], output: object
-    ) -> None:
-        calls.append(id(model))
-
-    watched: list[torch.nn.Module] = []
-    for block, selected in zip(module.model.blocks, (0, 2), strict=True):
-        assert isinstance(block, TransformerBlock)
-        assert isinstance(block.ffn, MoEFFN)
-        watched.extend((block.ffn.router, block.ffn.experts[selected]))
-    handles = [model.register_forward_hook(hook=observe) for model in watched]
-    step = {
-        "train": module.training_step,
-        "val": module.validation_step,
-        "test": module.test_step,
-    }[stage]
-    try:
-        with pytest.warns(
-            expected_warning=UserWarning,
-            match="self.trainer.*not registered",
-        ):
-            step(batch=[images, targets], batch_idx=0)
-    finally:
-        for handle in handles:
-            handle.remove()
-    assert sorted(calls) == sorted(id(model) for model in watched)
-
-
-@pytest.mark.parametrize(argnames="batch_size", argvalues=[1, 3])
 def test_forward_shape_and_model_delegation(
     module: ClassificationModule,
     device: torch.device,
-    batch_size: int,
 ) -> None:
     torch.manual_seed(seed=2)
-    images = torch.randn(size=(batch_size, 3, 4, 4), device=device)
+    images = torch.randn(size=(1, 3, 4, 4), device=device)
 
     actual = module(x=images)
     expected = module.model(x=images)
 
-    assert actual.shape == (batch_size, 3)
+    assert actual.shape == (1, 3)
     torch.testing.assert_close(actual=actual, expected=expected)
-
-
-def test_accuracy_objects_are_registered_and_independent(
-    module: ClassificationModule,
-) -> None:
-    metrics = (
-        module.train_accuracy,
-        module.val_accuracy,
-        module.test_accuracy,
-    )
-    assert len({id(metric) for metric in metrics}) == 3
-    registered = dict(module.named_modules())
-    for stage, metric in zip(("train", "val", "test"), metrics, strict=True):
-        assert isinstance(metric, MulticlassAccuracy)
-        assert registered[f"{stage}_accuracy"] is metric
-        assert metric.average == "micro"
-        assert metric.top_k == 1
-        assert metric.device == next(module.model.parameters()).device
-        assert_accuracy_reset(metric=metric)
 
 
 def test_accuracy_aggregates_counts_and_isolates_stages(
@@ -321,10 +257,7 @@ def test_accuracy_aggregates_counts_and_isolates_stages(
     images = torch.randn(size=(5, 3, 4, 4), device=device)
     targets = torch.tensor(data=[0, 0, 0, 1, 2], device=device)
     for start, end in ((0, 3), (3, 5)):
-        with pytest.warns(
-            expected_warning=UserWarning,
-            match="self.trainer.*not registered",
-        ):
+        with unattached_logging():
             module.validation_step(
                 batch=[images[start:end], targets[start:end]], batch_idx=start
             )
@@ -333,19 +266,9 @@ def test_accuracy_aggregates_counts_and_isolates_stages(
         actual=module.val_accuracy.compute(),  # ty: ignore[missing-argument]
         expected=torch.tensor(data=3.0 / 5.0, device=device),
     )
-    assert module.val_accuracy.update_count == 2
-    assert_accuracy_reset(metric=module.train_accuracy)
-    assert_accuracy_reset(metric=module.test_accuracy)
-
-    with pytest.warns(
-        expected_warning=UserWarning,
-        match="self.trainer.*not registered",
-    ):
+    with unattached_logging():
         module.training_step(batch=[images[3:], targets[3:]], batch_idx=0)
-    with pytest.warns(
-        expected_warning=UserWarning,
-        match="self.trainer.*not registered",
-    ):
+    with unattached_logging():
         module.test_step(batch=[images[:2], targets[:2]], batch_idx=0)
     torch.testing.assert_close(
         actual=module.train_accuracy.compute(),  # ty: ignore[missing-argument]
@@ -392,10 +315,7 @@ def test_one_class_model_retains_supported_accuracy(
     images = torch.randn(size=(2, 3, 4, 4), device=device)
     targets = torch.zeros(size=(2,), dtype=torch.int64, device=device)
 
-    with pytest.warns(
-        expected_warning=UserWarning,
-        match="self.trainer.*not registered",
-    ):
+    with unattached_logging():
         loss = module.validation_step(batch=[images, targets], batch_idx=0)
 
     torch.testing.assert_close(
@@ -407,28 +327,16 @@ def test_one_class_model_retains_supported_accuracy(
     )
 
 
-@pytest.mark.parametrize(
-    argnames="step_name",
-    argvalues=["training_step", "validation_step", "test_step"],
-)
-@pytest.mark.parametrize(argnames="as_tuple", argvalues=[False, True])
-def test_step_returns_scalar_reference_loss(
+def test_training_step_accepts_tuple_batch(
     module: ClassificationModule,
     device: torch.device,
-    step_name: str,
-    as_tuple: bool,
 ) -> None:
     set_constant_logits(module=module, device=device)
     torch.manual_seed(seed=3)
     images = torch.randn(size=(3, 3, 4, 4), device=device)
     targets = torch.tensor(data=[0, 1, 2], device=device)
-    batch = (images, targets) if as_tuple else [images, targets]
-
-    with pytest.warns(
-        expected_warning=UserWarning,
-        match="self.trainer.*not registered",
-    ):
-        actual = getattr(module, step_name)(batch=batch, batch_idx=0)
+    with unattached_logging():
+        actual = module.training_step(batch=(images, targets), batch_idx=0)
 
     assert actual.shape == ()
     torch.testing.assert_close(
@@ -449,10 +357,7 @@ def test_training_loss_preserves_model_gradients(
     probabilities[torch.arange(end=3, device=device), targets] -= 1.0
     expected_bias_gradient = probabilities.mean(dim=0)
 
-    with pytest.warns(
-        expected_warning=UserWarning,
-        match="self.trainer.*not registered",
-    ):
+    with unattached_logging():
         loss = module.training_step(batch=[images, targets], batch_idx=0)
     loss.backward()
 
@@ -491,9 +396,6 @@ def test_trainer_metrics_weight_examples_not_batches(
 
     assert len(results) == 1
     assert set(results[0]) == {f"{stage}_loss", f"{stage}_accuracy"}
-    assert_accuracy_reset(metric=module.train_accuracy)
-    assert_accuracy_reset(metric=module.val_accuracy)
-    assert_accuracy_reset(metric=module.test_accuracy)
     torch.testing.assert_close(
         actual=torch.tensor(
             data=results[0][f"{stage}_accuracy"], device=device
@@ -536,9 +438,6 @@ def test_repeated_validation_resets_and_test_is_separate(
                 data=expected_loss(labels=labels), device=device
             ),
         )
-        assert_accuracy_reset(metric=module.val_accuracy)
-        assert_accuracy_reset(metric=module.train_accuracy)
-        assert_accuracy_reset(metric=module.test_accuracy)
 
     with loader_advisory(stage="test"):
         results = trainer.test(
@@ -548,6 +447,3 @@ def test_repeated_validation_resets_and_test_is_separate(
         )
     assert set(results[0]) == {"test_loss", "test_accuracy"}
     assert results[0]["test_accuracy"] == 1.0
-    assert_accuracy_reset(metric=module.test_accuracy)
-    assert_accuracy_reset(metric=module.val_accuracy)
-    assert_accuracy_reset(metric=module.train_accuracy)

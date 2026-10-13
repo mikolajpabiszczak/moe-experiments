@@ -553,6 +553,39 @@ This policy revision does not itself prune or replace existing tests.
 Test-suite changes, including numerical learning criteria and update budgets,
 require a separate approved implementation step.
 
+### Synthetic learning smoke contract
+
+The approved test-only recipe below checks learnability, not CIFAR accuracy
+or convergence of an experiment run:
+
+- Six RGB images of size 4x4, two per class. The target identifies the only
+  nonzero RGB channel, filled with intensity 0.5 or 1.0 for the two examples
+  of each class. The dataset is fixed and balanced.
+- Both models use patch size 2, width 8, one block, two heads, three classes,
+  zero embedding/FFN/attention dropout and CLS initialization scale 0.02.
+  The dense FFN has hidden width 16. The MoE variant changes only that slot:
+  two experts of hidden width 16, top-1 routing and capacity factor 2.0.
+  Capacity equals the token count, so overflow does not obscure this check;
+  separate component tests protect overflow behavior.
+- Both use seed 0, full six-example batches and exactly 40 optimizer updates.
+  AdamW uses LR 0.03, zero weight decay, betas (0.9, 0.999) and epsilon 1e-8.
+  Warmup is zero and minimum LR equals base LR, keeping LR constant through
+  the existing scheduler. Training label smoothing is zero. Gradient
+  clipping uses norm 1.0. Auxiliary weight is 0.01 and contributes only for
+  the MoE model.
+- Measure unsmoothed classification cross-entropy and accuracy independently
+  from logged metrics, with dropout disabled. Initial and final loss must
+  be finite; final loss must be at most 25% of initial loss and final accuracy
+  at least 95%. Evaluate the final model with reordered examples. With six
+  examples, this accuracy criterion requires all six correct; a constant
+  predictor cannot exceed one-third accuracy.
+- CPU verification is required. Selected MPS verification, including both
+  variants, uses the same recipe when available; it is not an exact-replay
+  guarantee. Report other unexecuted backends explicitly.
+
+Do not weaken the criteria or tune one variant separately to obtain a pass.
+A failure requires investigation or a separately approved recipe revision.
+
 ### Existing compatibility allowances
 
 - Existing localhost CIFAR archive fixtures, dataset-constructor substitutes

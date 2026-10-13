@@ -7,11 +7,11 @@ import torch
 from lightning.pytorch import Callback, LightningModule, Trainer
 from torch.nn import functional as F
 from torch.optim import AdamW, Optimizer
-from torch.utils.data import TensorDataset
+from torch.utils.data import DataLoader, TensorDataset
 
+from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
 from tests.training.conftest import (
-    assert_accuracy_reset,
     loader_advisory,
     make_loader,
     make_trainer,
@@ -34,8 +34,6 @@ class OptimizationTrace(Callback):
         self.rates: list[float] = []
         self.unclipped_norms: list[float] = []
         self.clipped_norms: list[float] = []
-        self.train_updates: list[int] = []
-        self.val_updates: list[int] = []
         self.train_accuracies: list[float] = []
         self.val_accuracies: list[float] = []
 
@@ -73,20 +71,9 @@ class OptimizationTrace(Callback):
         self.unclipped_norms.append(gradient_norm(optimizer=optimizer))
 
     @override
-    def on_train_epoch_start(
-        self, trainer: Trainer, pl_module: LightningModule
-    ) -> None:
-        assert isinstance(pl_module, ClassificationModule)
-        assert_accuracy_reset(metric=pl_module.train_accuracy)
-        assert_accuracy_reset(metric=pl_module.val_accuracy)
-        assert_accuracy_reset(metric=pl_module.test_accuracy)
-
-    @override
     def on_train_epoch_end(
         self, trainer: Trainer, pl_module: LightningModule
     ) -> None:
-        assert isinstance(pl_module, ClassificationModule)
-        self.train_updates.append(pl_module.train_accuracy.update_count)
         self.train_accuracies.append(
             trainer.callback_metrics["train_accuracy"].item()
         )
@@ -95,8 +82,6 @@ class OptimizationTrace(Callback):
     def on_validation_epoch_end(
         self, trainer: Trainer, pl_module: LightningModule
     ) -> None:
-        assert isinstance(pl_module, ClassificationModule)
-        self.val_updates.append(pl_module.val_accuracy.update_count)
         self.val_accuracies.append(
             trainer.callback_metrics["val_accuracy"].item()
         )
@@ -124,11 +109,18 @@ class ShiftLabels(Callback):
             )
 
 
-def test_adamw_settings_and_parameter_coverage(
+def test_accumulation_counts_updates_and_uses_expected_rates(
     module: ClassificationModule, device: torch.device, tmp_path: Path
 ) -> None:
-    loader = make_loader(device=device, labels=[0, 1, 2])
-    trainer = make_trainer(device=device, tmp_path=tmp_path, epochs=2)
+    loader = make_loader(device=device, labels=[0, 1, 2] * 3)
+    trace = OptimizationTrace()
+    trainer = make_trainer(
+        device=device,
+        tmp_path=tmp_path,
+        epochs=3,
+        accumulate_grad_batches=2,
+        callbacks=[trace],
+    )
     with loader_advisory(stage="train"):
         trainer.fit(
             model=module, train_dataloaders=loader, val_dataloaders=loader
@@ -146,24 +138,6 @@ def test_adamw_settings_and_parameter_coverage(
     } == {id(parameter) for parameter in module.model.parameters()}
     assert trainer.lr_scheduler_configs[0].interval == "step"
     assert trainer.lr_scheduler_configs[0].frequency == 1
-
-
-def test_accumulation_counts_updates_and_uses_expected_rates(
-    module: ClassificationModule, device: torch.device, tmp_path: Path
-) -> None:
-    loader = make_loader(device=device, labels=[0, 1, 2] * 3)
-    trace = OptimizationTrace()
-    trainer = make_trainer(
-        device=device,
-        tmp_path=tmp_path,
-        epochs=3,
-        accumulate_grad_batches=2,
-        callbacks=[trace],
-    )
-    with loader_advisory(stage="train"):
-        trainer.fit(
-            model=module, train_dataloaders=loader, val_dataloaders=loader
-        )
 
     # Three full batches per epoch flush as two updates, not one.
     expected_rates = [
@@ -204,39 +178,90 @@ def test_native_clipping_bounds_the_applied_gradient_norm(
     assert all(0.0 < norm <= 0.01 + 1e-7 for norm in trace.clipped_norms)
 
 
-def test_fixed_batch_loss_drops_by_half_within_twenty_updates(
-    module: ClassificationModule, device: torch.device, tmp_path: Path
+@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
+def test_balanced_images_are_learned_within_forty_updates(
+    device: torch.device, tmp_path: Path, use_moe: bool
 ) -> None:
-    loader = make_loader(device=device, labels=[0, 0, 0])
-    images, targets = next(iter(loader))
+    torch.manual_seed(seed=0)
+    with device:
+        model = ViT(
+            image_size=4,
+            patch_size=2,
+            in_channels=3,
+            num_classes=3,
+            d_model=8,
+            num_layers=1,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=0.0,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+            num_experts=2 if use_moe else None,
+            expert_hidden_dim=16 if use_moe else None,
+            capacity_factor=2.0 if use_moe else None,
+            top_k=1,
+        )
+        module = ClassificationModule(
+            model=model,
+            lr=0.03,
+            weight_decay=0.0,
+            betas=(0.9, 0.999),
+            eps=1e-8,
+            warmup_epochs=0,
+            min_lr=0.03,
+            label_smoothing=0.0,
+            aux_loss_weight=0.01,
+        )
+    labels = [0, 1, 2, 0, 1, 2]
+    targets = torch.tensor(data=labels, device=device)
+    images = torch.zeros(size=(6, 3, 4, 4), device=device)
+    for index, label in enumerate(iterable=labels):
+        images[index, label].fill_(value=0.5 if index < 3 else 1.0)
+    torch.testing.assert_close(
+        actual=torch.bincount(input=targets, minlength=3),
+        expected=torch.tensor(data=[2, 2, 2], device=device),
+    )
+    loader = DataLoader(
+        dataset=TensorDataset(images, targets),
+        batch_size=6,
+        shuffle=False,
+        num_workers=0,
+    )
+    module.eval()
     with torch.no_grad():
+        initial_logits = module(x=images)
+        assert initial_logits.shape == (6, 3)
         initial_loss = F.cross_entropy(
-            input=module.model(x=images), target=targets
+            input=initial_logits, target=targets
         ).item()
-    initial_parameters = [
-        parameter.detach().clone() for parameter in module.parameters()
-    ]
-    trainer = make_trainer(device=device, tmp_path=tmp_path, epochs=20)
+    assert math.isfinite(initial_loss)
+    module.train()
+    trainer = make_trainer(device=device, tmp_path=tmp_path, epochs=40)
     with loader_advisory(stage="train"):
         trainer.fit(
             model=module, train_dataloaders=loader, val_dataloaders=loader
         )
     # Lightning releases accelerator memory by moving the module to CPU.
     module.to(device=device)
+    module.eval()
+    order = torch.tensor(data=[5, 1, 3, 0, 4, 2], device=device)
     with torch.no_grad():
+        logits = module(x=images[order])
+        assert logits.shape == (6, 3)
         final_loss = F.cross_entropy(
-            input=module.model(x=images), target=targets
+            input=logits, target=targets[order]
         ).item()
-
-    assert trainer.global_step == 20
-    assert math.isfinite(final_loss)
-    assert final_loss <= 0.5 * initial_loss
-    assert any(
-        not torch.equal(input=before, other=after)
-        for before, after in zip(
-            initial_parameters, module.parameters(), strict=True
+        accuracy = (
+            (logits.argmax(dim=-1) == targets[order]).float().mean().item()
         )
+
+    assert trainer.global_step == 40
+    assert math.isfinite(final_loss)
+    assert final_loss <= 0.25 * initial_loss, (
+        f"Loss {initial_loss:.6f} -> {final_loss:.6f}; "
+        f"required <= {0.25 * initial_loss:.6f}"
     )
+    assert accuracy >= 0.95, f"Accuracy {accuracy:.6f}; required >= 0.95"
 
 
 def test_fit_resets_metrics_between_epochs_and_stages(
@@ -266,11 +291,6 @@ def test_fit_resets_metrics_between_epochs_and_stages(
             actual=torch.tensor(data=accuracies, device=device),
             expected=torch.tensor(data=[0.6, 0.2], device=device),
         )
-    assert trace.train_updates == [2, 2]
-    assert trace.val_updates == [2, 2]
-    assert_accuracy_reset(metric=module.train_accuracy)
-    assert_accuracy_reset(metric=module.val_accuracy)
-    assert_accuracy_reset(metric=module.test_accuracy)
 
 
 def test_unbounded_training_length_fails_before_updates(
