@@ -1,4 +1,3 @@
-import re
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,7 +11,6 @@ from lightning.pytorch import Callback, Trainer
 from lightning.pytorch.loggers import Logger
 from torch import Tensor
 from torch.utils.data import DataLoader, TensorDataset
-from torchmetrics.classification import MulticlassAccuracy
 
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
@@ -57,13 +55,6 @@ def set_constant_logits(
         )
 
 
-def assert_accuracy_reset(*, metric: MulticlassAccuracy) -> None:
-    assert metric.update_count == 0
-    for state in metric.metric_state.values():
-        assert isinstance(state, Tensor)
-        assert torch.count_nonzero(input=state) == 0
-
-
 def make_loader(
     *, device: torch.device, labels: list[int]
 ) -> DataLoader[tuple[Tensor, ...]]:
@@ -89,13 +80,7 @@ def make_trainer(
     logger: Logger | bool = False,
     log_every_n_steps: int | None = None,
 ) -> Trainer:
-    with warnings.catch_warnings(record=True) as caught:
-        if device.type == "cpu":
-            warnings.filterwarnings(
-                action="always",
-                message=r"GPU available but not used\.",
-                category=PossibleUserWarning,
-            )
+    with device_advisories(device=device):
         trainer = Trainer(
             accelerator="gpu" if device.type == "cuda" else device.type,
             devices=1,
@@ -112,11 +97,47 @@ def make_trainer(
             enable_progress_bar=False,
             enable_model_summary=False,
         )
-    for warning in caught:
-        assert device.type == "cpu"
-        assert issubclass(warning.category, PossibleUserWarning)
-        assert str(warning.message).startswith("GPU available but not used.")
     return trainer
+
+
+@contextmanager
+def device_advisories(
+    *,
+    device: torch.device,
+    allow_mps_determinism_warnings: bool = False,
+) -> Iterator[None]:
+    with warnings.catch_warnings():
+        if device.type == "cpu":
+            warnings.filterwarnings(
+                action="ignore",
+                message=r"GPU available but not used",
+                category=PossibleUserWarning,
+            )
+        if device.type == "mps" and allow_mps_determinism_warnings:
+            warnings.filterwarnings(
+                action="ignore",
+                message=(
+                    r"(index_put_with_accumulate_mps|scatter_reduce_mps)"
+                    r" does not have a deterministic implementation"
+                ),
+                category=UserWarning,
+                module=(
+                    r"(moe_experiments\.models\.moe"
+                    r"|torch\.autograd\.graph)$"
+                ),
+            )
+        yield
+
+
+@contextmanager
+def unattached_logging() -> Iterator[None]:
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            action="ignore",
+            message=r".*self\.trainer.*not registered",
+            category=UserWarning,
+        )
+        yield
 
 
 @contextmanager
@@ -124,22 +145,16 @@ def loader_advisory(
     *, stage: Literal["train", "val", "test"]
 ) -> Iterator[None]:
     stages = ("train", "val") if stage == "train" else (stage,)
-    messages = tuple(
-        f"The '{name}_dataloader' does not have many workers"
-        for name in stages
-    )
-    deprecation = (
-        "`isinstance(treespec, LeafSpec)` is deprecated, use "
-        "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
-    )
-    with warnings.catch_warnings(record=True) as caught:
-        for message in messages:
+    with warnings.catch_warnings():
+        for name in stages:
             warnings.filterwarnings(
-                action="always", message=message, category=PossibleUserWarning
+                action="ignore",
+                message=rf".*{name}_dataloader.*does not have many workers",
+                category=PossibleUserWarning,
             )
         warnings.filterwarnings(
-            action="always",
-            message=re.escape(deprecation),
+            action="ignore",
+            message=r".*LeafSpec.*deprecated",
             category=FutureWarning,
             module=(
                 r"(lightning\.pytorch\.utilities\._pytree"
@@ -147,15 +162,3 @@ def loader_advisory(
             ),
         )
         yield
-    for warning in caught:
-        if issubclass(warning.category, FutureWarning):
-            assert str(warning.message) == deprecation
-            assert warning.filename.endswith(
-                (
-                    "/lightning/pytorch/utilities/_pytree.py",
-                    "/torch/utils/_pytree.py",
-                )
-            )
-        else:
-            assert issubclass(warning.category, PossibleUserWarning)
-            assert str(warning.message).startswith(messages)

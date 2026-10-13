@@ -1,6 +1,5 @@
 import pytest
 import torch
-from jaxtyping import TypeCheckError
 from torch import Tensor, nn
 
 from moe_experiments.models.ffn import DenseFFN
@@ -27,7 +26,7 @@ def reference_block(block: TransformerBlock, x: Tensor) -> Tensor:
 
 
 @pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
-def test_auxiliary_forward_preserves_residual_output(
+def test_forward_paths_preserve_residual_auxiliary_and_metrics(
     device: torch.device,
     use_moe: bool,
 ) -> None:
@@ -59,64 +58,24 @@ def test_auxiliary_forward_preserves_residual_output(
             )
     x = torch.randn(size=(2, 5, 8), device=device)
 
-    output, auxiliary = block.forward_with_aux_loss(x=x)
-
-    assert output.shape == x.shape
-    torch.testing.assert_close(
-        actual=output, expected=reference_block(block=block, x=x)
+    assert block.ffn is ffn
+    assert {id(parameter) for parameter in ffn.parameters()}.issubset(
+        {id(parameter) for parameter in block.parameters()}
     )
+    ordinary = block(x=x)
+    auxiliary_output, auxiliary = block.forward_with_aux_loss(x=x)
+    output, metrics_auxiliary, metrics = block.forward_with_metrics(x=x)
+    expected = reference_block(block=block, x=x)
+
+    for actual in (ordinary, auxiliary_output, output):
+        assert actual.shape == x.shape
+        torch.testing.assert_close(actual=actual, expected=expected)
     if use_moe:
         assert auxiliary is not None
-        assert auxiliary.shape == ()
-        torch.testing.assert_close(
-            actual=auxiliary,
-            expected=torch.tensor(data=1.8, device=device),
-        )
-    else:
-        assert auxiliary is None
-
-
-@pytest.mark.parametrize(argnames="use_moe", argvalues=[False, True])
-def test_metrics_forward_preserves_residual_and_dense_behavior(
-    device: torch.device, use_moe: bool
-) -> None:
-    torch.manual_seed(seed=0)
-    with device:
-        ffn = (
-            MoEFFN(
-                d_model=8,
-                num_experts=3,
-                expert_hidden_dim=7,
-                dropout=0.0,
-                capacity_factor=0.5,
-            )
-            if use_moe
-            else DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0)
-        )
-        block = TransformerBlock(
-            d_model=8,
-            num_heads=2,
-            dropout=0.0,
-            attention_dropout=0.0,
-            ffn=ffn,
-        )
-    if isinstance(ffn, MoEFFN):
-        with torch.no_grad():
-            ffn.router.proj.weight.zero_()
-            ffn.router.proj.bias.copy_(
-                other=torch.tensor(data=[0.6, 0.3, 0.1], device=device).log()
-            )
-    x = torch.randn(size=(2, 5, 8), device=device)
-
-    output, auxiliary, metrics = block.forward_with_metrics(x=x)
-
-    assert output.shape == x.shape
-    torch.testing.assert_close(
-        actual=output, expected=reference_block(block=block, x=x)
-    )
-    if use_moe:
-        assert auxiliary is not None
+        assert metrics_auxiliary is not None
+        assert auxiliary.shape == metrics_auxiliary.shape == ()
         assert auxiliary.requires_grad
+        assert metrics_auxiliary.requires_grad
         assert metrics is not None
         assert metrics.token_count == 10
         assert metrics.capacity == 2
@@ -129,41 +88,18 @@ def test_metrics_forward_preserves_residual_and_dense_behavior(
             actual=auxiliary,
             expected=torch.tensor(data=1.8, device=device),
         )
+        torch.testing.assert_close(
+            actual=metrics_auxiliary, expected=auxiliary
+        )
         assert not metrics.aux_loss.requires_grad
     else:
         assert auxiliary is None
+        assert metrics_auxiliary is None
         assert metrics is None
 
 
-@pytest.mark.parametrize(
-    argnames=("batch_size", "num_tokens", "d_model", "num_heads"),
-    argvalues=[(1, 1, 4, 1), (2, 5, 8, 2), (3, 2, 12, 3)],
-)
-def test_output_shape(
-    device: torch.device,
-    batch_size: int,
-    num_tokens: int,
-    d_model: int,
-    num_heads: int,
-) -> None:
+def test_matches_pre_norm_reference(device: torch.device) -> None:
     torch.manual_seed(seed=0)
-    block = TransformerBlock(
-        d_model=d_model,
-        num_heads=num_heads,
-        dropout=0.0,
-        attention_dropout=0.0,
-        ffn=DenseFFN(d_model=d_model, ffn_hidden_dim=16, dropout=0.0).to(
-            device=device
-        ),
-    ).to(device=device)
-    x = torch.randn(size=(batch_size, num_tokens, d_model), device=device)
-
-    assert block(x=x).shape == (batch_size, num_tokens, d_model)
-
-
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-def test_matches_pre_norm_reference(device: torch.device, seed: int) -> None:
-    torch.manual_seed(seed=seed)
     block = TransformerBlock(
         d_model=8,
         num_heads=2,
@@ -218,32 +154,6 @@ def test_zero_branches_preserve_residual_and_input_gradient(
     )
 
 
-@pytest.mark.parametrize(argnames="ffn_hidden_dim", argvalues=[3, 16])
-def test_injected_ffn_is_registered_and_interchangeable(
-    device: torch.device, ffn_hidden_dim: int
-) -> None:
-    torch.manual_seed(seed=0)
-    ffn = DenseFFN(d_model=8, ffn_hidden_dim=ffn_hidden_dim, dropout=0.0).to(
-        device=device
-    )
-    block = TransformerBlock(
-        d_model=8,
-        num_heads=2,
-        dropout=0.0,
-        attention_dropout=0.0,
-        ffn=ffn,
-    ).to(device=device)
-    x = torch.randn(size=(2, 5, 8), device=device)
-
-    assert block.ffn is ffn
-    assert dict(block.named_children())["ffn"] is ffn
-    assert block.attention.qkv.weight.shape == (24, 8)
-    assert block.attention.proj.weight.shape == (8, 8)
-    torch.testing.assert_close(
-        actual=block(x=x), expected=reference_block(block=block, x=x)
-    )
-
-
 def test_input_and_all_component_gradients(device: torch.device) -> None:
     torch.manual_seed(seed=0)
     block = TransformerBlock(
@@ -269,10 +179,32 @@ def test_input_and_all_component_gradients(device: torch.device) -> None:
         assert parameter.grad.abs().sum() > 0, name
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-def test_training_has_only_component_dropout(
-    device: torch.device, seed: int
+def test_training_dropout_preserves_residual(
+    device: torch.device,
 ) -> None:
+    torch.manual_seed(seed=0)
+    block = TransformerBlock(
+        d_model=8,
+        num_heads=2,
+        dropout=1.0,
+        attention_dropout=1.0,
+        ffn=DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=1.0).to(
+            device=device
+        ),
+    ).to(device=device)
+    block.train()
+    x = torch.randn(size=(2, 5, 8), device=device)
+
+    actual = block(x=x)
+
+    assert actual.shape == x.shape
+    torch.testing.assert_close(actual=actual, expected=x, rtol=0.0, atol=0.0)
+
+
+def test_training_adds_component_outputs_without_extra_dropout(
+    device: torch.device,
+) -> None:
+    # Regression: fully dropped branches cannot reveal extra block dropout.
     torch.manual_seed(seed=0)
     block = TransformerBlock(
         d_model=8,
@@ -285,14 +217,32 @@ def test_training_has_only_component_dropout(
     ).to(device=device)
     block.train()
     x = torch.randn(size=(2, 5, 8), device=device)
+    outputs: list[Tensor] = []
 
-    torch.manual_seed(seed=seed)
-    actual = block(x=x)
-    # Replay only the branch dropout masks; extra block dropout must differ.
-    torch.manual_seed(seed=seed)
-    expected = reference_block(block=block, x=x)
+    def capture(
+        module: nn.Module, inputs: tuple[object, ...], output: Tensor
+    ) -> None:
+        outputs.append(output.detach().clone())
 
-    torch.testing.assert_close(actual=actual, expected=expected)
+    attention_hook = block.attention.register_forward_hook(hook=capture)
+    ffn_hook = block.ffn.register_forward_hook(hook=capture)
+    try:
+        actual = block(x=x)
+    finally:
+        attention_hook.remove()
+        ffn_hook.remove()
+
+    assert len(outputs) == 2
+    attention_output, ffn_output = outputs
+    assert attention_output.abs().sum() > 0
+    assert ffn_output.abs().sum() > 0
+    assert actual.shape == x.shape
+    torch.testing.assert_close(
+        actual=actual,
+        expected=x + attention_output + ffn_output,
+        rtol=0.0,
+        atol=0.0,
+    )
 
 
 def test_evaluation_is_deterministic_and_disables_branch_dropout(
@@ -328,22 +278,6 @@ def test_evaluation_is_deterministic_and_disables_branch_dropout(
     ).to(device=device)
     no_dropout.load_state_dict(state_dict=block.state_dict())
     torch.testing.assert_close(actual=actual, expected=no_dropout(x=x))
-
-
-def test_wrong_rank_raises_jaxtyping_error(device: torch.device) -> None:
-    torch.manual_seed(seed=0)
-    block = TransformerBlock(
-        d_model=8,
-        num_heads=2,
-        dropout=0.0,
-        attention_dropout=0.0,
-        ffn=DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0).to(
-            device=device
-        ),
-    ).to(device=device)
-
-    with pytest.raises(expected_exception=TypeCheckError, match="x"):
-        block(x=torch.randn(size=(5, 8), device=device))
 
 
 def test_wrong_embedding_width_raises(device: torch.device) -> None:

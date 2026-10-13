@@ -13,6 +13,13 @@ gate. They are not decided in advance. Requirements and approved decisions
 belong in [experiment_spec.md](experiment_spec.md); this plan schedules work.
 Unnumbered maintenance follows the same gates without changing these statuses.
 
+Completed-step verification descriptions are historical evidence, not testing
+requirements for future work. Follow the current
+[testing policy](../AGENTS.md#testing) and
+[verification requirements](experiment_spec.md#verification-requirements).
+The policy revision does not authorize test cleanup outside a separately
+approved maintenance step.
+
 ## Phase 0: Setup
 
 - [x] **S0.1** `AGENTS.md`, this plan and `OBSERVATIONS.md`.

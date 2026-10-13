@@ -1,4 +1,5 @@
 import json
+import shutil
 from collections.abc import Callable, Sized
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,10 @@ from moe_experiments.config.data import DataConfig
 from moe_experiments.config.model import ModelConfig
 from moe_experiments.data import datamodule
 from moe_experiments.data.datamodule import CIFAR100DataModule
-from moe_experiments.data.download import download_cifar100
+from moe_experiments.data.transforms import (
+    build_eval_transform,
+    build_train_transform,
+)
 from tests.data.conftest import CifarArchive
 
 
@@ -101,6 +105,10 @@ def test_fit_uses_persisted_partition_without_loading_test_data(
     dataset_boundary: DatasetBoundary,
 ) -> None:
     module = make_module()
+    with pytest.raises(expected_exception=RuntimeError, match="setup"):
+        module.train_dataloader()
+    with pytest.raises(expected_exception=RuntimeError, match="setup"):
+        module.val_dataloader()
     module.setup(stage="fit")
     train = module.train_dataloader()
     validation = module.val_dataloader()
@@ -111,6 +119,25 @@ def test_fit_uses_persisted_partition_without_loading_test_data(
     assert list(validation.dataset.indices) == list(range(45000, 50000))
     assert train.dataset.dataset is not validation.dataset.dataset
     assert dataset_boundary.calls == [True, True]
+    images, labels = next(iter(train))
+    assert images.shape == (4, 3, 32, 32)
+    assert images.dtype == torch.float32
+    assert labels.shape == (4,)
+    assert labels.dtype == torch.int64
+    images, labels = next(iter(validation))
+    reference = FakeData(size=50000, image_size=(3, 32, 32), num_classes=100)
+    samples = [reference[index] for index in range(45000, 45004)]
+    expected_labels = torch.tensor(
+        data=[label for _, label in samples], dtype=torch.int64
+    )
+    transform = build_eval_transform(dataset="cifar100")
+    expected_images = torch.stack(
+        tensors=[transform(image) for image, _ in samples]
+    )
+    assert images.shape == (4, 3, 32, 32)
+    assert images.dtype == torch.float32
+    torch.testing.assert_close(actual=labels, expected=expected_labels)
+    torch.testing.assert_close(actual=images, expected=expected_images)
     with pytest.raises(expected_exception=RuntimeError, match="test"):
         module.test_dataloader()
 
@@ -150,32 +177,6 @@ def test_explicit_none_split_is_only_valid_for_test_setup(
         assert not dataset_boundary.calls
 
 
-def test_batch_shapes_dtypes_and_validation_reference(
-    make_module: Callable[..., CIFAR100DataModule],
-    device: torch.device,
-) -> None:
-    module = make_module()
-    module.setup(stage="fit")
-    torch.manual_seed(seed=7)
-    images, labels = next(iter(module.train_dataloader()))
-    assert images.shape == (4, 3, 32, 32)
-    assert images.dtype == torch.float32
-    assert labels.shape == (4,)
-    assert labels.dtype == torch.int64
-    images, labels = next(iter(module.val_dataloader()))
-    reference = FakeData(size=50000, image_size=(3, 32, 32), num_classes=100)
-    expected_labels = torch.tensor(
-        data=[reference[index][1] for index in range(45000, 45004)],
-        dtype=torch.int64,
-        device=device,
-    )
-    torch.testing.assert_close(
-        actual=labels.to(device=device), expected=expected_labels
-    )
-    assert images.shape == (4, 3, 32, 32)
-    assert images.dtype == torch.float32
-
-
 def test_validate_stage_is_isolated_and_setup_is_idempotent(
     make_module: Callable[..., CIFAR100DataModule],
     dataset_boundary: DatasetBoundary,
@@ -195,7 +196,7 @@ def test_validate_stage_is_isolated_and_setup_is_idempotent(
 
 
 def test_test_stage_needs_no_split_and_preserves_official_order(
-    tmp_path: Path, dataset_boundary: DatasetBoundary, device: torch.device
+    tmp_path: Path, dataset_boundary: DatasetBoundary
 ) -> None:
     module = CIFAR100DataModule(
         root=tmp_path / "dataset",
@@ -216,6 +217,8 @@ def test_test_stage_needs_no_split_and_preserves_official_order(
         pin_memory=False,
         train_drop_last=True,
     )
+    with pytest.raises(expected_exception=RuntimeError, match="setup"):
+        module.test_dataloader()
     module.setup(stage="test")
     loader = module.test_dataloader()
     images, labels = next(iter(loader))
@@ -233,27 +236,12 @@ def test_test_stage_needs_no_split_and_preserves_official_order(
     expected = torch.tensor(
         data=[reference[index][1] for index in range(3)],
         dtype=torch.int64,
-        device=device,
     )
-    torch.testing.assert_close(
-        actual=labels.to(device=device), expected=expected
-    )
+    torch.testing.assert_close(actual=labels, expected=expected)
     module.setup(stage="test")
     assert dataset_boundary.calls == [False]
     with pytest.raises(expected_exception=RuntimeError, match=r"validate|fit"):
         module.val_dataloader()
-
-
-@pytest.mark.parametrize(
-    argnames="method",
-    argvalues=["train_dataloader", "val_dataloader", "test_dataloader"],
-)
-def test_loader_requires_its_setup_stage(
-    make_module: Callable[..., CIFAR100DataModule], method: str
-) -> None:
-    module = make_module()
-    with pytest.raises(expected_exception=RuntimeError, match="setup"):
-        getattr(module, method)()
 
 
 def test_unsupported_stage_fails_before_dataset_loading(
@@ -385,33 +373,10 @@ def test_training_shuffle_is_reproducible_and_uses_separate_generator(
     assert list(different.train_dataloader().sampler) != order
 
 
-def test_workers_reproduce_augmentation_without_resetting_epochs(
-    make_module: Callable[..., CIFAR100DataModule],
-) -> None:
-    data = DataConfig(
-        train_size=4, val_size=49996, batch_size=2, num_workers=1
-    )
-    first = make_module(data=data)
-    second = make_module(data=data)
-    first.setup(stage="fit")
-    second.setup(stage="fit")
-    epoch = list(first.train_dataloader())
-    same_epoch = list(second.train_dataloader())
-    assert len(epoch) == len(same_epoch) == 2
-    for (images, labels), (other_images, other_labels) in zip(
-        epoch, same_epoch, strict=True
-    ):
-        torch.testing.assert_close(actual=images, expected=other_images)
-        torch.testing.assert_close(actual=labels, expected=other_labels)
-    following = list(first.train_dataloader())
-    assert not torch.equal(input=epoch[0][0], other=following[0][0])
-
-
 @pytest.mark.parametrize(argnames="num_workers", argvalues=[0, 1])
 @pytest.mark.parametrize(argnames="autoaugment", argvalues=[False, True])
 def test_seed_67_replays_augmented_batches_across_epochs(
     make_module: Callable[..., CIFAR100DataModule],
-    device: torch.device,
     num_workers: int,
     autoaugment: bool,
 ) -> None:
@@ -430,7 +395,7 @@ def test_seed_67_replays_augmented_batches_across_epochs(
         replays.append(
             [
                 [
-                    (images.to(device=device), labels.to(device=device))
+                    (images, labels)
                     for images, labels in module.train_dataloader()
                 ]
                 for _ in range(2)
@@ -454,7 +419,6 @@ def test_seed_67_replays_augmented_batches_across_epochs(
 
 def test_autoaugment_changes_training_but_not_validation_or_test(
     make_module: Callable[..., CIFAR100DataModule],
-    device: torch.device,
 ) -> None:
     outputs: dict[bool, list[torch.Tensor]] = {}
     for enabled in (False, True):
@@ -473,20 +437,22 @@ def test_autoaugment_changes_training_but_not_validation_or_test(
         assert module.train_dataset is not None
         assert module.val_dataset is not None
         assert module.test_dataset is not None
-        torch.manual_seed(seed=185)
+        torch.manual_seed(seed=17)
         outputs[enabled] = [
-            module.train_dataset[0][0].to(device=device),
-            module.val_dataset[0][0].to(device=device),
-            module.test_dataset[0][0].to(device=device),
+            module.train_dataset[0][0],
+            module.val_dataset[0][0],
+            module.test_dataset[0][0],
         ]
-    mean = torch.tensor(data=[0.5071, 0.4867, 0.4408], device=device).reshape(
-        shape=(3, 1, 1)
+    raw = FakeData(size=50000, image_size=(3, 32, 32), num_classes=100)[0][0]
+    transform = build_train_transform(
+        image_size=32,
+        dataset="cifar100",
+        crop_padding=0,
+        horizontal_flip_prob=0.0,
+        autoaugment=True,
     )
-    std = torch.tensor(data=[0.2675, 0.2565, 0.2761], device=device).reshape(
-        shape=(3, 1, 1)
-    )
-    # Inverting unnormalized pixels means x -> 1 - x.
-    expected = (1 - (outputs[False][0] * std + mean) - mean) / std
+    torch.manual_seed(seed=17)
+    expected = transform(raw)
     torch.testing.assert_close(actual=outputs[True][0], expected=expected)
     for stage in (1, 2):
         torch.testing.assert_close(
@@ -494,14 +460,18 @@ def test_autoaugment_changes_training_but_not_validation_or_test(
         )
 
 
-@pytest.mark.parametrize(argnames="pin_memory", argvalues=[False, True])
 def test_configured_loader_controls_are_used(
-    make_module: Callable[..., CIFAR100DataModule], pin_memory: bool
+    make_module: Callable[..., CIFAR100DataModule],
 ) -> None:
-    module = make_module(data=DataConfig(pin_memory=pin_memory, num_workers=1))
+    module = make_module(data=DataConfig(pin_memory=True, num_workers=1))
     module.setup(stage="fit")
-    for loader in (module.train_dataloader(), module.val_dataloader()):
-        assert loader.pin_memory is pin_memory
+    module.setup(stage="test")
+    for loader in (
+        module.train_dataloader(),
+        module.val_dataloader(),
+        module.test_dataloader(),
+    ):
+        assert loader.pin_memory
         assert loader.num_workers == 1
         assert not loader.persistent_workers
 
@@ -550,7 +520,10 @@ def test_prepare_data_only_verifies_existing_files(
     cifar_archive: CifarArchive,
     dataset_boundary: DatasetBoundary,
 ) -> None:
-    download_cifar100(root=cifar_archive.root)
+    shutil.copytree(
+        src=cifar_archive.source / "cifar-100-python",
+        dst=cifar_archive.root / "cifar-100-python",
+    )
     requests = list(cifar_archive.requests)
     module = make_module(root=cifar_archive.root)
     module.prepare_data()

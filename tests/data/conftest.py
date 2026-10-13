@@ -25,7 +25,7 @@ class CifarArchive:
 
 @pytest.fixture
 def cifar_archive(
-    tmp_path: Path, device: torch.device, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[CifarArchive]:
     source = tmp_path / "source"
     folder = source / CIFAR100.base_folder
@@ -38,11 +38,10 @@ def cifar_archive(
             size=(count, 3072),
             fill_value=value,
             dtype=torch.uint8,
-            device=device,
         )
         with (folder / filename).open(mode="wb") as stream:
             pickle.dump(
-                obj={"data": pixels.cpu().numpy(), "fine_labels": labels},
+                obj={"data": pixels.numpy(), "fine_labels": labels},
                 file=stream,
             )
     with (folder / "meta").open(mode="wb") as stream:

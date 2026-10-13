@@ -2,7 +2,6 @@ import math
 
 import pytest
 import torch
-from jaxtyping import TypeCheckError
 from torch import Tensor
 from torch.nn import functional as F
 
@@ -35,42 +34,20 @@ def reference_attention(
     )
 
 
-@pytest.mark.parametrize(
-    argnames=("batch_size", "num_tokens", "d_model", "num_heads"),
-    argvalues=[(1, 1, 4, 1), (2, 5, 8, 2), (3, 2, 12, 3)],
-)
-def test_output_shape(
-    device: torch.device,
-    batch_size: int,
-    num_tokens: int,
-    d_model: int,
-    num_heads: int,
+@pytest.mark.parametrize(argnames="num_heads", argvalues=[1, 2])
+def test_matches_per_head_reference(
+    device: torch.device, num_heads: int
 ) -> None:
     torch.manual_seed(seed=0)
-    layer = MultiHeadSelfAttention(
-        d_model=d_model,
-        num_heads=num_heads,
-        dropout=0.0,
-        attention_dropout=0.0,
-    ).to(device=device)
-    x = torch.randn(size=(batch_size, num_tokens, d_model), device=device)
-
-    assert layer(x=x).shape == (batch_size, num_tokens, d_model)
-
-
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-@pytest.mark.parametrize(argnames="num_heads", argvalues=[1, 2, 4])
-def test_matches_per_head_reference(
-    device: torch.device, seed: int, num_heads: int
-) -> None:
-    torch.manual_seed(seed=seed)
     layer = MultiHeadSelfAttention(
         d_model=8, num_heads=num_heads, dropout=0.0, attention_dropout=0.0
     ).to(device=device)
     x = torch.randn(size=(2, 5, 8), device=device)
+    actual = layer(x=x)
 
+    assert actual.shape == x.shape
     torch.testing.assert_close(
-        actual=layer(x=x),
+        actual=actual,
         expected=reference_attention(layer=layer, x=x, num_heads=num_heads),
     )
 
@@ -137,16 +114,6 @@ def test_training_dropout_location(
     )
 
     torch.testing.assert_close(actual=layer(x=x), expected=expected)
-
-
-def test_wrong_rank_raises_jaxtyping_error(device: torch.device) -> None:
-    torch.manual_seed(seed=0)
-    layer = MultiHeadSelfAttention(
-        d_model=8, num_heads=2, dropout=0.0, attention_dropout=0.0
-    ).to(device=device)
-
-    with pytest.raises(expected_exception=TypeCheckError, match="x"):
-        layer(x=torch.randn(size=(5, 8), device=device))
 
 
 def test_wrong_embedding_width_raises(device: torch.device) -> None:

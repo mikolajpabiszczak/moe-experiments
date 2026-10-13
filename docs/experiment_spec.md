@@ -510,50 +510,109 @@ explicitly; local checkpoint outputs differ from run-linked artifacts.
 Data/splits are rebuildable from explicit inputs. Local storage is not an
 off-machine backup: preserve database, artifact files and checkpoints.
 
-## Approved testing permissions
+## Verification requirements
 
-Tests use self-contained tiny inputs/independent expectations, not editable recipes/
-downloaded data. Retain shapes, manual normalization/spatial, augmentation seeds,
-deterministic eval, PIL/config round-trips. Tracking uses real temporary SQLite/
-artifacts/independent provenance, not manufactured commits/doubles. MoE checks:
-identical-expert formulas, selected/unselected task gradients, separate task/auxiliary
-router gradients including overflow, order/per-token references; no degenerate inputs.
-Fit requires 50% fixed-batch loss reduction in 20 updates, actual rates/clipping/resets.
+[AGENTS.md](../AGENTS.md#testing) defines test design, fixtures, dependency
+substitutes, device selection and verification workflow. This section defines
+the experiment behaviors that need protection, not a required number or
+arrangement of tests.
 
-Narrow dependency-boundary permissions:
+- Model mathematics: attention layout/scaling, patch order, residual and
+  normalization placement, CLS classification and parameter independence.
+- MoE behavior: approved raw-gate formulas, top-k selection and ties,
+  per-expert capacity, partial/full dropping, token order, and separate
+  task/auxiliary gradients, including overflow contributions.
+- Data correctness: complete disjoint persisted partitions, image/label
+  alignment, training-only augmentation, deterministic evaluation, and
+  reproducible loader sequences that advance between epochs.
+- Training correctness: configured loss composition, actual optimizer-update
+  scheduling and accumulation tails, clipping, correctly weighted metrics,
+  and isolation/reset of stage and epoch state.
+- Learning capability: tiny dense and MoE models fit a fixed, balanced,
+  multi-class input-dependent dataset. Require both substantial loss
+  reduction and high training accuracy within a bounded, justified budget.
+  Single-class loss reduction or parameter movement alone is insufficient.
+- Artifacts and lifecycle: correct best-validation checkpoint selection,
+  reload equivalence, resolved configuration and provenance, tracking
+  failure/interrupt handling, and preservation of existing outputs.
+- Final evaluation: saved configuration and selected weights are used,
+  every test example is counted, and the approved once-only protocol holds.
+- Comparison recipes: shipped variants preserve the approved shared settings
+  and satisfy their intended architecture and parameter-budget relationships.
 
-- Preparation tests use real tiny CIFAR-format archives over localhost with
-  test-only URL/checksum overrides; torchvision downloading, extraction,
-  integrity and loading remain real.
-- DataModule tests may replace only the imported dataset constructor with real
-  lazy torchvision `FakeData`. Offline CLI tests may reuse that boundary and tiny
-  CIFAR verification files/metadata overrides; all other components remain real.
-  Task dry-run/failure tests stay offline.
+Tests use synthetic or temporary inputs, not external downloads or owner
+training artifacts. Selected integration tests verify real checkpoint and
+tracking boundaries. Full-cardinality checks are retained where cardinality
+is the requirement, not repeated across unrelated settings.
+
+Verification must distinguish tested behavior, untested behavior and known
+backend limitations. Test instrumentation must not substitute for promised
+production behavior. Coverage percentages are not acceptance criteria.
+
+This policy revision does not itself prune or replace existing tests.
+Test-suite changes, including numerical learning criteria and update budgets,
+require a separate approved implementation step.
+
+### Synthetic learning smoke contract
+
+The approved test-only recipe below checks learnability, not CIFAR accuracy
+or convergence of an experiment run:
+
+- Six RGB images of size 4x4, two per class. The target identifies the only
+  nonzero RGB channel, filled with intensity 0.5 or 1.0 for the two examples
+  of each class. The dataset is fixed and balanced.
+- Both models use patch size 2, width 8, one block, two heads, three classes,
+  zero embedding/FFN/attention dropout and CLS initialization scale 0.02.
+  The dense FFN has hidden width 16. The MoE variant changes only that slot:
+  two experts of hidden width 16, top-1 routing and capacity factor 2.0.
+  Capacity equals the token count, so overflow does not obscure this check;
+  separate component tests protect overflow behavior.
+- Both use seed 0, full six-example batches and exactly 40 optimizer updates.
+  AdamW uses LR 0.03, zero weight decay, betas (0.9, 0.999) and epsilon 1e-8.
+  Warmup is zero and minimum LR equals base LR, keeping LR constant through
+  the existing scheduler. Training label smoothing is zero. Gradient
+  clipping uses norm 1.0. Auxiliary weight is 0.01 and contributes only for
+  the MoE model.
+- Measure unsmoothed classification cross-entropy and accuracy independently
+  from logged metrics, with dropout disabled. Initial and final loss must
+  be finite; final loss must be at most 25% of initial loss and final accuracy
+  at least 95%. Evaluate the final model with reordered examples. With six
+  examples, this accuracy criterion requires all six correct; a constant
+  predictor cannot exceed one-third accuracy.
+- CPU verification is required. Selected MPS verification, including both
+  variants, uses the same recipe when available; it is not an exact-replay
+  guarantee. Report other unexecuted backends explicitly.
+
+Do not weaken the criteria or tune one variant separately to obtain a pass.
+A failure requires investigation or a separately approved recipe revision.
+
+### Existing compatibility allowances
+
+- Existing localhost CIFAR archive fixtures, dataset-constructor substitutes
+  using lazy torchvision `FakeData`, and tracking initialization failure
+  injection remain permitted. Further boundary substitutes follow the
+  Plan-gate policy in [AGENTS.md](../AGENTS.md#testing).
 - Separately approved loading smoke checks may read a few prepared owner
   train/validation batches with an explicit temporary split; no download,
   training or official-test loading.
-- Tracking initialization regressions may inject failures only at config upload,
-  logger construction and termination; real storage/run creation/status retrieval.
-
-Compatibility allowances preserve global warnings-as-errors:
-
-- Direct steps assert Lightning's missing-Trainer warning. Integration captures
-  only optionally absent low-worker and explicitly CPU-selected unused-GPU advisories.
-- Capture only the exact Lightning/PyTorch `LeafSpec` FutureWarning and MLflow
-  SQLAlchemy `noload` deprecation, checking text/category/source in one collector
-  per integration scope.
-- MPS MoE CLI/training tests assert only known warning-only determinism messages
-  for `index_put_with_accumulate_mps` and `scatter_reduce_mps`; only MPS MoE
-  exact-replay cases are expected failures without execution. CPU/dense MPS/
-  loader replay remain enforced.
+- Known Lightning missing-Trainer, low-worker and unused-GPU advisories,
+  Lightning/PyTorch `LeafSpec` and MLflow SQLAlchemy `noload` deprecations,
+  and MPS determinism warnings may be handled narrowly in tests. Their
+  occurrence, full wording and source filenames are not experiment contracts.
+- MPS MoE exact-replay cases remain approved expected failures without
+  execution because `index_put_with_accumulate_mps` and `scatter_reduce_mps`
+  lack deterministic implementations. Ordinary MPS MoE training remains
+  tested in warning-only mode; CPU, dense MPS and loader replay remain enforced.
 - Six line-specific `# ty: ignore[missing-argument]` annotations cover verified
   false missing-self diagnostics on wrapped TorchMetrics update/compute calls.
   No other type rules are suppressed.
 
-No production suppression, global filter or dependency change is authorized.
-Revisit allowances when dependencies fix APIs/typing. The native JSON alias and
-private typed target-shape constant preserve runtime checking without exemptions;
-exact evidence/rationale remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
+No production suppression, global filter or dependency change is authorized
+by this revision. Existing warning handling and type exceptions remain in
+place until separately reviewed maintenance changes them. Revisit allowances
+when dependencies fix APIs/typing. The native JSON alias and private typed
+target-shape constant preserve runtime checking without exemptions; historical
+evidence/rationale remain in [OBSERVATIONS.md](../OBSERVATIONS.md).
 
 ## Future comparison and open decisions
 

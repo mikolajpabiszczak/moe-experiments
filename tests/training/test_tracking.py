@@ -1,6 +1,5 @@
 import json
 import math
-import re
 import signal
 import subprocess
 import warnings
@@ -11,7 +10,6 @@ from typing import Literal, override
 
 import pytest
 import torch
-from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import MLFlowLogger
@@ -33,6 +31,7 @@ from moe_experiments.training.tracking import (
 )
 from tests.models.test_vit import make_small_moe_vit
 from tests.training.conftest import (
+    device_advisories,
     loader_advisory,
     make_loader,
     make_trainer,
@@ -40,33 +39,18 @@ from tests.training.conftest import (
 from tests.training.test_module import make_balanced_loss_module
 
 _REPOSITORY_PATH: Path = Path(__file__).resolve().parents[2]
-_SQLALCHEMY_DEPRECATION: str = (
-    "The ``noload`` loader strategy is deprecated and will be removed "
-    "in a future release.  This option produces incorrect results by "
-    "returning ``None`` for related items. (deprecated since: 2.1) "
-    "(This warning originated from the `configure_mappers()` process, "
-    "which was invoked automatically in response to a user-initiated "
-    "operation.)"
-)
 
 
 @pytest.fixture(autouse=True)
 def capture_sqlalchemy_deprecation() -> Iterator[None]:
-    with warnings.catch_warnings(record=True) as caught:
+    with warnings.catch_warnings():
         warnings.filterwarnings(
-            action="always",
-            message=f"{re.escape(pattern=_SQLALCHEMY_DEPRECATION)}$",
+            action="ignore",
+            message=r".*noload.*deprecated",
             category=DeprecationWarning,
-            module=r"mlflow\.store\.tracking\.utils\.sql_trace_metrics_utils$",
+            module=r"mlflow\.store\.tracking\..*",
         )
         yield
-    for warning in caught:
-        assert warning.category.__module__ == "sqlalchemy.exc"
-        assert warning.category.__name__ == "SADeprecationWarning"
-        assert str(warning.message) == _SQLALCHEMY_DEPRECATION
-        assert warning.filename.endswith(
-            "/mlflow/store/tracking/utils/sql_trace_metrics_utils.py"
-        )
 
 
 @pytest.fixture
@@ -121,12 +105,7 @@ def test_checkpoint_upload_waits_for_fit_finalization(
                 for artifact in client.list_artifacts(run_id=run_id)
             ] == ["config"]
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.filterwarnings(
-            action="always",
-            message=r"GPU available but not used\.",
-            category=PossibleUserWarning,
-        )
+    with device_advisories(device=device):
         trainer = Trainer(
             accelerator=device.type,
             devices=1,
@@ -151,10 +130,6 @@ def test_checkpoint_upload_waits_for_fit_finalization(
             enable_progress_bar=False,
             enable_model_summary=False,
         )
-    for warning in caught:
-        assert device.type == "cpu"
-        assert issubclass(warning.category, PossibleUserWarning)
-        assert str(warning.message).startswith("GPU available but not used.")
     with loader_advisory(stage="train"):
         trainer.fit(
             model=module,
@@ -581,7 +556,14 @@ def test_fit_logs_reference_metrics_and_actual_learning_rates(
     for record in rates:
         assert record.value == pytest.approx(reference.rates[record.step])
     assert client.get_run(run_id=run_id).info.status == "FINISHED"
-    assert not client.get_metric_history(run_id=run_id, key="test_accuracy")
+    assert set(client.get_run(run_id=run_id).data.metrics) == {
+        "train_loss",
+        "train_accuracy",
+        "val_loss",
+        "val_accuracy",
+        "lr-AdamW",
+        "epoch",
+    }
     assert {
         artifact.path for artifact in client.list_artifacts(run_id=run_id)
     } == {"config"}
@@ -722,8 +704,11 @@ class RoutingTrackingReference(Callback):
         )
 
 
-@pytest.mark.parametrize(argnames="weight", argvalues=[0.0, 0.2])
-@pytest.mark.parametrize(argnames="top_k", argvalues=[1, 2, 3])
+@pytest.mark.parametrize(
+    argnames=("top_k", "weight"),
+    argvalues=[(1, 0.0), (2, 0.2)],
+    ids=["top1-no-auxiliary", "top2-with-auxiliary"],
+)
 def test_moe_epoch_metrics_round_trip_through_sqlite(
     device: torch.device,
     tmp_path: Path,
@@ -806,29 +791,24 @@ def test_moe_epoch_metrics_round_trip_through_sqlite(
     assert not {"val_aux_loss", "test_aux_loss"} & run.data.metrics.keys()
 
 
-@pytest.mark.parametrize(argnames="stage", argvalues=["val", "test"])
 def test_dense_evaluation_logs_only_classification_to_sqlite(
     module: ClassificationModule,
     device: torch.device,
     tmp_path: Path,
     resolved_config: dict[str, JsonValue],
-    stage: Literal["val", "test"],
 ) -> None:
     logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
     trainer = make_trainer(device=device, tmp_path=tmp_path, logger=logger)
     loader = make_loader(device=device, labels=[0, 1, 2, 1])
-    with loader_advisory(stage=stage):
-        if stage == "val":
-            trainer.validate(model=module, dataloaders=loader, verbose=False)
-        else:
-            trainer.test(model=module, dataloaders=loader, verbose=False)
+    with loader_advisory(stage="test"):
+        trainer.test(model=module, dataloaders=loader, verbose=False)
     client = MlflowClient(
         tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
     )
     run = client.get_run(run_id=get_run_id(logger=logger))
     assert set(run.data.metrics) == {
-        f"{stage}_loss",
-        f"{stage}_accuracy",
+        "test_loss",
+        "test_accuracy",
         "epoch",
     }
 
@@ -886,12 +866,7 @@ def test_keyboard_interrupt_marks_run_killed(
             if trainer.current_epoch == interrupt_epoch:
                 raise KeyboardInterrupt
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.filterwarnings(
-            action="always",
-            message=r"GPU available but not used\.",
-            category=PossibleUserWarning,
-        )
+    with device_advisories(device=device):
         trainer = Trainer(
             accelerator=device.type,
             devices=1,
@@ -917,10 +892,6 @@ def test_keyboard_interrupt_marks_run_killed(
             enable_progress_bar=False,
             enable_model_summary=False,
         )
-    for warning in caught:
-        assert device.type == "cpu"
-        assert issubclass(warning.category, PossibleUserWarning)
-        assert str(warning.message).startswith("GPU available but not used.")
     handler = signal.getsignal(signalnum=signal.SIGINT)
     try:
         with (

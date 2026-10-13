@@ -1,10 +1,8 @@
 import hashlib
 import json
 import math
-import re
 import shutil
 import subprocess
-import warnings
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -12,7 +10,6 @@ from pathlib import Path
 import pytest
 import torch
 import yaml
-from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint
 from mlflow.entities import Metric
@@ -33,8 +30,7 @@ from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
-from tests.training.conftest import loader_advisory
-from tests.training.test_entrypoint import _MPS_DETERMINISM_WARNING
+from tests.training.conftest import device_advisories, loader_advisory
 from tests.training.test_tracking import (
     capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
 )
@@ -197,52 +193,6 @@ def test_inferred_dangling_symlink_fails_without_reservation(
     )
 
 
-def test_evaluation_scratch_preserves_repository_provenance(
-    source: SourceRun,
-    device: torch.device,
-    dataset_boundary: DatasetBoundary,
-) -> None:
-    # Regression: in-repository artifact scratch changed read-only git status.
-    arguments = [
-        "git",
-        "--no-pager",
-        "-C",
-        str(object=_ROOT),
-        "status",
-        "--porcelain",
-    ]
-    before = subprocess.run(
-        args=arguments, check=True, capture_output=True, text=True
-    ).stdout
-    observed: list[str] = []
-
-    def observe(
-        module: torch.nn.Module,
-        inputs: tuple[object, ...],
-        output: object,
-    ) -> None:
-        if isinstance(module, ViT):
-            status = subprocess.run(
-                args=arguments, check=True, capture_output=True, text=True
-            ).stdout
-            observed.append(status)
-            assert status == before
-
-    hook = torch.nn.modules.module.register_module_forward_hook(hook=observe)
-    try:
-        invoke(source=source, device=device)
-    finally:
-        hook.remove()
-    assert len(observed) == 3
-    assert dataset_boundary.calls == [False]
-    run_id = source.client.get_run(run_id=source.run_id).data.tags[
-        "evaluation_run_id"
-    ]
-    assert source.client.get_run(run_id=run_id).data.tags["git_dirty"] == (
-        "true" if before.strip() else "false"
-    )
-
-
 @dataclass
 class SourceRun:
     arguments: list[str]
@@ -265,6 +215,7 @@ def source(
         device=device,
         cifar_archive=cifar_archive,
         top_k=0,
+        train=False,
     )
 
 
@@ -274,6 +225,7 @@ def make_source(
     device: torch.device,
     cifar_archive: CifarArchive,
     top_k: int,
+    train: bool,
     label_smoothing: float = 0.0,
 ) -> SourceRun:
     shutil.copytree(
@@ -359,8 +311,6 @@ def make_source(
             min_lr=0.0001,
             aux_loss_weight=0.01 if top_k else 0.0,
         )
-        images = torch.randn(size=(3, 3, 32, 32), device=device)
-        targets = torch.zeros(size=(3,), dtype=torch.int64, device=device)
     training_logger = build_mlflow_logger(
         database_path=tmp_path / "tracking" / "mlflow.db",
         artifact_root=tmp_path / "artifacts",
@@ -370,51 +320,96 @@ def make_source(
         resolved_config=config.model_dump(mode="json"),
     )
     checkpoint = tmp_path / "checkpoints" / "best.ckpt"
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.filterwarnings(
-            action="always",
-            message=r"GPU available but not used\.",
-            category=PossibleUserWarning,
-        )
-        trainer = Trainer(
-            accelerator=device.type,
-            devices=1,
-            max_epochs=2,
-            default_root_dir=tmp_path,
-            num_sanity_val_steps=0,
-            logger=training_logger,
-            log_every_n_steps=1,
-            callbacks=[
-                ModelCheckpoint(
-                    dirpath=checkpoint.parent,
-                    filename="best",
-                    monitor="val_accuracy",
-                    mode="max",
-                    save_top_k=1,
-                    save_last=False,
-                    save_on_train_epoch_end=False,
-                    enable_version_counter=False,
-                    auto_insert_metric_name=False,
-                )
-            ],
-            enable_progress_bar=False,
-            enable_model_summary=False,
-        )
-    for warning in caught:
-        assert device.type == "cpu"
-        assert issubclass(warning.category, PossibleUserWarning)
-        assert str(warning.message).startswith("GPU available but not used.")
-    loader = DataLoader(
-        dataset=TensorDataset(images, targets),
-        batch_size=3,
-        shuffle=False,
-    )
-    with loader_advisory(stage="train"):
-        trainer.fit(
-            model=module, train_dataloaders=loader, val_dataloaders=loader
-        )
     run_id = training_logger.run_id
     assert isinstance(run_id, str)
+    if train:
+        images = torch.randn(size=(3, 3, 32, 32), device=device)
+        targets = torch.zeros(size=(3,), dtype=torch.int64, device=device)
+        with device_advisories(device=device):
+            trainer = Trainer(
+                accelerator=device.type,
+                devices=1,
+                max_epochs=2,
+                default_root_dir=tmp_path,
+                num_sanity_val_steps=0,
+                logger=training_logger,
+                log_every_n_steps=1,
+                callbacks=[
+                    ModelCheckpoint(
+                        dirpath=checkpoint.parent,
+                        filename="best",
+                        monitor="val_accuracy",
+                        mode="max",
+                        save_top_k=1,
+                        save_last=False,
+                        save_on_train_epoch_end=False,
+                        enable_version_counter=False,
+                        auto_insert_metric_name=False,
+                    )
+                ],
+                enable_progress_bar=False,
+                enable_model_summary=False,
+            )
+        loader = DataLoader(
+            dataset=TensorDataset(images, targets),
+            batch_size=3,
+            shuffle=False,
+        )
+        with loader_advisory(stage="train"):
+            trainer.fit(
+                model=module, train_dataloaders=loader, val_dataloaders=loader
+            )
+    else:
+        checkpoint.parent.mkdir()
+        score = torch.tensor(data=1.0, device=device)
+        original = str(object=checkpoint)
+        # Preflight reads only the optimizer/scheduler entries' presence.
+        # Native full checkpoints are covered by the real-fit cases.
+        torch.save(
+            obj={
+                "epoch": 0,
+                "global_step": 1,
+                "state_dict": module.state_dict(),
+                "optimizer_states": [{}],
+                "lr_schedulers": [{}],
+                "callbacks": {
+                    "ModelCheckpoint": {
+                        "monitor": "val_accuracy",
+                        "best_model_path": original,
+                        "best_model_score": score,
+                        "best_k_models": {original: score},
+                    }
+                },
+            },
+            f=checkpoint,
+        )
+        client = training_logger.experiment
+        client.log_artifact(
+            run_id=run_id,
+            local_path=original,
+            artifact_path="best",
+        )
+        client.log_dict(
+            run_id=run_id,
+            dictionary={
+                "original_filename": checkpoint.name,
+                "score": 1.0,
+                "Checkpoint": {
+                    "monitor": "val_accuracy",
+                    "mode": "max",
+                    "save_last": False,
+                    "save_top_k": 1,
+                    "save_weights_only": False,
+                    "_every_n_train_steps": 0,
+                },
+            },
+            artifact_file="best/metadata.yaml",
+        )
+        for step in range(2):
+            client.log_metric(
+                run_id=run_id, key="val_accuracy", value=1.0, step=step
+            )
+        training_logger.finalize(status="success")
     output = tmp_path / "results" / "test.json"
     return SourceRun(
         arguments=[
@@ -448,69 +443,14 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
     previous = torch.are_deterministic_algorithms_enabled()
     warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
     benchmark = torch.backends.cudnn.benchmark
-    deprecation = (
-        "`isinstance(treespec, LeafSpec)` is deprecated, use "
-        "`isinstance(treespec, TreeSpec) and treespec.is_leaf()` instead."
-    )
     try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.filterwarnings(
-                action="always",
-                message=r"GPU available but not used\.",
-                category=PossibleUserWarning,
-            )
-            warnings.filterwarnings(
-                action="always",
-                message="The 'test_dataloader' does not have many workers",
-                category=PossibleUserWarning,
-            )
-            if device.type == "mps":
-                warnings.filterwarnings(
-                    action="always",
-                    message=_MPS_DETERMINISM_WARNING,
-                    category=UserWarning,
-                    module=r"^moe_experiments\.models\.moe$",
-                )
-            warnings.filterwarnings(
-                action="always",
-                message=f"{re.escape(pattern=deprecation)}$",
-                category=FutureWarning,
-                module=(
-                    r"(lightning\.pytorch\.utilities\._pytree"
-                    r"|torch\.utils\._pytree)$"
-                ),
-            )
+        with (
+            device_advisories(
+                device=device, allow_mps_determinism_warnings=True
+            ),
+            loader_advisory(stage="test"),
+        ):
             result = CliRunner().invoke(app=app, args=source.arguments)
-        for warning in caught:
-            if issubclass(warning.category, FutureWarning):
-                assert str(warning.message) == deprecation
-                assert warning.filename.endswith(
-                    (
-                        "/lightning/pytorch/utilities/_pytree.py",
-                        "/torch/utils/_pytree.py",
-                    )
-                )
-            elif warning.category is UserWarning:
-                assert device.type == "mps"
-                match = re.fullmatch(
-                    pattern=_MPS_DETERMINISM_WARNING,
-                    string=str(warning.message),
-                )
-                assert match is not None
-                assert match.group(1) == "index_put_with_accumulate_mps"
-                assert warning.filename.endswith(
-                    "/moe_experiments/models/moe.py"
-                )
-            else:
-                assert issubclass(warning.category, PossibleUserWarning)
-                if str(warning.message).startswith(
-                    "GPU available but not used."
-                ):
-                    assert device.type == "cpu"
-                else:
-                    assert str(warning.message).startswith(
-                        "The 'test_dataloader' does not have many workers"
-                    )
         if result.exception is not None:
             raise result.exception
         assert result.exit_code == 0, result.output
@@ -519,8 +459,11 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
         torch.backends.cudnn.benchmark = benchmark
 
 
-@pytest.mark.parametrize("top_k", [0, 1, 2], ids=["dense", "top1", "top2"])
-@pytest.mark.parametrize(argnames="smoothing", argvalues=[None, 0.1])
+@pytest.mark.parametrize(
+    argnames=("top_k", "smoothing"),
+    argvalues=[(0, None), (2, 0.1)],
+    ids=["dense-legacy", "top2-nondefault"],
+)
 def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     tmp_path: Path,
     device: torch.device,
@@ -534,6 +477,7 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
         device=device,
         cifar_archive=cifar_archive,
         top_k=top_k,
+        train=True,
         label_smoothing=smoothing if smoothing is not None else 0.0,
     )
     if smoothing is None:
@@ -575,6 +519,17 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     )
     owners: list[ClassificationModule] = []
     batches: list[int] = []
+    git_arguments = [
+        "git",
+        "--no-pager",
+        "-C",
+        str(object=_ROOT),
+        "status",
+        "--porcelain",
+    ]
+    git_before = subprocess.run(
+        args=git_arguments, check=True, capture_output=True, text=True
+    ).stdout
 
     def register(
         module: torch.nn.Module,
@@ -613,6 +568,11 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
                 actual=images[0], expected=(pixels - mean) / std
             )
         if owners and module is owners[0].model.head:
+            # Regression: artifact scratch must not change repository status.
+            git_during = subprocess.run(
+                args=git_arguments, check=True, capture_output=True, text=True
+            ).stdout
+            assert git_during == git_before
             assert isinstance(output, torch.Tensor)
             assert output.shape[1] == 100
             assert not torch.is_grad_enabled()
@@ -719,7 +679,9 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     assert evaluation.data.tags["source_run_id"] == source.run_id
     assert parent.data.tags["evaluation_run_id"] == evaluation_id
     assert evaluation.data.tags["git_commit"] == parent.data.tags["git_commit"]
-    assert evaluation.data.tags["git_dirty"] in ("true", "false")
+    assert evaluation.data.tags["git_dirty"] == (
+        "true" if git_before.strip() else "false"
+    )
     assert not any(key.startswith("test_") for key in parent.data.metrics)
     for key, value in expected.items():
         assert evaluation.data.metrics[key] == pytest.approx(expected=value)
@@ -809,6 +771,53 @@ def test_duplicate_validation_steps_cannot_replace_a_missing_epoch(
 
 
 @pytest.mark.parametrize(
+    argnames="invalid",
+    argvalues=["existing-output", "symlink-output", "output-suffix"],
+)
+def test_invalid_output_fails_before_tracking_access(
+    tmp_path: Path, invalid: str
+) -> None:
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    database = tmp_path / "tracking" / "mlflow.db"
+    root = tmp_path / "data"
+    repository = tmp_path / "repository"
+    output = tmp_path / "test.json"
+    target = tmp_path / "missing.json"
+    if invalid == "existing-output":
+        output.write_text(data="preserve", encoding="utf-8")
+    elif invalid == "symlink-output":
+        output.symlink_to(target=target)
+    else:
+        output = tmp_path / "result.txt"
+
+    exception = ValueError if invalid == "output-suffix" else FileExistsError
+    message = (
+        "must end in .json" if invalid == "output-suffix" else "already exists"
+    )
+    with pytest.raises(expected_exception=exception, match=message):
+        evaluation.evaluate(
+            tracking_database=database,
+            run_id="unused",
+            checkpoint_artifact="best/best.ckpt",
+            root=root,
+            repository=repository,
+            output=output,
+        )
+
+    assert not database.parent.exists()
+    assert not root.exists()
+    assert not repository.exists()
+    assert not target.exists()
+    if invalid == "existing-output":
+        assert output.read_text(encoding="utf-8") == "preserve"
+    elif invalid == "symlink-output":
+        assert output.is_symlink()
+        assert output.readlink() == target
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         "failed",
@@ -820,9 +829,6 @@ def test_duplicate_validation_steps_cannot_replace_a_missing_epoch(
         "score",
         "epoch",
         "config",
-        "existing-output",
-        "symlink-output",
-        "output-suffix",
         "cardinality",
     ],
 )
@@ -881,23 +887,11 @@ def test_preflight_rejects_invalid_inputs_without_reservation_or_inference(
             dictionary=config.model_dump(mode="json"),
             artifact_file="config/resolved.json",
         )
-    elif invalid in ("existing-output", "symlink-output"):
-        source.output.parent.mkdir()
-        if invalid == "existing-output":
-            source.output.write_text(data="preserve", encoding="utf-8")
-        else:
-            source.output.symlink_to(target=tmp_path / "missing.json")
-    elif invalid == "output-suffix":
-        source.arguments[source.arguments.index("--output") + 1] = str(
-            object=tmp_path / "result.txt"
-        )
     else:
         dataset_boundary.sizes[False] = 9999
     exception: type[Exception] = {
         "missing-artifact": MlflowException,
         "config": RuntimeError,
-        "existing-output": FileExistsError,
-        "symlink-output": FileExistsError,
     }.get(invalid, ValueError)
     with pytest.raises(expected_exception=exception):
         invoke(source=source, device=device)
@@ -916,12 +910,7 @@ def test_preflight_rejects_invalid_inputs_without_reservation_or_inference(
     assert dataset_boundary.calls == (
         [False] if invalid == "cardinality" else []
     )
-    if invalid == "existing-output":
-        assert source.output.read_text(encoding="utf-8") == "preserve"
-    elif invalid == "symlink-output":
-        assert source.output.is_symlink()
-    else:
-        assert not source.output.exists()
+    assert not source.output.exists()
 
 
 def test_post_reservation_write_failure_stays_failed_and_cannot_retry(
@@ -961,12 +950,17 @@ def test_post_reservation_write_failure_stays_failed_and_cannot_retry(
 
 
 def test_missing_tracking_database_is_not_created(
-    source: SourceRun, tmp_path: Path, device: torch.device
+    tmp_path: Path,
 ) -> None:
+    evaluation = import_module(name="moe_experiments.training.evaluate")
     database = tmp_path / "absent" / "mlflow.db"
-    source.arguments[source.arguments.index("--tracking-database") + 1] = str(
-        object=database
-    )
     with pytest.raises(expected_exception=FileNotFoundError):
-        invoke(source=source, device=device)
+        evaluation.evaluate(
+            tracking_database=database,
+            run_id="unused",
+            checkpoint_artifact="best/best.ckpt",
+            root=tmp_path / "data",
+            repository=_ROOT,
+            output=tmp_path / "test.json",
+        )
     assert not database.parent.exists()

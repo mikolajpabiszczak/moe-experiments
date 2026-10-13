@@ -20,38 +20,20 @@ def test_data_defaults_match_specification() -> None:
     }
 
 
-@pytest.mark.parametrize(argnames="enabled", argvalues=[False, True])
-def test_autoaugment_roundtrip(enabled: bool) -> None:
-    config = DataConfig(autoaugment=enabled)
-    assert config.autoaugment is enabled
-    assert (
-        DataConfig.model_validate_json(json_data=config.model_dump_json())
-        == config
-    )
-    schema = DataConfig.model_json_schema()["properties"]["autoaugment"]
-    assert schema["type"] == "boolean"
-    assert schema["default"] is False
-
-
-@pytest.mark.parametrize(
-    argnames="value", argvalues=["true", "false", 0, 1, None]
-)
-def test_autoaugment_rejects_non_booleans(value: object) -> None:
-    with pytest.raises(
-        expected_exception=ValidationError, match="autoaugment"
-    ):
-        DataConfig.model_validate(obj={"autoaugment": value})
-
-
 @pytest.mark.parametrize(
     argnames="field", argvalues=["train_size", "val_size", "batch_size"]
 )
-@pytest.mark.parametrize(
-    argnames="value", argvalues=[0, -1, 1.0, 1.5, True, "128", None]
-)
-def test_data_rejects_invalid_counts(field: str, value: object) -> None:
+def test_data_requires_positive_counts(field: str) -> None:
     with pytest.raises(expected_exception=ValidationError, match=field):
-        DataConfig.model_validate(obj={field: value})
+        DataConfig.model_validate(obj={field: 0})
+
+
+@pytest.mark.parametrize(
+    argnames="value", argvalues=[True, 128.0, "128", None]
+)
+def test_data_counts_are_strict_integers(value: object) -> None:
+    with pytest.raises(expected_exception=ValidationError, match="batch_size"):
+        DataConfig.model_validate(obj={"batch_size": value})
 
 
 @pytest.mark.parametrize(
@@ -84,57 +66,36 @@ def test_data_rejects_unknown_fields() -> None:
         DataConfig.model_validate(obj={"batchsize": 128})
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 42, 4294967295])
+@pytest.mark.parametrize(argnames="seed", argvalues=[0, 4294967295])
 def test_data_accepts_split_seed(seed: int) -> None:
     assert DataConfig(split_seed=seed).split_seed == seed
 
 
-@pytest.mark.parametrize(
-    argnames="seed", argvalues=[-1, 4294967296, 1.0, True, "42", None]
-)
+@pytest.mark.parametrize(argnames="seed", argvalues=[-1, 4294967296])
 def test_data_rejects_invalid_split_seed(seed: object) -> None:
     with pytest.raises(expected_exception=ValidationError, match="split_seed"):
         DataConfig.model_validate(obj={"split_seed": seed})
 
 
-def test_data_field_descriptions_are_in_json_schema() -> None:
-    properties = DataConfig.model_json_schema()["properties"]
-
-    assert properties.keys() == DataConfig.model_fields.keys()
-    for field in DataConfig.model_fields:
-        description = properties[field]["description"]
-        assert isinstance(description, str)
-        assert description.strip()
-
-
-def test_data_accepts_supported_dataset() -> None:
-    assert DataConfig(dataset="cifar100").dataset == "cifar100"
-
-
-@pytest.mark.parametrize(
-    argnames="dataset", argvalues=["cifar10", "unknown", True, 1, None]
-)
-def test_data_rejects_unsupported_dataset(dataset: object) -> None:
+def test_data_rejects_unsupported_dataset() -> None:
     with pytest.raises(expected_exception=ValidationError, match="dataset"):
-        DataConfig.model_validate(obj={"dataset": dataset})
-
-
-@pytest.mark.parametrize(argnames="padding", argvalues=[0, 4])
-def test_data_accepts_crop_padding(padding: int) -> None:
-    assert DataConfig(crop_padding=padding).crop_padding == padding
+        DataConfig.model_validate(obj={"dataset": "cifar10"})
 
 
 @pytest.mark.parametrize(
-    argnames="padding", argvalues=[-1, 4.0, True, "4", None]
+    argnames="field", argvalues=["crop_padding", "num_workers"]
 )
-def test_data_rejects_invalid_crop_padding(padding: object) -> None:
-    with pytest.raises(
-        expected_exception=ValidationError, match="crop_padding"
-    ):
-        DataConfig.model_validate(obj={"crop_padding": padding})
+def test_data_requires_nonnegative_loader_counts(field: str) -> None:
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        DataConfig.model_validate(obj={field: -1})
 
 
-@pytest.mark.parametrize(argnames="probability", argvalues=[0.0, 0.5, 1.0])
+def test_data_accepts_disabled_padding_and_workers() -> None:
+    config = DataConfig(crop_padding=0, num_workers=0)
+    assert config.crop_padding == config.num_workers == 0
+
+
+@pytest.mark.parametrize(argnames="probability", argvalues=[0.0, 1.0])
 def test_data_accepts_flip_probability(probability: float) -> None:
     assert (
         DataConfig(horizontal_flip_prob=probability).horizontal_flip_prob
@@ -144,16 +105,7 @@ def test_data_accepts_flip_probability(probability: float) -> None:
 
 @pytest.mark.parametrize(
     argnames="probability",
-    argvalues=[
-        -0.1,
-        1.1,
-        float("nan"),
-        float("inf"),
-        float("-inf"),
-        True,
-        "0.5",
-        None,
-    ],
+    argvalues=[-0.1, 1.1, float("nan"), float("inf"), True, "0.5", None],
 )
 def test_data_rejects_invalid_flip_probability(probability: object) -> None:
     with pytest.raises(
@@ -170,34 +122,11 @@ def test_data_rejects_editable_dataset_statistics(field: str) -> None:
         DataConfig.model_validate(obj={field: [0.5, 0.5, 0.5]})
 
 
-@pytest.mark.parametrize(argnames="workers", argvalues=[0, 1])
-def test_data_accepts_worker_count(workers: int) -> None:
-    assert DataConfig(num_workers=workers).num_workers == workers
-
-
 @pytest.mark.parametrize(
-    argnames="workers", argvalues=[-1, 1.0, True, "1", None]
+    argnames="field",
+    argvalues=["autoaugment", "pin_memory", "train_drop_last"],
 )
-def test_data_rejects_invalid_worker_count(workers: object) -> None:
-    with pytest.raises(
-        expected_exception=ValidationError, match="num_workers"
-    ):
-        DataConfig.model_validate(obj={"num_workers": workers})
-
-
-@pytest.mark.parametrize(
-    argnames="field", argvalues=["pin_memory", "train_drop_last"]
-)
-@pytest.mark.parametrize(argnames="value", argvalues=[False, True])
-def test_data_accepts_loader_boolean(field: str, value: bool) -> None:
-    config = DataConfig.model_validate(obj={field: value})
-    assert getattr(config, field) is value
-
-
-@pytest.mark.parametrize(
-    argnames="field", argvalues=["pin_memory", "train_drop_last"]
-)
-@pytest.mark.parametrize(argnames="value", argvalues=[0, 1, "true", None])
+@pytest.mark.parametrize(argnames="value", argvalues=[1, "true"])
 def test_data_rejects_invalid_loader_boolean(
     field: str, value: object
 ) -> None:

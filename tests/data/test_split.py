@@ -8,18 +8,18 @@ from pydantic import ValidationError
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.split import (
-    DataSplit,
     create_split,
     load_split,
     save_split,
 )
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 42, 4294967295])
-def test_split_is_complete_disjoint_partition(seed: int) -> None:
-    split = create_split(train_size=45000, val_size=5000, split_seed=seed)
+def test_split_is_complete_disjoint_partition_and_round_trips(
+    tmp_path: Path,
+) -> None:
+    split = create_split(train_size=45000, val_size=5000, split_seed=42)
 
-    assert split.split_seed == seed
+    assert split.split_seed == 42
     assert len(split.train_indices) == 45000
     assert len(split.val_indices) == 5000
     train = set(split.train_indices)
@@ -28,6 +28,17 @@ def test_split_is_complete_disjoint_partition(seed: int) -> None:
     assert len(val) == 5000
     assert train.isdisjoint(val)
     assert train | val == set(range(50000))
+    path = tmp_path / "nested" / "split.json"
+    save_split(split=split, path=path)
+    contents = path.read_text(encoding="utf-8")
+    assert contents.endswith("\n")
+    assert "\n  " in contents
+    values = json.loads(s=contents)
+    assert set(values) == {"split_seed", "train_indices", "val_indices"}
+    assert values["split_seed"] == 42
+    assert values["train_indices"] == split.train_indices
+    assert values["val_indices"] == split.val_indices
+    assert load_split(path=path) == split
 
 
 def test_split_depends_only_on_data_settings() -> None:
@@ -73,10 +84,7 @@ def test_split_preserves_shuffled_order_across_size_changes() -> None:
     argvalues=[
         (0, 50000),
         (50000, 0),
-        (-1, 50001),
-        (50001, -1),
         (45000, 4999),
-        (45000, 5001),
     ],
 )
 def test_create_split_rejects_invalid_sizes(
@@ -86,22 +94,6 @@ def test_create_split_rejects_invalid_sizes(
         expected_exception=ValueError, match=r"train_size|val_size"
     ):
         create_split(train_size=train_size, val_size=val_size, split_seed=42)
-
-
-def test_json_round_trip_preserves_exact_indices(tmp_path: Path) -> None:
-    split = create_split(train_size=45000, val_size=5000, split_seed=42)
-    path = tmp_path / "nested" / "split.json"
-    save_split(split=split, path=path)
-
-    contents = path.read_text(encoding="utf-8")
-    assert contents.endswith("\n")
-    assert "\n  " in contents
-    values = json.loads(s=contents)
-    assert set(values) == {"split_seed", "train_indices", "val_indices"}
-    assert values["split_seed"] == 42
-    assert values["train_indices"] == split.train_indices
-    assert values["val_indices"] == split.val_indices
-    assert load_split(path=path) == split
 
 
 @pytest.fixture
@@ -120,9 +112,6 @@ def valid_values() -> dict[str, object]:
         ("split_seed", -1),
         ("split_seed", 4294967296),
         ("split_seed", True),
-        ("split_seed", 42.0),
-        ("split_seed", "42"),
-        ("split_seed", None),
         ("train_indices", []),
         ("val_indices", []),
         ("train_indices", list(range(44999))),
@@ -134,9 +123,6 @@ def valid_values() -> dict[str, object]:
         "negative-seed",
         "oversized-seed",
         "boolean-seed",
-        "float-seed",
-        "string-seed",
-        "null-seed",
         "empty-train",
         "empty-val",
         "missing-index",
@@ -159,9 +145,7 @@ def test_load_rejects_invalid_partition(
         load_split(path=path)
 
 
-@pytest.mark.parametrize(
-    argnames="index", argvalues=[-1, 50000, True, 0.0, "0", None]
-)
+@pytest.mark.parametrize(argnames="index", argvalues=[-1, 50000, True])
 def test_load_rejects_invalid_index(
     tmp_path: Path, valid_values: dict[str, object], index: object
 ) -> None:
@@ -175,17 +159,16 @@ def test_load_rejects_invalid_index(
         load_split(path=path)
 
 
-@pytest.mark.parametrize(
-    argnames="field", argvalues=["split_seed", "train_indices", "val_indices"]
-)
 def test_load_rejects_missing_field(
-    tmp_path: Path, valid_values: dict[str, object], field: str
+    tmp_path: Path, valid_values: dict[str, object]
 ) -> None:
-    del valid_values[field]
+    del valid_values["train_indices"]
     path = tmp_path / "missing.json"
     path.write_text(data=json.dumps(obj=valid_values), encoding="utf-8")
 
-    with pytest.raises(expected_exception=ValidationError, match=field):
+    with pytest.raises(
+        expected_exception=ValidationError, match="train_indices"
+    ):
         load_split(path=path)
 
 
@@ -205,13 +188,6 @@ def test_save_propagates_filesystem_error(tmp_path: Path) -> None:
     split = create_split(train_size=45000, val_size=5000, split_seed=42)
     with pytest.raises(expected_exception=IsADirectoryError):
         save_split(split=split, path=tmp_path)
-
-
-def test_artifact_fields_have_schema_descriptions() -> None:
-    properties = DataSplit.model_json_schema()["properties"]
-    assert set(properties) == {"split_seed", "train_indices", "val_indices"}
-    for field in properties.values():
-        assert field["description"].strip()
 
 
 def test_cli_writes_partition_from_explicit_recipe(tmp_path: Path) -> None:

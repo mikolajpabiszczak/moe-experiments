@@ -50,6 +50,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 - **Consequence:** Depend on and import only `lightning`.
 
 ### 2026-09-30 · Implementation · Tensor shapes: jaxtyping, checked only in tests
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for separate shape-test requirements; test-only instrumentation remains.
 - **Context:** S0.1 planning.
 - **Observation:** Tensor arguments and return values are annotated with
   jaxtyping; beartype checks them only when tests run, via jaxtyping's pytest
@@ -77,6 +79,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   artifacts go in gitignored top-level directories (owner preference).
 
 ### 2026-09-30 · Implementation · Tests first, with approved tests fixed
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for test design and approved consolidation; approval gates remain.
 - **Context:** S0.1 planning.
 - **Observation:** Tests are listed at the Plan gate, written first and shown
   failing; approved tests may not be changed without asking. Tests favour
@@ -529,6 +533,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   and failing quality checks, not an artificial failing runtime test.
 
 ### 2026-10-05 · Implementation · Default pytest source coverage
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for routine verification commands; pytest coverage defaults remain unchanged.
 - **Context:** Approved amendment to standalone code-quality maintenance.
 - **Observation:** The owner requested pytest-cov and a terminal report with
   uncovered lines on every pytest run. Measure statement coverage of the
@@ -913,6 +919,8 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
   limits, not dataset size. Preserve the same tail policy for every variant.
 
 ### 2026-10-06 · Library · Trainer teardown moves the module to CPU
+- **Superseded by:** [Risk-based testing policy](#2026-10-13--implementation--risk-based-testing-policy)
+  for the learning-test criterion only; the teardown device warning remains.
 - **Context:** S4.4 post-training learning check on MPS.
 - **Observation:** The single-device strategy tears down by moving the
   LightningModule to CPU. Direct post-fit inference with tensors still on MPS
@@ -1692,3 +1700,229 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Distinguish PR provenance from step provenance in the
   specification and plan. The earlier eight-file comparison is scoped to
   S8.6; it does not imply eight recipes predated this PR. No recipe changed.
+
+### 2026-10-13 · Implementation · Risk-based testing policy
+- **Context:** Owner-approved documentation-only maintenance following a
+  read-only review of the testing strategy.
+- **Observation:** Tests should justify a distinct plausible repository bug,
+  not a coverage percentage or test count. Component correctness, learning
+  capability and integration behavior need different evidence. Boundary
+  doubles and separate shipped-recipe conformance checks are permitted under
+  the planning rules; separate shape tests and repeated validation matrices
+  are not mandatory.
+- **Evidence / reasoning:** Review found repeated framework checks, training
+  fixtures used for preflight path failures, and a learning test with only
+  class-zero targets. That loss can decrease by adjusting a classifier bias
+  without learning an input-dependent relationship. Strong MoE references,
+  gradients, data isolation and artifact checks remain valuable. This was
+  static evidence, not a runtime benchmark or a new test result.
+- **Consequence:** [AGENTS.md](AGENTS.md#testing) owns test mechanics;
+  [the specification](docs/experiment_spec.md#verification-requirements) owns
+  required experiment behaviors. Learning tests must establish input-dependent
+  multi-class fitting with loss and accuracy criteria approved in their own
+  step. Routine targeted commands use `--no-cov`; existing pytest defaults,
+  backend exceptions and type-check allowances remain unchanged. Historical
+  records are preserved. No tests have been pruned or replaced, and no source
+  or tool configuration changed; suite cleanup needs separate approval.
+
+### 2026-10-13 · Implementation · Consolidate configuration tests
+- **Context:** Approved configuration-and-recipe maintenance, the first part
+  of test-suite cleanup under the revised risk-based policy.
+- **Observation:** Configuration checks decreased from 528 to 262 collected
+  cases and from 1,636 to 1,258 lines, including 25 new recipe-conformance
+  cases. Removed schema-description/layout checks, arithmetic-only effective
+  batch-size checks and repeated validation permutations. Retained defaults,
+  per-field boundaries, representative strictness, cross-field constraints,
+  nested validation and YAML-specific errors.
+- **Evidence / reasoning:** The original 528 cases passed before editing.
+  All 262 consolidated cases pass without coverage. Nondefault YAML inputs
+  independently specify expected resolved values; dense/MoE round-trips and
+  omitted AutoAugment/smoothing defaults remain checked. Shipped-recipe tests
+  compare shared settings within the original and AA families and verify
+  declared expert layouts and specification-derived FFN weight budgets.
+  Four temporary recipe perturbations were rejected: a mismatched seed, an
+  AA optimizer mismatch, a changed expert width and a shared dense FFN budget
+  change. Real recipes were not edited. Repository Ruff lint/format and ty
+  checks pass; all 891 remaining tests collect without executing training.
+- **Consequence:** Recipe conformance now checks actual shipped YAML, not
+  variants reconstructed inside tests. CPU configuration tests need no
+  accelerator, model construction or dependency substitutes. No production
+  code, dependencies or pytest defaults changed. Numerical/component and
+  training/integration cleanup, including balanced learning checks, remain
+  separate steps; this is not evidence that those changes are complete.
+
+### 2026-10-13 · Implementation · Consolidate model component tests
+- **Context:** Approved model/component maintenance after committing the
+  configuration cleanup. Production code and training/integration cleanup
+  are outside this step.
+- **Observation:** Model tests decreased from 287 to 134 collected cases and
+  from 4,314 to 3,593 lines, including the unchanged parameter-count tests.
+  Shape assertions now accompany behavioral checks; repeated seeds and
+  higher-level repetitions of component matrices were reduced. ExpertBank
+  tests cover container registration, configuration, independence and mode
+  propagation rather than another DenseFFN conformance suite.
+- **Evidence / reasoning:** All 287 original component cases passed on CPU
+  before editing. All 134 consolidated component cases and 262 configuration
+  cases pass on CPU without coverage. A selected 24-case MPS run passes
+  attention/patch references, CLS scale, FFN dropout, routing gradients,
+  capped/uncapped dispatch, capacity ties, separate task/auxiliary gradients,
+  pre-normalization and ViT wiring. The top-1 reference delegates to the
+  independent Python top-k dispatch reference; neither calls MoEFFN dispatch.
+  Hand-calculated edge cases remain separate. All 738 tests collect.
+- **Consequence:** One FFN annotation-hook smoke check remains. The six
+  production rank regressions run in one uninstrumented subprocess, now also
+  checking mismatched token shapes through the production ValueError. FFN
+  dropout uses the hand-derived output set {0, 1, 1 + 4*GELU(1)} for controlled
+  scalar weights and bias, not replayed masks. Embedding dropout checks
+  zero-or-scaled assembled tokens; fully dropped Transformer branches must
+  preserve the residual. CLS initialization checks 4,096 values for mean
+  within 10% of configured scale and standard deviation within 10%, plus
+  zero positions and retained seed reproducibility. Repository Ruff
+  lint/format and ty checks pass. No mocks, production changes, dependency
+  changes, warning-filter changes or downloads were introduced. Full-suite
+  execution and CUDA verification were not performed; integration cleanup
+  and balanced input-dependent learning checks still need their own step.
+
+### 2026-10-13 · Implementation · Consolidate training contracts
+- **Context:** Approved training-core cleanup, split from CLI/tracking/final
+  evaluation maintenance to keep the changes reviewable. The synthetic
+  learning recipe was recorded in the specification before implementation.
+- **Observation:** Changed test modules decreased from 116 to 26 cases:
+  loss 50 to 4, module 60 to 16, optimization still 6. Including the shared
+  fixture, these Python files decreased from 1,184 to 980 lines. Removed
+  repeated scalar/smoothing matrices, internal metric-state assertions and
+  duplicate fits. Retained actual metric weighting/isolation/reset,
+  optimizer coverage, update scheduling, accumulation tails and clipping.
+- **Evidence / reasoning:** The 136-case CPU baseline, including unchanged
+  scheduler tests and a real local-tracking smoke, passed before editing.
+  The corresponding 46-case selection now passes; 17 selected MPS cases
+  pass. Both selections include dense/MoE learning with exactly 40 updates,
+  final classification loss at most 25% of initial loss and at least 95%
+  accuracy on reordered balanced examples. The six-example accuracy
+  threshold requires all six correct. A constant predictor's best accuracy
+  was checked as one-third. Capacity equals the token count, isolating
+  learnability from overflow already protected by component tests.
+- **Consequence:** Parameter movement and single-class loss reduction are
+  no longer treated as learning evidence. The first learning-test run
+  stopped at Lightning's eval-mode advisory after the initial measurement;
+  restoring training mode before fit fixed setup without weakening criteria
+  or adding a suppression. Known shared warnings are narrowly allowed
+  without requiring their occurrence, full prose or source filenames.
+  Probes confirmed unrelated UserWarning, PossibleUserWarning and
+  FutureWarning still raise, including an unknown future warning from an
+  allowed dependency module. The frozen-objective fixture now uses a valid
+  zero minimum LR rather than one above its negligible base LR.
+  Ruff lint/format and ty pass; all 648 tests collect. No production code,
+  dependencies, mocks, downloads or numbered-plan status changed. Full-suite
+  execution and CUDA verification were not performed. CLI/tracking/final
+  evaluation fixture and warning cleanup remain separately approved work.
+
+### 2026-10-13 · Implementation · Consolidate CLI and tracking contracts
+- **Context:** Approved integration maintenance, with final-evaluation
+  fixture redesign deferred to a separate step. Evaluation changes only
+  adapt existing warning handling to the shared test helpers.
+- **Observation:** CLI cases decreased from 28 to 14 and tracking cases
+  from 25 to 20. The four changed Python files decreased from 3,132 to
+  2,937 lines. One dense CLI fit uses AutoAugment and smoothing 0.1; one
+  MoE fit uses top-2. Progress/model-summary checks reuse the dense fit.
+  Four dense checkpoint-selection trajectories and one top-2 later-tie
+  case replace twelve fits without removing a distinct trajectory.
+- **Evidence / reasoning:** The 58-case CPU baseline, including a full
+  top-2 final evaluation and pipeline consumers, passed before editing.
+  The corresponding 39-case selection passed afterward, then the full
+  CPU suite passed all 629 cases without coverage. Seven selected MPS
+  cases passed: dense/MoE CLI training, dense exact replay, top-2 checkpoint
+  tie selection, top-1/top-2 SQLite metric aggregation and interruption
+  after a completed epoch. SQLite references retain hand-calculated
+  token-weighted means and summed counts across unequal batches, layers,
+  epochs and stages, with zero and nonzero auxiliary weights.
+- **Consequence:** CLI smoothing forwarding is checked through a public
+  training step against PyTorch, rather than repeating the loss derivation.
+  Dense validation metric-key checks reuse the existing fit; the separate
+  test-stage check remains. Upload timing, configuration/provenance,
+  initialization cleanup, storage failures and both interrupt timings
+  remain protected. Local device/loader/deprecation filters no longer
+  require warning occurrence, full prose or source filenames. Probes
+  allowed seven known warnings and rejected twelve unrelated/out-of-scope
+  warnings, with filters restored. Ruff lint/format and ty pass. No
+  production code, dependencies, new test doubles, external downloads or
+  numbered-plan status changed. CUDA and MoE MPS exact replay were not
+  executed; the existing exact-replay limitation remains explicit.
+  Evaluation fixtures and repeated full-cardinality checks still need
+  their separately approved cleanup.
+
+### 2026-10-13 · Implementation · Prepare evaluation inputs without fitting
+- **Context:** Approved evaluation cleanup after CLI/tracking maintenance
+  commit `86792cd`. The prepared checkpoint/MLflow input boundary was
+  explicitly approved; production code and data fixtures remain unchanged.
+- **Observation:** Evaluation cases decreased from 26 to 21. Source fits
+  decreased from 26 to two: dense with omitted legacy configuration fields
+  and top-2 MoE with saved AutoAugment/smoothing enabled. The evaluation
+  module grew from 904 to 939 lines to construct explicit prepared artifact
+  inputs instead of training for validation. Three full test traversals
+  remain: two successful evaluations and the post-reservation write race.
+- **Evidence / reasoning:** All 30 evaluation/pipeline baseline cases passed
+  in 121.19 seconds; the corresponding reduced 25-case selection passed in
+  57.70 seconds. These are observed runs, not a performance benchmark.
+  The final full CPU suite passed all 624 cases without coverage. Both
+  retained native-checkpoint evaluations passed on MPS, genuinely iterating
+  10,000 examples in batches of 4,096, 4,096 and 1,808. Exact selected weights,
+  independent classification/router references, hashes, artifact contents,
+  parent/child lifecycle and once-only rejection remain verified. Pylance
+  confirmed both callers accept the explicit source-factory `train` flag;
+  Ruff lint/format and ty pass.
+- **Consequence:** Non-training cases use real model tensors and temporary
+  SQLite/artifact storage, with prepared selection metadata/history and
+  inert optimizer/scheduler placeholders. These inputs do not establish
+  native training-state authenticity; the two real-fit evaluation cases
+  and CLI/tracking tests cover native checkpoint production. No model,
+  inference, loss, sample counter or Trainer implementation is replaced.
+  The missing-database case needs no source fixture. Repository-scratch
+  status and exact dirty-tag checks now run inside both successful
+  evaluations. All thirteen distinct preflight failures, duplicate-history
+  protection and path/symlink/output-preservation regressions remain.
+  The write race still reaches exclusive output creation after full
+  inference; an earlier inference failure would not prove that contract.
+  No production/dependency changes, external downloads, new suppressions
+  or numbered-plan status updates were made. CUDA was not executed;
+  data/pipeline pruning remains outside this step.
+
+### 2026-10-13 · Implementation · Consolidate data correctness contracts
+- **Context:** Approved data/pipeline maintenance after evaluation cleanup
+  commit `9a3a836`. No production code or configuration contracts changed.
+- **Observation:** Data cases decreased from 106 to 69: splits 37 to 22,
+  transforms 21 to 6, DataModule 34 to 28 and download 14 to 13. The six
+  changed Python files decreased from 1,490 to 1,328 lines. Pipeline cases
+  remain 21, but pytest forwarding now inspects a real Task dry-run instead
+  of launching the configuration suite and accepting the word "passed".
+- **Evidence / reasoning:** All 127 existing data/pipeline baseline cases
+  passed before editing. The final full CPU suite passed all 587 cases,
+  including the 90 remaining data/pipeline cases. Dense and top-2 MoE CLI
+  smoke tests passed on MPS with the shared CPU archive fixture. Ruff
+  lint/format and ty pass. The first dry-run assertion failed because Task
+  quotes an argument containing "="; parsed command tokens preserve the
+  actual forwarding check without depending on shell quoting. Its targeted
+  rerun, together with all six transform cases, passed.
+- **Consequence:** Complete/disjoint partitions, ordered persistence and
+  specified indentation/newline formatting remain checked. Hand-defined
+  malformed partitions retain bounds, boolean strictness, empty/missing/
+  duplicate/overlapping indices and unknown-field protection. Removed
+  duplicate scalar/seed matrices and schema-description existence checks.
+  Normalization and padded-crop references remain independent; two
+  representative torchvision pipelines test AutoAugment wiring, RNG
+  consumption/replay and PIL/tensor agreement, not policy mathematics.
+  Removed seed-185 inversion assumptions. A runtime probe confirmed the
+  configured DataModule reference distinguishes enabled/disabled
+  augmentation without assuming a particular policy operation.
+  All four worker-count/AutoAugment epoch-replay cases remain; the
+  duplicate worker test is gone. Image/label mapping and pre-setup loader
+  guards reuse stage tests. Nondefault loader controls cover all stages.
+  Data preparation and archive generation stay on CPU, matching actual
+  PIL/worker preprocessing; no-download preparation copies existing local
+  files. Real localhost download/cache/repair/checksum/error checks remain,
+  including train/test/meta corruption and post-extraction metadata.
+  Removed only the malformed-tar dependency-behavior case. No new test
+  doubles, suppressions, dependencies, external downloads or numbered-plan
+  status changes were introduced. CUDA was not executed. Other pipeline
+  tests retain useful path, freshness, failure and safe-dependency contracts
+  and were left unchanged.

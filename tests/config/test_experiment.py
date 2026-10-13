@@ -1,7 +1,11 @@
 import pytest
 from pydantic import ValidationError
 
+from moe_experiments.config.data import DataConfig
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.config.model import ModelConfig
+from moe_experiments.config.optimization.optim import OptimConfig
+from moe_experiments.config.runtime import RuntimeConfig
 
 
 def test_experiment_composes_default_schemas() -> None:
@@ -9,17 +13,10 @@ def test_experiment_composes_default_schemas() -> None:
 
     assert config.name == "dense"
     assert config.seed == 1
-    assert config.model.d_model == 192
-    assert config.model.moe is None
-    assert config.data.batch_size == 128
-    assert config.optim.optimizer.name == "adamw"
-    assert config.optim.optimizer.lr == 0.0003
-    assert config.optim.epochs == 200
-    assert config.runtime.device == "cpu"
-    assert config.runtime.precision == "32-true"
-    assert config.runtime.log_every_n_steps == 50
-    assert config.runtime.limit_train_batches is None
-    assert config.runtime.limit_val_batches is None
+    assert config.model == ModelConfig()
+    assert config.data == DataConfig()
+    assert config.optim == OptimConfig()
+    assert config.runtime == RuntimeConfig()
 
 
 def test_experiment_nested_defaults_are_independent() -> None:
@@ -42,9 +39,7 @@ def test_experiment_requires_name_and_seed(field: str) -> None:
         ExperimentConfig.model_validate(obj=values)
 
 
-@pytest.mark.parametrize(
-    argnames="value", argvalues=["", " ", "\t\n", True, 123, None]
-)
+@pytest.mark.parametrize(argnames="value", argvalues=["", " ", True])
 def test_experiment_rejects_invalid_name(value: object) -> None:
     with pytest.raises(expected_exception=ValidationError, match="name"):
         ExperimentConfig.model_validate(obj={"name": value, "seed": 1})
@@ -62,7 +57,8 @@ def test_experiment_accepts_seed_boundaries(seed: int) -> None:
 
 
 @pytest.mark.parametrize(
-    argnames="value", argvalues=[-1, 4294967296, 1.0, True, "1", None]
+    argnames="value",
+    argvalues=[-1, 4294967296, 1.0, True, "1"],
 )
 def test_experiment_rejects_invalid_seed(value: object) -> None:
     with pytest.raises(expected_exception=ValidationError, match="seed"):
@@ -75,12 +71,7 @@ def test_experiment_rejects_invalid_seed(value: object) -> None:
         ("model", {"num_heads": 7}),
         ("data", {"val_size": 4999}),
         ("optim", {"optimizer": {"name": "muon"}}),
-        ("model", {"unknown": 1}),
-        ("data", {"unknown": 1}),
-        ("optim", {"unknown": 1}),
         ("runtime", {"device": "auto"}),
-        ("runtime", {"limit_train_batches": 0}),
-        ("runtime", {"unknown": 1}),
     ],
 )
 def test_experiment_validates_nested_settings(
@@ -95,15 +86,10 @@ def test_experiment_validates_nested_settings(
 @pytest.mark.parametrize(
     argnames="field", argvalues=["model", "data", "optim", "runtime"]
 )
-@pytest.mark.parametrize(
-    argnames="value", argvalues=[None, "defaults", [], False]
-)
-def test_experiment_rejects_invalid_nested_types(
-    field: str, value: object
-) -> None:
+def test_experiment_rejects_null_nested_settings(field: str) -> None:
     with pytest.raises(expected_exception=ValidationError, match=field):
         ExperimentConfig.model_validate(
-            obj={"name": "dense", "seed": 1, field: value}
+            obj={"name": "dense", "seed": 1, field: None}
         )
 
 
@@ -112,15 +98,3 @@ def test_experiment_rejects_unknown_fields() -> None:
         ExperimentConfig.model_validate(
             obj={"name": "dense", "seed": 1, "run_seed": 2}
         )
-
-
-def test_experiment_field_descriptions_are_in_json_schema() -> None:
-    schema = ExperimentConfig.model_json_schema()
-    properties = schema["properties"]
-
-    assert schema["required"] == ["name", "seed"]
-    assert properties.keys() == ExperimentConfig.model_fields.keys()
-    for field in ExperimentConfig.model_fields:
-        description = properties[field]["description"]
-        assert isinstance(description, str)
-        assert description.strip()

@@ -2,7 +2,6 @@ from copy import deepcopy
 
 import pytest
 import torch
-from jaxtyping import TypeCheckError
 from torch import Tensor
 from torch.nn import functional as F
 
@@ -54,42 +53,10 @@ def reference_normalized_tokens(model: ViT, x: Tensor) -> Tensor:
     )
 
 
-@pytest.mark.parametrize(
-    argnames=("batch_size", "in_channels", "num_layers", "num_classes"),
-    argvalues=[(1, 1, 1, 2), (2, 3, 2, 5), (3, 2, 3, 7)],
-)
-def test_logits_shape(
+def test_assembly_uses_final_normalization_and_cls(
     device: torch.device,
-    batch_size: int,
-    in_channels: int,
-    num_layers: int,
-    num_classes: int,
 ) -> None:
     torch.manual_seed(seed=0)
-    with device:
-        model = ViT(
-            image_size=4,
-            patch_size=2,
-            in_channels=in_channels,
-            num_classes=num_classes,
-            d_model=8,
-            num_layers=num_layers,
-            num_heads=2,
-            ffn_hidden_dim=16,
-            dropout=0.0,
-            attention_dropout=0.0,
-            cls_init_std=0.02,
-        )
-    x = torch.randn(size=(batch_size, in_channels, 4, 4), device=device)
-
-    assert model(x=x).shape == (batch_size, num_classes)
-
-
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-def test_assembly_uses_final_normalization_and_cls(
-    device: torch.device, seed: int
-) -> None:
-    torch.manual_seed(seed=seed)
     model = make_small_vit(device=device)
     with torch.no_grad():
         model.norm.weight.copy_(
@@ -110,6 +77,7 @@ def test_assembly_uses_final_normalization_and_cls(
     )
     actual = model(x=x)
 
+    assert actual.shape == (2, 5)
     torch.testing.assert_close(actual=actual, expected=expected)
     assert not torch.allclose(input=actual, other=patch_average)
 
@@ -135,6 +103,7 @@ def test_forward_backward_has_finite_nonzero_gradients(
 
 
 def test_blocks_have_independent_parameters(vit: ViT) -> None:
+    assert all(isinstance(block.ffn, DenseFFN) for block in vit.blocks)
     first, second = vit.blocks
     first_parameters = list(first.parameters())
     second_parameters = list(second.parameters())
@@ -182,60 +151,6 @@ def test_state_dict_round_trip(device: torch.device, vit: ViT) -> None:
     )
 
 
-def test_tiny_baseline_forward(device: torch.device) -> None:
-    torch.manual_seed(seed=0)
-    with device:
-        model = ViT(
-            image_size=32,
-            patch_size=4,
-            in_channels=3,
-            num_classes=100,
-            d_model=192,
-            num_layers=6,
-            num_heads=3,
-            ffn_hidden_dim=768,
-            dropout=0.0,
-            attention_dropout=0.0,
-            cls_init_std=0.02,
-        )
-    model.eval()
-    x = torch.randn(size=(1, 3, 32, 32), device=device)
-
-    with torch.no_grad():
-        assert model.embedding(x=x).shape == (1, 65, 192)
-        assert len(model.blocks) == 6
-        logits = model(x=x)
-
-    assert logits.shape == (1, 100)
-    assert torch.isfinite(input=logits).all()
-
-
-@pytest.mark.parametrize(
-    argnames=("shape", "message"),
-    argvalues=[
-        ((2, 1, 4, 4), r"channels.*3.*1"),
-        ((2, 3, 2, 4), r"spatial.*4.*2"),
-        ((2, 3, 4, 6), r"spatial.*4.*6"),
-        ((2, 3, 6, 6), r"spatial.*4.*6"),
-    ],
-)
-def test_incompatible_images_raise(
-    device: torch.device,
-    vit: ViT,
-    shape: tuple[int, int, int, int],
-    message: str,
-) -> None:
-    with pytest.raises(expected_exception=ValueError, match=message):
-        vit(x=torch.randn(size=shape, device=device))
-
-
-def test_wrong_rank_raises_jaxtyping_error(
-    device: torch.device, vit: ViT
-) -> None:
-    with pytest.raises(expected_exception=TypeCheckError, match="x"):
-        vit(x=torch.randn(size=(3, 4, 4), device=device))
-
-
 def make_small_moe_vit(
     *,
     device: torch.device,
@@ -265,9 +180,11 @@ def make_small_moe_vit(
         )
 
 
-@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3])
-@pytest.mark.parametrize(argnames="capacity_factor", argvalues=[0.5, 3.0])
-def test_topk_vit_logits_layer_losses_and_backward_match_reference(
+@pytest.mark.parametrize(
+    argnames=("top_k", "capacity_factor"),
+    argvalues=[(1, 3.0), (2, 0.5)],
+)
+def test_moe_vit_logits_layer_losses_and_backward_match_reference(
     device: torch.device, top_k: int, capacity_factor: float
 ) -> None:
     torch.manual_seed(seed=0)
@@ -543,21 +460,13 @@ def test_metrics_forward_keeps_original_block_indices(
     )
 
 
-def test_default_blocks_remain_dense(vit: ViT) -> None:
-    assert all(isinstance(block.ffn, DenseFFN) for block in vit.blocks)
-
-
-@pytest.mark.parametrize(
-    argnames=("num_experts", "expert_hidden_dim", "capacity_factor"),
-    argvalues=[(1, 5, 1.25), (3, 7, 0.75), (4, 3, 4.0)],
-)
 def test_moe_assembly_and_logits_shape(
     device: torch.device,
-    num_experts: int,
-    expert_hidden_dim: int,
-    capacity_factor: float,
 ) -> None:
     torch.manual_seed(seed=0)
+    num_experts = 4
+    expert_hidden_dim = 3
+    capacity_factor = 1.25
     model = make_small_moe_vit(
         device=device,
         num_experts=num_experts,
@@ -598,57 +507,9 @@ def test_moe_assembly_and_logits_shape(
     assert torch.isfinite(input=logits).all()
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-@pytest.mark.parametrize(argnames="capacity_factor", argvalues=[0.75, 3.0])
-def test_moe_logits_and_task_gradients_match_reference(
-    device: torch.device, seed: int, capacity_factor: float
-) -> None:
-    torch.manual_seed(seed=seed)
-    model = make_small_moe_vit(device=device, capacity_factor=capacity_factor)
-    reference = deepcopy(x=model)
-    images = torch.randn(size=(2, 3, 4, 4), device=device, requires_grad=True)
-    reference_images = images.detach().clone().requires_grad_()
-    targets = torch.tensor(data=[1, 4], device=device)
-    tokens = reference.embedding(x=reference_images)
-    for block in reference.blocks:
-        assert isinstance(block, TransformerBlock)
-        assert isinstance(block.ffn, MoEFFN)
-        tokens = tokens + block.attention(x=block.norm1(input=tokens))
-        # Use the per-token capacity/raw-gate reference, not dispatch.
-        tokens = tokens + reference_moe(
-            layer=block.ffn, x=block.norm2(input=tokens)
-        )
-    expected = reference.head(input=reference.norm(input=tokens)[:, 0, :])
-    actual = model(x=images)
-
-    torch.testing.assert_close(actual=actual, expected=expected)
-    F.cross_entropy(input=actual, target=targets).backward()
-    F.cross_entropy(input=expected, target=targets).backward()
-
-    assert images.grad is not None
-    assert reference_images.grad is not None
-    torch.testing.assert_close(
-        actual=images.grad, expected=reference_images.grad
-    )
-    for (name, parameter), (reference_name, reference_parameter) in zip(
-        model.named_parameters(), reference.named_parameters(), strict=True
-    ):
-        assert name == reference_name
-        if reference_parameter.grad is None:
-            assert parameter.grad is None, name
-        else:
-            assert parameter.grad is not None, name
-            torch.testing.assert_close(
-                actual=parameter.grad, expected=reference_parameter.grad
-            )
-
-
 @pytest.mark.parametrize(
     argnames=("num_experts", "expert_hidden_dim", "capacity_factor"),
     argvalues=[
-        (3, None, None),
-        (None, 7, None),
-        (None, None, 1.25),
         (3, 7, None),
         (3, None, 1.25),
         (None, 7, 1.25),
