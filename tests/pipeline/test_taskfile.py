@@ -1,3 +1,4 @@
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -56,10 +57,24 @@ def test_tracking_uses_explicit_local_storage(tmp_path: Path) -> None:
 
 def test_test_target_forwards_pytest_arguments(tmp_path: Path) -> None:
     output = run_task(
-        arguments=["test", "--", "tests/config/test_data.py", "--device=cpu"],
+        arguments=[
+            "--dry",
+            "test",
+            "--",
+            "sentinel_test.py",
+            "--device=cpu",
+            "--no-cov",
+        ],
         directory=tmp_path,
     )
-    assert "passed" in output
+    assert shlex.split(s=output)[-6:] == [
+        "uv",
+        "run",
+        "pytest",
+        "sentinel_test.py",
+        "--device=cpu",
+        "--no-cov",
+    ]
 
 
 def test_test_target_propagates_pytest_failure(tmp_path: Path) -> None:

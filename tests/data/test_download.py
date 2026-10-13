@@ -1,11 +1,9 @@
-import tarfile
 from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
 from pydantic import ValidationError
 from torchvision.datasets import CIFAR100
-from torchvision.datasets.utils import calculate_md5
 from typer.testing import CliRunner
 
 from moe_experiments.data.download import (
@@ -131,20 +129,6 @@ def test_corrupt_remote_archive_fails_checksum_before_extraction(
         download_cifar100(root=cifar_archive.root)
 
     assert not (cifar_archive.root / CIFAR100.base_folder).exists()
-
-
-def test_malformed_archive_propagates_extraction_error(
-    cifar_archive: CifarArchive, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cifar_archive.archive.write_bytes(data=b"not an archive")
-    monkeypatch.setattr(
-        target=CIFAR100,
-        name="tgz_md5",
-        value=calculate_md5(fpath=cifar_archive.archive),
-    )
-
-    with pytest.raises(expected_exception=tarfile.ReadError):
-        download_cifar100(root=cifar_archive.root)
 
 
 def test_download_propagates_filesystem_error(

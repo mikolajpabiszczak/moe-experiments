@@ -1886,3 +1886,43 @@ for recipe provenance and baseline-count wording only.
   No production/dependency changes, external downloads, new suppressions
   or numbered-plan status updates were made. CUDA was not executed;
   data/pipeline pruning remains outside this step.
+
+### 2026-10-13 · Implementation · Consolidate data correctness contracts
+- **Context:** Approved data/pipeline maintenance after evaluation cleanup
+  commit `9a3a836`. No production code or configuration contracts changed.
+- **Observation:** Data cases decreased from 106 to 69: splits 37 to 22,
+  transforms 21 to 6, DataModule 34 to 28 and download 14 to 13. The six
+  changed Python files decreased from 1,490 to 1,328 lines. Pipeline cases
+  remain 21, but pytest forwarding now inspects a real Task dry-run instead
+  of launching the configuration suite and accepting the word "passed".
+- **Evidence / reasoning:** All 127 existing data/pipeline baseline cases
+  passed before editing. The final full CPU suite passed all 587 cases,
+  including the 90 remaining data/pipeline cases. Dense and top-2 MoE CLI
+  smoke tests passed on MPS with the shared CPU archive fixture. Ruff
+  lint/format and ty pass. The first dry-run assertion failed because Task
+  quotes an argument containing "="; parsed command tokens preserve the
+  actual forwarding check without depending on shell quoting. Its targeted
+  rerun, together with all six transform cases, passed.
+- **Consequence:** Complete/disjoint partitions, ordered persistence and
+  specified indentation/newline formatting remain checked. Hand-defined
+  malformed partitions retain bounds, boolean strictness, empty/missing/
+  duplicate/overlapping indices and unknown-field protection. Removed
+  duplicate scalar/seed matrices and schema-description existence checks.
+  Normalization and padded-crop references remain independent; two
+  representative torchvision pipelines test AutoAugment wiring, RNG
+  consumption/replay and PIL/tensor agreement, not policy mathematics.
+  Removed seed-185 inversion assumptions. A runtime probe confirmed the
+  configured DataModule reference distinguishes enabled/disabled
+  augmentation without assuming a particular policy operation.
+  All four worker-count/AutoAugment epoch-replay cases remain; the
+  duplicate worker test is gone. Image/label mapping and pre-setup loader
+  guards reuse stage tests. Nondefault loader controls cover all stages.
+  Data preparation and archive generation stay on CPU, matching actual
+  PIL/worker preprocessing; no-download preparation copies existing local
+  files. Real localhost download/cache/repair/checksum/error checks remain,
+  including train/test/meta corruption and post-extraction metadata.
+  Removed only the malformed-tar dependency-behavior case. No new test
+  doubles, suppressions, dependencies, external downloads or numbered-plan
+  status changes were introduced. CUDA was not executed. Other pipeline
+  tests retain useful path, freshness, failure and safe-dependency contracts
+  and were left unchanged.
