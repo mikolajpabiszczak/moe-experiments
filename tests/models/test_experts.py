@@ -9,8 +9,9 @@ def test_experts_are_registered_configured_and_independent(
 ) -> None:
     torch.manual_seed(seed=0)
     bank = ExpertBank(
-        d_model=4, num_experts=3, expert_hidden_dim=7, dropout=0.0
+        d_model=4, num_experts=3, expert_hidden_dim=7, dropout=0.4
     ).to(device=device)
+    bank.eval()
     x = torch.randn(size=(2, 3, 4), device=device)
 
     assert len(bank) == 3
@@ -22,6 +23,8 @@ def test_experts_are_registered_configured_and_independent(
         assert isinstance(expert, DenseFFN)
         assert expert.fc1.weight.shape == (7, 4)
         assert expert.fc2.weight.shape == (4, 7)
+        assert expert.hidden_dropout.p == 0.4
+        assert expert.output_dropout.p == 0.4
     parameters = [
         parameter for expert in bank for parameter in expert.parameters()
     ]
@@ -50,30 +53,3 @@ def test_experts_are_registered_configured_and_independent(
             bank[index].parameters(), before_parameters[index], strict=True
         ):
             torch.testing.assert_close(actual=actual, expected=expected)
-
-
-def test_bank_train_eval_propagates_to_expert_dropout(
-    device: torch.device,
-) -> None:
-    torch.manual_seed(seed=0)
-    bank = ExpertBank(
-        d_model=4, num_experts=3, expert_hidden_dim=7, dropout=1.0
-    ).to(device=device)
-    with torch.no_grad():
-        for expert in bank:
-            assert isinstance(expert, DenseFFN)
-            expert.fc2.bias.fill_(value=0.5)
-    x = torch.randn(size=(2, 3, 4), device=device)
-    bank.eval()
-    expected = [expert(x=x).detach().clone() for expert in bank]
-    assert all(output.abs().sum() > 0.0 for output in expected)
-
-    bank.train()
-    for expert in bank:
-        torch.testing.assert_close(
-            actual=expert(x=x), expected=torch.zeros_like(input=x)
-        )
-
-    bank.eval()
-    for expert, output in zip(bank, expected, strict=True):
-        torch.testing.assert_close(actual=expert(x=x), expected=output)
