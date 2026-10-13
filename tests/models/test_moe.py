@@ -24,52 +24,7 @@ def make_layer(
 
 
 def reference_moe(layer: MoEFFN, x: Tensor) -> Tensor:
-    capacity = math.ceil(
-        x.shape[0] * x.shape[1] / len(layer.experts) * layer.capacity_factor
-    )
-    flat = x.reshape(shape=(-1, x.shape[-1]))
-    probabilities = F.linear(
-        input=flat,
-        weight=layer.router.proj.weight,
-        bias=layer.router.proj.bias,
-    ).softmax(dim=-1)
-    assignments = [
-        int(probabilities[position].argmax(dim=-1).item())
-        for position in range(flat.shape[0])
-    ]
-    # Python sorting is stable: equal gates retain original token order.
-    ranked = sorted(
-        range(flat.shape[0]),
-        key=lambda position: (
-            -float(
-                probabilities[position, assignments[position]].detach().item()
-            )
-        ),
-    )
-    counts = [0] * len(layer.experts)
-    retained: set[int] = set()
-    for position in ranked:
-        expert = assignments[position]
-        if counts[expert] < capacity:
-            retained.add(position)
-            counts[expert] += 1
-
-    batches: list[Tensor] = []
-    for batch in range(x.shape[0]):
-        tokens: list[Tensor] = []
-        for position in range(x.shape[1]):
-            token = x[batch : batch + 1, position : position + 1, :]
-            flat_position = batch * x.shape[1] + position
-            if flat_position in retained:
-                selected = assignments[flat_position]
-                output = layer.experts[selected](x=token)
-                tokens.append(
-                    probabilities[flat_position, selected] * output[0, 0, :]
-                )
-            else:
-                tokens.append(torch.zeros_like(input=token[0, 0, :]))
-        batches.append(torch.stack(tensors=tokens, dim=0))
-    return torch.stack(tensors=batches, dim=0)
+    return reference_topk_moe(layer=layer, x=x, top_k=1)[0]
 
 
 def reference_topk_moe(
@@ -143,13 +98,12 @@ def reference_topk_moe(
     )
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3, 4])
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 4])
 @pytest.mark.parametrize(argnames="capacity_factor", argvalues=[0.35, 4.0])
 def test_topk_output_metrics_and_separate_backward_match_reference(
-    device: torch.device, seed: int, top_k: int, capacity_factor: float
+    device: torch.device, top_k: int, capacity_factor: float
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     layer = MoEFFN(
         d_model=4,
         num_experts=4,
@@ -308,7 +262,7 @@ def test_top2_pooled_capacity_partial_and_fully_dropped_tokens(
     assert auxiliary_gradient[:, 3].abs().sum() > 0
 
 
-@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 3, 4])
+@pytest.mark.parametrize(argnames="top_k", argvalues=[2, 4])
 def test_topk_identical_experts_follow_raw_gate_formula(
     device: torch.device, top_k: int
 ) -> None:
@@ -499,42 +453,6 @@ def test_auxiliary_forward_includes_overflow_and_analytical_gradients(
     )
 
 
-def test_auxiliary_forward_preserves_dropout_and_execution_count(
-    device: torch.device,
-) -> None:
-    torch.manual_seed(seed=0)
-    layer = make_layer(device=device, dropout=0.5)
-    x = torch.randn(size=(2, 5, 4), device=device)
-    calls: list[int] = []
-
-    def observe(
-        module: torch.nn.Module, inputs: tuple[object, ...], output: object
-    ) -> None:
-        calls.append(id(module))
-
-    handles = [
-        module.register_forward_hook(hook=observe)
-        for module in (layer.router, *layer.experts)
-    ]
-    try:
-        torch.manual_seed(seed=5)
-        expected = layer(x=x)
-        expected_calls = calls.copy()
-        calls.clear()
-        torch.manual_seed(seed=5)
-        actual, auxiliary = layer.forward_with_aux_loss(x=x)
-    finally:
-        for handle in handles:
-            handle.remove()
-
-    assert calls == expected_calls
-    assert calls.count(id(layer.router)) == 1
-    assert auxiliary.shape == ()
-    torch.testing.assert_close(
-        actual=actual, expected=expected, rtol=0.0, atol=0.0
-    )
-
-
 def set_interleaved_routing(layer: MoEFFN, device: torch.device) -> None:
     with torch.no_grad():
         layer.router.proj.weight.copy_(
@@ -560,7 +478,6 @@ def interleaved_tokens(device: torch.device) -> Tensor:
     return x
 
 
-@pytest.mark.parametrize(argnames="training", argvalues=[False, True])
 @pytest.mark.parametrize(
     argnames=("capacity_factor", "capacity", "overflow", "retained"),
     argvalues=[
@@ -571,7 +488,6 @@ def interleaved_tokens(device: torch.device) -> Tensor:
 )
 def test_metrics_match_hand_calculated_dispatch(
     device: torch.device,
-    training: bool,
     capacity_factor: float,
     capacity: int,
     overflow: list[int],
@@ -580,7 +496,6 @@ def test_metrics_match_hand_calculated_dispatch(
     torch.manual_seed(seed=0)
     layer = make_layer(device=device)
     layer.capacity_factor = capacity_factor
-    layer.train(mode=training)
     rows = [
         [0.6, 0.3, 0.1],
         [0.6, 0.3, 0.1],
@@ -774,11 +689,10 @@ def test_metrics_repeated_forward_has_no_stale_values(
     )
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
 def test_metrics_preserve_dropout_execution_and_auxiliary_backward(
-    device: torch.device, seed: int
+    device: torch.device,
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     layer = make_layer(device=device, dropout=0.5)
     layer.capacity_factor = 0.5
     reference = deepcopy(x=layer)
@@ -801,6 +715,11 @@ def test_metrics_preserve_dropout_execution_and_auxiliary_backward(
         expected_calls = calls.copy()
         calls.clear()
         torch.manual_seed(seed=5)
+        auxiliary_output, auxiliary_loss = layer.forward_with_aux_loss(x=x)
+        assert calls == expected_calls
+        assert calls.count(id(layer.router)) == 1
+        calls.clear()
+        torch.manual_seed(seed=5)
         output, auxiliary, metrics = layer.forward_with_metrics(x=x)
     finally:
         for handle in handles:
@@ -812,6 +731,11 @@ def test_metrics_preserve_dropout_execution_and_auxiliary_backward(
 
     assert calls == expected_calls
     assert calls.count(id(layer.router)) == 1
+    assert auxiliary_loss.shape == ()
+    torch.testing.assert_close(
+        actual=auxiliary_output, expected=output, rtol=0.0, atol=0.0
+    )
+    torch.testing.assert_close(actual=auxiliary_loss, expected=auxiliary)
     torch.testing.assert_close(
         actual=output, expected=expected_output, rtol=0.0, atol=0.0
     )
@@ -846,56 +770,28 @@ def test_metrics_reject_empty_input(device: torch.device) -> None:
 
 
 @pytest.mark.parametrize(
-    argnames=("batch_size", "num_tokens", "num_experts"),
-    argvalues=[(1, 1, 1), (2, 5, 3), (3, 2, 4)],
+    argnames=("num_experts", "noncontiguous"),
+    argvalues=[(1, False), (3, True)],
 )
-def test_output_shape(
-    device: torch.device,
-    batch_size: int,
-    num_tokens: int,
-    num_experts: int,
-) -> None:
-    torch.manual_seed(seed=0)
-    layer = make_layer(device=device, num_experts=num_experts)
-    x = torch.randn(size=(batch_size, num_tokens, 4), device=device)
-
-    output = layer(x=x)
-
-    assert output.shape == x.shape
-    assert output.dtype == x.dtype
-    assert output.device == x.device
-
-
-def test_noncontiguous_input_preserves_shape_and_values(
-    device: torch.device,
-) -> None:
-    torch.manual_seed(seed=0)
-    layer = make_layer(device=device)
-    x = torch.randn(size=(3, 2, 4), device=device).transpose(dim0=0, dim1=1)
-    assert not x.is_contiguous()
-
-    output = layer(x=x)
-
-    assert output.shape == (2, 3, 4)
-    torch.testing.assert_close(
-        actual=output, expected=reference_moe(layer=layer, x=x)
-    )
-
-
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
-@pytest.mark.parametrize(argnames="num_experts", argvalues=[1, 3, 4])
 def test_output_and_backward_match_per_token_reference(
-    device: torch.device, seed: int, num_experts: int
+    device: torch.device, num_experts: int, noncontiguous: bool
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     layer = make_layer(device=device, num_experts=num_experts)
     reference_layer = deepcopy(x=layer)
-    x = torch.randn(size=(2, 5, 4), device=device, requires_grad=True)
+    x = torch.randn(size=(2, 5, 4), device=device)
+    if noncontiguous:
+        x = x.transpose(dim0=0, dim1=1)
+        assert not x.is_contiguous()
+    x.requires_grad_()
     reference_x = x.detach().clone().requires_grad_()
-    target = torch.randn(size=(2, 5, 4), device=device)
+    target = torch.randn(size=x.shape, device=device)
 
     actual = layer(x=x)
     expected = reference_moe(layer=reference_layer, x=reference_x)
+    assert actual.shape == x.shape
+    assert actual.dtype == x.dtype
+    assert actual.device == x.device
     torch.testing.assert_close(actual=actual, expected=expected)
     (actual - target).square().mean().backward()
     (expected - target).square().mean().backward()
@@ -918,11 +814,10 @@ def test_output_and_backward_match_per_token_reference(
             )
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
 def test_identical_experts_follow_raw_gate_formula(
-    device: torch.device, seed: int
+    device: torch.device,
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     layer = make_layer(device=device)
     dense = DenseFFN(d_model=4, ffn_hidden_dim=7, dropout=0.0).to(
         device=device
@@ -1053,11 +948,10 @@ def test_interleaved_outputs_preserve_token_order(
     torch.testing.assert_close(actual=layer(x=x), expected=expected)
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
 def test_token_permutation_equivariance(
-    device: torch.device, seed: int
+    device: torch.device,
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     layer = make_layer(device=device)
     x = torch.randn(size=(2, 5, 4), device=device)
     order = torch.tensor(data=[4, 1, 3, 0, 2], device=device)
@@ -1262,14 +1156,12 @@ def test_exactly_full_experts_do_not_drop_tokens(device: torch.device) -> None:
     )
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
 @pytest.mark.parametrize(argnames="noncontiguous", argvalues=[False, True])
 def test_capped_output_and_backward_match_per_token_reference(
     device: torch.device,
-    seed: int,
     noncontiguous: bool,
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     layer = MoEFFN(
         d_model=4,
         num_experts=3,

@@ -1750,3 +1750,35 @@ for recipe provenance and baseline-count wording only.
   code, dependencies or pytest defaults changed. Numerical/component and
   training/integration cleanup, including balanced learning checks, remain
   separate steps; this is not evidence that those changes are complete.
+
+### 2026-10-13 · Implementation · Consolidate model component tests
+- **Context:** Approved model/component maintenance after committing the
+  configuration cleanup. Production code and training/integration cleanup
+  are outside this step.
+- **Observation:** Model tests decreased from 287 to 134 collected cases and
+  from 4,314 to 3,593 lines, including the unchanged parameter-count tests.
+  Shape assertions now accompany behavioral checks; repeated seeds and
+  higher-level repetitions of component matrices were reduced. ExpertBank
+  tests cover container registration, configuration, independence and mode
+  propagation rather than another DenseFFN conformance suite.
+- **Evidence / reasoning:** All 287 original component cases passed on CPU
+  before editing. All 134 consolidated component cases and 262 configuration
+  cases pass on CPU without coverage. A selected 24-case MPS run passes
+  attention/patch references, CLS scale, FFN dropout, routing gradients,
+  capped/uncapped dispatch, capacity ties, separate task/auxiliary gradients,
+  pre-normalization and ViT wiring. The top-1 reference delegates to the
+  independent Python top-k dispatch reference; neither calls MoEFFN dispatch.
+  Hand-calculated edge cases remain separate. All 738 tests collect.
+- **Consequence:** One FFN annotation-hook smoke check remains. The six
+  production rank regressions run in one uninstrumented subprocess, now also
+  checking mismatched token shapes through the production ValueError. FFN
+  dropout uses the hand-derived output set {0, 1, 1 + 4*GELU(1)} for controlled
+  scalar weights and bias, not replayed masks. Embedding dropout checks
+  zero-or-scaled assembled tokens; fully dropped Transformer branches must
+  preserve the residual. CLS initialization checks 4,096 values for mean
+  within 10% of configured scale and standard deviation within 10%, plus
+  zero positions and retained seed reproducibility. Repository Ruff
+  lint/format and ty checks pass. No mocks, production changes, dependency
+  changes, warning-filter changes or downloads were introduced. Full-suite
+  execution and CUDA verification were not performed; integration cleanup
+  and balanced input-dependent learning checks still need their own step.

@@ -1,4 +1,3 @@
-import json
 import math
 import subprocess
 import sys
@@ -6,7 +5,6 @@ from textwrap import dedent
 
 import pytest
 import torch
-from jaxtyping import TypeCheckError
 from torch import Tensor
 
 from moe_experiments.models.load_balancing import load_balancing_loss
@@ -55,35 +53,24 @@ def test_matches_hand_calculated_loss(
     indices: list[int],
     expected: float,
 ) -> None:
+    probability_tensor = torch.tensor(data=[probabilities], device=device)
     loss = load_balancing_loss(
-        router_probabilities=torch.tensor(data=[probabilities], device=device),
+        router_probabilities=probability_tensor,
         expert_indices=torch.tensor(data=[indices], device=device),
     )
 
+    assert loss.shape == ()
+    assert loss.dtype == probability_tensor.dtype
+    assert loss.device == probability_tensor.device
     torch.testing.assert_close(
         actual=loss, expected=torch.tensor(data=expected, device=device)
     )
 
 
-def test_scalar_output_shape_dtype_and_device(device: torch.device) -> None:
-    torch.manual_seed(seed=0)
-    router = Top1Router(d_model=2, num_experts=3).to(device=device)
-    probabilities, indices, _ = router(x=imbalanced_tokens(device=device))
-
-    loss = load_balancing_loss(
-        router_probabilities=probabilities, expert_indices=indices
-    )
-
-    assert loss.shape == ()
-    assert loss.dtype == probabilities.dtype
-    assert loss.device == probabilities.device
-
-
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
 def test_token_duplication_and_permutation_preserve_loss(
-    device: torch.device, seed: int
+    device: torch.device,
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     router = Top1Router(d_model=2, num_experts=3).to(device=device)
     probabilities, indices, _ = router(x=imbalanced_tokens(device=device))
     expected = load_balancing_loss(
@@ -109,11 +96,10 @@ def test_token_duplication_and_permutation_preserve_loss(
     )
 
 
-@pytest.mark.parametrize(argnames="seed", argvalues=[0, 1, 2])
 def test_router_gradients_match_analytical_derivative(
-    device: torch.device, seed: int
+    device: torch.device,
 ) -> None:
-    torch.manual_seed(seed=seed)
+    torch.manual_seed(seed=0)
     router = Top1Router(d_model=2, num_experts=3).to(device=device)
     set_router_weights(router=router, device=device)
     x = imbalanced_tokens(device=device).requires_grad_()
@@ -266,31 +252,8 @@ def test_empty_inputs_raise(
         )
 
 
-def test_mismatched_token_shapes_raise(device: torch.device) -> None:
-    probabilities = torch.full(size=(1, 2, 3), fill_value=1 / 3, device=device)
-    indices = torch.zeros(size=(1, 1), dtype=torch.int64, device=device)
-
-    with pytest.raises(expected_exception=TypeCheckError):
-        load_balancing_loss(
-            router_probabilities=probabilities, expert_indices=indices
-        )
-
-
-@pytest.mark.parametrize(
-    argnames=("probability_shape", "index_shape"),
-    argvalues=[
-        ((1, 2, 3), ()),
-        ((1, 2, 3), (1,)),
-        ((1, 2, 3), (1, 2, 2, 2)),
-        ((), (1, 2)),
-        ((1, 2), (1, 2)),
-        ((1, 2, 2, 3), (1, 2)),
-    ],
-)
-def test_production_rejects_unsupported_ranks(
+def test_production_rejects_unsupported_ranks_and_token_shapes(
     device: torch.device,
-    probability_shape: tuple[int, ...],
-    index_shape: tuple[int, ...],
 ) -> None:
     # Prefix-only validation accepted extra axes and returned plausible losses.
     # A subprocess avoids pytest's annotation hook masking the production bug.
@@ -311,26 +274,32 @@ def test_production_rejects_unsupported_ranks(
                 )
 
                 device = torch.device(device=sys.argv[1])
-                probability_shape = tuple(json.loads(s=sys.argv[2]))
-                index_shape = tuple(json.loads(s=sys.argv[3]))
-                probabilities = torch.full(
-                    size=probability_shape, fill_value=1 / 3, device=device
-                )
-                indices = torch.zeros(
-                    size=index_shape, dtype=torch.int64, device=device
-                )
-                with pytest.raises(
-                    expected_exception=ValueError, match="rank"
-                ):
-                    load_balancing_loss(
-                        router_probabilities=probabilities,
-                        expert_indices=indices,
+                cases = [
+                    ((1, 2, 3), (), "rank"),
+                    ((1, 2, 3), (1,), "rank"),
+                    ((1, 2, 3), (1, 2, 2, 2), "rank"),
+                    ((), (1, 2), "rank"),
+                    ((1, 2), (1, 2), "rank"),
+                    ((1, 2, 2, 3), (1, 2), "rank"),
+                    ((1, 2, 3), (1, 1), "matching token shapes"),
+                ]
+                for probability_shape, index_shape, message in cases:
+                    probabilities = torch.full(
+                        size=probability_shape, fill_value=1 / 3, device=device
                     )
+                    indices = torch.zeros(
+                        size=index_shape, dtype=torch.int64, device=device
+                    )
+                    with pytest.raises(
+                        expected_exception=ValueError, match=message
+                    ):
+                        load_balancing_loss(
+                            router_probabilities=probabilities,
+                            expert_indices=indices,
+                        )
                 """
             ),
             str(device),
-            json.dumps(obj=probability_shape),
-            json.dumps(obj=index_shape),
         ],
         capture_output=True,
         text=True,
