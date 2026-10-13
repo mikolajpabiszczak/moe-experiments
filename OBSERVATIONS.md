@@ -1997,3 +1997,25 @@ for recipe provenance and baseline-count wording only.
   a clock; later wiring supplies the optimizer-update index. MPS float64
   gradcheck is unsupported; CUDA is unavailable and unexecuted. Configuration
   will validate finite scalar settings in S10.5, not in these implementations.
+
+### 2026-10-13 · Implementation · Packed variable-expert dispatch
+- **Context:** S10.3, approved supplied-gates interface; model/configuration
+  integration remains future work.
+- **Observation:** A shared flat assignment engine handles variable nonzero
+  soft gates and fixed-K requests. Fractional k determines assignment capacity;
+  only this discrete calculation detaches k. Retained raw gates preserve
+  upstream router, budget and temperature gradients.
+- **Evidence / reasoning:** Independent loop comparisons cover outputs and
+  gradients, fractional capacity, stable overflow ties, partial/full dropping
+  and noncontiguous tokens. Identical experts establish retained-mass weighting.
+  Saturated discrete gates remain explicitly selected requests, including
+  zero-valued weights; filtering those would alter old metrics/execution.
+  Callable fixed-K staging produced two output assertion failures and one
+  test-fixture slicing failure; the latter is not behavioral failure evidence.
+  CPU model tests, uninstrumented boundary tests and selected native MPS
+  dispatch/gradient regressions pass. CUDA is unexecuted.
+- **Consequence:** `forward_with_gates` bypasses the existing discrete router
+  without registering additional parameters. It returns tokens only; soft
+  auxiliary losses, metrics, recipes and ViT integration are not implied.
+  Empty reductions preserve zero-request backward without multiplying rejected
+  values by zero. No new dependencies, downloads or training are needed.

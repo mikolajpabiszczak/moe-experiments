@@ -11,6 +11,7 @@ from moe_experiments.models.load_balancing import load_balancing_loss
 from moe_experiments.models.router import Top1Router, TopKRouter
 
 _EXPERT_SHAPE: Final[str] = "E"
+_ASSIGNMENT_SHAPE: Final[str] = "A"
 
 
 class MoEFFN(nn.Module):
@@ -179,13 +180,110 @@ class MoEFFN(nn.Module):
     ]:
         tokens = x.reshape(shape=(-1, x.shape[-1]))  # (T, D), T = B * L
         indices = expert_indices.reshape(shape=(-1, self.top_k))  # (T, K)
-        gates = gates.reshape(shape=(-1, self.top_k))  # (T, K)
-        output = torch.zeros_like(input=tokens)
+        flat_gates = gates.reshape(shape=(-1, self.top_k))  # (T, K)
         capacity = math.ceil(
             self.top_k
             * tokens.shape[0]
             / len(self.experts)
             * self.capacity_factor
+        )
+        positions = (
+            torch.arange(end=tokens.shape[0], device=x.device)
+            .unsqueeze(dim=1)
+            .expand_as(other=indices)
+            .reshape(shape=(-1,))
+        )
+        return self._dispatch_assignments(
+            x=x,
+            token_indices=positions,
+            expert_indices=indices.reshape(shape=(-1,)),
+            gates=flat_gates.reshape(shape=(-1,)),
+            capacity=capacity,
+            with_metrics=with_metrics,
+        )
+
+    def forward_with_gates(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        gates: Float[Tensor, "B L E"],
+        k: Float[Tensor, ""],
+    ) -> Float[Tensor, "B L D"]:
+        """Transform tokens using supplied sparse gates instead of the router.
+
+        Args:
+            x: Nonempty normalized tokens shaped (B, L, D).
+            gates: Finite nonnegative raw weights shaped (B, L, E);
+                zero means unselected. Must match x dtype and device.
+            k: Finite scalar budget in (0, E), matching x dtype/device.
+
+        Returns:
+            Weighted retained expert outputs shaped (B, L, D).
+
+        Raises:
+            ValueError: If shapes, values, dtypes or devices are incompatible.
+        """
+        if (
+            x.ndim != 3
+            or x.numel() == 0
+            or x.shape[-1] != self.router.d_model
+            or gates.shape != (*x.shape[:2], len(self.experts))
+            or k.ndim != 0
+        ):
+            raise ValueError("Invalid token, gate or budget shape")
+        if (
+            x.dtype not in (torch.float32, torch.float64)
+            or gates.dtype != x.dtype
+            or k.dtype != x.dtype
+            or gates.device != x.device
+            or k.device != x.device
+        ):
+            raise ValueError(
+                "Tokens, gates and budget must match dtype/device"
+            )
+        if (
+            not torch.isfinite(input=gates).all().item()
+            or (gates < 0).any().item()
+            or not torch.isfinite(input=k).item()
+            or not 0 < k.detach().item() < len(self.experts)
+        ):
+            raise ValueError("Gates or budget contain invalid values")
+        flat_gates = gates.reshape(shape=(-1, len(self.experts)))  # (T, E)
+        positions, indices = (flat_gates != 0).nonzero(as_tuple=True)
+        output, _, _, _ = self._dispatch_assignments(
+            x=x,
+            token_indices=positions,
+            expert_indices=indices,
+            gates=flat_gates[positions, indices],  # (A,)
+            capacity=math.ceil(
+                k.detach().item()
+                * flat_gates.shape[0]
+                / len(self.experts)
+                * self.capacity_factor
+            ),
+            with_metrics=False,
+        )
+        return output
+
+    def _dispatch_assignments(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        token_indices: Int[Tensor, _ASSIGNMENT_SHAPE],
+        expert_indices: Int[Tensor, _ASSIGNMENT_SHAPE],
+        gates: Float[Tensor, _ASSIGNMENT_SHAPE],
+        capacity: int,
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"],
+        int,
+        Int[Tensor, _EXPERT_SHAPE] | None,
+        Int[Tensor, ""] | None,
+    ]:
+        tokens = x.reshape(shape=(-1, x.shape[-1]))  # (T, D)
+        # Empty sums preserve zero gradients without reading rejected values.
+        output = (
+            torch.zeros_like(input=tokens) + tokens[:0].sum() + gates[:0].sum()
         )
         overflow = (
             torch.zeros(
@@ -204,10 +302,13 @@ class MoEFFN(nn.Module):
 
         for index, expert in enumerate(self.experts):
             # Distinct choices give at most one assignment per token/expert.
-            positions, choices = (indices == index).nonzero(as_tuple=True)
+            requests = (expert_indices == index).nonzero(as_tuple=True)[0]
+            positions = token_indices.index_select(dim=0, index=requests)
             if positions.numel() == 0:
                 continue
-            selected_gates = gates[positions, choices]  # (requested_tokens,)
+            selected_gates = gates.index_select(
+                dim=0, index=requests
+            )  # (requested_tokens,)
             if positions.numel() > capacity:
                 if overflow is not None:
                     overflow[index] = positions.numel() - capacity

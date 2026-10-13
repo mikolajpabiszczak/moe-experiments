@@ -241,7 +241,33 @@ avoids padding variable-length index lists: sparse gates encode selection
 and weights together. Neither router renormalizes selected gates.
 `SoftTopKRouter` is not a drop-in replacement for the current fixed-K
 `MoEFFN` dispatch; extracting variable nonzero assignments and wiring dispatch
-belong to S10.3.
+are supported by the supplied-gates entry point described below.
+
+### Variable-expert dispatch
+
+`MoEFFN.forward_with_gates(x, *, gates, k)` consumes already-normalized
+tokens `(B,L,D)` and sparse raw gates `(B,L,E)` from `SoftTopKRouter`.
+It bypasses the discrete router; configuration/model integration remains
+future work. Inputs are nonempty float32/float64 tensors with matching
+dtype/device. Gates must be finite and nonnegative; zero means unselected.
+The scalar tensor budget is finite and satisfies `0 < k < E`.
+Invalid tensor contracts raise `ValueError` before expert execution.
+
+Nonzero requests become flat token/expert/weight arrays, without padded
+maximum-K shapes. Capacity is `ceil(k*T/E*capacity_factor)`, using detached
+k only for the discrete capacity calculation. Each expert retains highest
+raw gates, with earliest flattened token positions winning ties, then executes
+once on its retained tokens. Weighted outputs accumulate in original token
+order; no renormalization, rerouting or residual is added. Zero-request and
+fully rejected tokens produce zero output; an entirely zero gate tensor
+still permits backward with zero task gradients.
+
+Retained gates preserve upstream derivatives through logits, k and alpha;
+discrete masks/capacity do not. Masked logits can retain LapSum-coupled
+gradients. Existing discrete forwards use the same dispatch engine but keep
+all explicitly selected requests, including numerically zero weights.
+Their auxiliary loss, metrics, execution order and checkpoint keys remain
+unchanged. This entry point returns only tokens, not soft loss or metrics.
 
 The discrete cap is `c = min(E, ceil(k * hard_threshold_coeff))`, using detached
 k only for this cap. Stable descending sorting breaks ties by lower expert

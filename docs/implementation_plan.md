@@ -539,7 +539,7 @@ failing tests, and surgical implementation following the project standards.
   - Gates below threshold are zeroed, producing dynamic sparsity where each token
     activates a variable number of experts $K_t \in [1, \text{cap}]$.
   - Optional cosine temperature schedule for $\alpha$ during training.
-- [ ] **S10.3** Variable-expert dispatch and capacity handling in `MoEFFN`.
+- [x] **S10.3** Variable-expert dispatch and capacity handling in `MoEFFN`.
   - Generalize `MoEFFN._dispatch` from fixed-$K$ to variable non-zero expert
     assignments per token without padding or fixed-$K$ scatter shapes.
   - Per-expert assignment capacity $C = \lceil k \cdot \frac{T}{E} \cdot \text{capacity\_factor} \rceil$,
@@ -547,6 +547,20 @@ failing tests, and surgical implementation following the project standards.
     accumulation preserving token order.
   - Verify identical-expert behavior, selective gradients, and dropped-token
     handling.
+  - Implemented the approved `forward_with_gates(x, *, gates, k)` entry point
+    and a shared packed-assignment engine. Existing discrete routes retain
+    zero-valued selected requests; constructor/state-dict layout, auxiliary
+    loss and metrics remain unchanged. Soft model/configuration integration
+    is deferred.
+  - Independent loop and raw-mass references verify fractional capacity,
+    stable ties, token order, noncontiguous inputs, dropping and selective
+    gradients, including real-router k/alpha gradients and zero-request
+    backward. Two staged numerical assertion failures established behavioral
+    regression evidence; a fixture setup failure was not counted as evidence.
+  - Verified: 167 CPU model tests, six uninstrumented boundary cases and nine
+    selected native MPS checks passed. After the review naming clarification,
+    all 54 MoEFFN tests and lint/format/type/whitespace checks passed again.
+    CUDA remains unexecuted. Review approved; no commit or training run.
 - [ ] **S10.4** Global layer-wise budget and learnable $k$ (`learn_k`).
   - Add learnable scalar parameter $\eta_l \in \mathbb{R}$ per MoE layer.
   - In `ViT`, assemble $\boldsymbol{\eta} = [\eta_1, \dots, \eta_L]$ and compute
