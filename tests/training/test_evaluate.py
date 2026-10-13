@@ -771,6 +771,53 @@ def test_duplicate_validation_steps_cannot_replace_a_missing_epoch(
 
 
 @pytest.mark.parametrize(
+    argnames="invalid",
+    argvalues=["existing-output", "symlink-output", "output-suffix"],
+)
+def test_invalid_output_fails_before_tracking_access(
+    tmp_path: Path, invalid: str
+) -> None:
+    evaluation = import_module(name="moe_experiments.training.evaluate")
+    database = tmp_path / "tracking" / "mlflow.db"
+    root = tmp_path / "data"
+    repository = tmp_path / "repository"
+    output = tmp_path / "test.json"
+    target = tmp_path / "missing.json"
+    if invalid == "existing-output":
+        output.write_text(data="preserve", encoding="utf-8")
+    elif invalid == "symlink-output":
+        output.symlink_to(target=target)
+    else:
+        output = tmp_path / "result.txt"
+
+    exception = ValueError if invalid == "output-suffix" else FileExistsError
+    message = (
+        "must end in .json" if invalid == "output-suffix" else "already exists"
+    )
+    with pytest.raises(expected_exception=exception, match=message):
+        evaluation.evaluate(
+            tracking_database=database,
+            run_id="unused",
+            checkpoint_artifact="best/best.ckpt",
+            root=root,
+            repository=repository,
+            output=output,
+        )
+
+    assert not database.parent.exists()
+    assert not root.exists()
+    assert not repository.exists()
+    assert not target.exists()
+    if invalid == "existing-output":
+        assert output.read_text(encoding="utf-8") == "preserve"
+    elif invalid == "symlink-output":
+        assert output.is_symlink()
+        assert output.readlink() == target
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         "failed",
@@ -782,9 +829,6 @@ def test_duplicate_validation_steps_cannot_replace_a_missing_epoch(
         "score",
         "epoch",
         "config",
-        "existing-output",
-        "symlink-output",
-        "output-suffix",
         "cardinality",
     ],
 )
@@ -843,23 +887,11 @@ def test_preflight_rejects_invalid_inputs_without_reservation_or_inference(
             dictionary=config.model_dump(mode="json"),
             artifact_file="config/resolved.json",
         )
-    elif invalid in ("existing-output", "symlink-output"):
-        source.output.parent.mkdir()
-        if invalid == "existing-output":
-            source.output.write_text(data="preserve", encoding="utf-8")
-        else:
-            source.output.symlink_to(target=tmp_path / "missing.json")
-    elif invalid == "output-suffix":
-        source.arguments[source.arguments.index("--output") + 1] = str(
-            object=tmp_path / "result.txt"
-        )
     else:
         dataset_boundary.sizes[False] = 9999
     exception: type[Exception] = {
         "missing-artifact": MlflowException,
         "config": RuntimeError,
-        "existing-output": FileExistsError,
-        "symlink-output": FileExistsError,
     }.get(invalid, ValueError)
     with pytest.raises(expected_exception=exception):
         invoke(source=source, device=device)
@@ -878,12 +910,7 @@ def test_preflight_rejects_invalid_inputs_without_reservation_or_inference(
     assert dataset_boundary.calls == (
         [False] if invalid == "cardinality" else []
     )
-    if invalid == "existing-output":
-        assert source.output.read_text(encoding="utf-8") == "preserve"
-    elif invalid == "symlink-output":
-        assert source.output.is_symlink()
-    else:
-        assert not source.output.exists()
+    assert not source.output.exists()
 
 
 def test_post_reservation_write_failure_stays_failed_and_cannot_retry(
