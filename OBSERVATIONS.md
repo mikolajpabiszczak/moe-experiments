@@ -1850,3 +1850,39 @@ for recipe provenance and baseline-count wording only.
   executed; the existing exact-replay limitation remains explicit.
   Evaluation fixtures and repeated full-cardinality checks still need
   their separately approved cleanup.
+
+### 2026-10-13 · Implementation · Prepare evaluation inputs without fitting
+- **Context:** Approved evaluation cleanup after CLI/tracking maintenance
+  commit `86792cd`. The prepared checkpoint/MLflow input boundary was
+  explicitly approved; production code and data fixtures remain unchanged.
+- **Observation:** Evaluation cases decreased from 26 to 21. Source fits
+  decreased from 26 to two: dense with omitted legacy configuration fields
+  and top-2 MoE with saved AutoAugment/smoothing enabled. The evaluation
+  module grew from 904 to 939 lines to construct explicit prepared artifact
+  inputs instead of training for validation. Three full test traversals
+  remain: two successful evaluations and the post-reservation write race.
+- **Evidence / reasoning:** All 30 evaluation/pipeline baseline cases passed
+  in 121.19 seconds; the corresponding reduced 25-case selection passed in
+  57.70 seconds. These are observed runs, not a performance benchmark.
+  The final full CPU suite passed all 624 cases without coverage. Both
+  retained native-checkpoint evaluations passed on MPS, genuinely iterating
+  10,000 examples in batches of 4,096, 4,096 and 1,808. Exact selected weights,
+  independent classification/router references, hashes, artifact contents,
+  parent/child lifecycle and once-only rejection remain verified. Pylance
+  confirmed both callers accept the explicit source-factory `train` flag;
+  Ruff lint/format and ty pass.
+- **Consequence:** Non-training cases use real model tensors and temporary
+  SQLite/artifact storage, with prepared selection metadata/history and
+  inert optimizer/scheduler placeholders. These inputs do not establish
+  native training-state authenticity; the two real-fit evaluation cases
+  and CLI/tracking tests cover native checkpoint production. No model,
+  inference, loss, sample counter or Trainer implementation is replaced.
+  The missing-database case needs no source fixture. Repository-scratch
+  status and exact dirty-tag checks now run inside both successful
+  evaluations. All thirteen distinct preflight failures, duplicate-history
+  protection and path/symlink/output-preservation regressions remain.
+  The write race still reaches exclusive output creation after full
+  inference; an earlier inference failure would not prove that contract.
+  No production/dependency changes, external downloads, new suppressions
+  or numbered-plan status updates were made. CUDA was not executed;
+  data/pipeline pruning remains outside this step.

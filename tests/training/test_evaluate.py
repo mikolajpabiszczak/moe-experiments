@@ -193,52 +193,6 @@ def test_inferred_dangling_symlink_fails_without_reservation(
     )
 
 
-def test_evaluation_scratch_preserves_repository_provenance(
-    source: SourceRun,
-    device: torch.device,
-    dataset_boundary: DatasetBoundary,
-) -> None:
-    # Regression: in-repository artifact scratch changed read-only git status.
-    arguments = [
-        "git",
-        "--no-pager",
-        "-C",
-        str(object=_ROOT),
-        "status",
-        "--porcelain",
-    ]
-    before = subprocess.run(
-        args=arguments, check=True, capture_output=True, text=True
-    ).stdout
-    observed: list[str] = []
-
-    def observe(
-        module: torch.nn.Module,
-        inputs: tuple[object, ...],
-        output: object,
-    ) -> None:
-        if isinstance(module, ViT):
-            status = subprocess.run(
-                args=arguments, check=True, capture_output=True, text=True
-            ).stdout
-            observed.append(status)
-            assert status == before
-
-    hook = torch.nn.modules.module.register_module_forward_hook(hook=observe)
-    try:
-        invoke(source=source, device=device)
-    finally:
-        hook.remove()
-    assert len(observed) == 3
-    assert dataset_boundary.calls == [False]
-    run_id = source.client.get_run(run_id=source.run_id).data.tags[
-        "evaluation_run_id"
-    ]
-    assert source.client.get_run(run_id=run_id).data.tags["git_dirty"] == (
-        "true" if before.strip() else "false"
-    )
-
-
 @dataclass
 class SourceRun:
     arguments: list[str]
@@ -261,6 +215,7 @@ def source(
         device=device,
         cifar_archive=cifar_archive,
         top_k=0,
+        train=False,
     )
 
 
@@ -270,6 +225,7 @@ def make_source(
     device: torch.device,
     cifar_archive: CifarArchive,
     top_k: int,
+    train: bool,
     label_smoothing: float = 0.0,
 ) -> SourceRun:
     shutil.copytree(
@@ -355,8 +311,6 @@ def make_source(
             min_lr=0.0001,
             aux_loss_weight=0.01 if top_k else 0.0,
         )
-        images = torch.randn(size=(3, 3, 32, 32), device=device)
-        targets = torch.zeros(size=(3,), dtype=torch.int64, device=device)
     training_logger = build_mlflow_logger(
         database_path=tmp_path / "tracking" / "mlflow.db",
         artifact_root=tmp_path / "artifacts",
@@ -366,42 +320,96 @@ def make_source(
         resolved_config=config.model_dump(mode="json"),
     )
     checkpoint = tmp_path / "checkpoints" / "best.ckpt"
-    with device_advisories(device=device):
-        trainer = Trainer(
-            accelerator=device.type,
-            devices=1,
-            max_epochs=2,
-            default_root_dir=tmp_path,
-            num_sanity_val_steps=0,
-            logger=training_logger,
-            log_every_n_steps=1,
-            callbacks=[
-                ModelCheckpoint(
-                    dirpath=checkpoint.parent,
-                    filename="best",
-                    monitor="val_accuracy",
-                    mode="max",
-                    save_top_k=1,
-                    save_last=False,
-                    save_on_train_epoch_end=False,
-                    enable_version_counter=False,
-                    auto_insert_metric_name=False,
-                )
-            ],
-            enable_progress_bar=False,
-            enable_model_summary=False,
-        )
-    loader = DataLoader(
-        dataset=TensorDataset(images, targets),
-        batch_size=3,
-        shuffle=False,
-    )
-    with loader_advisory(stage="train"):
-        trainer.fit(
-            model=module, train_dataloaders=loader, val_dataloaders=loader
-        )
     run_id = training_logger.run_id
     assert isinstance(run_id, str)
+    if train:
+        images = torch.randn(size=(3, 3, 32, 32), device=device)
+        targets = torch.zeros(size=(3,), dtype=torch.int64, device=device)
+        with device_advisories(device=device):
+            trainer = Trainer(
+                accelerator=device.type,
+                devices=1,
+                max_epochs=2,
+                default_root_dir=tmp_path,
+                num_sanity_val_steps=0,
+                logger=training_logger,
+                log_every_n_steps=1,
+                callbacks=[
+                    ModelCheckpoint(
+                        dirpath=checkpoint.parent,
+                        filename="best",
+                        monitor="val_accuracy",
+                        mode="max",
+                        save_top_k=1,
+                        save_last=False,
+                        save_on_train_epoch_end=False,
+                        enable_version_counter=False,
+                        auto_insert_metric_name=False,
+                    )
+                ],
+                enable_progress_bar=False,
+                enable_model_summary=False,
+            )
+        loader = DataLoader(
+            dataset=TensorDataset(images, targets),
+            batch_size=3,
+            shuffle=False,
+        )
+        with loader_advisory(stage="train"):
+            trainer.fit(
+                model=module, train_dataloaders=loader, val_dataloaders=loader
+            )
+    else:
+        checkpoint.parent.mkdir()
+        score = torch.tensor(data=1.0, device=device)
+        original = str(object=checkpoint)
+        # Preflight reads only the optimizer/scheduler entries' presence.
+        # Native full checkpoints are covered by the real-fit cases.
+        torch.save(
+            obj={
+                "epoch": 0,
+                "global_step": 1,
+                "state_dict": module.state_dict(),
+                "optimizer_states": [{}],
+                "lr_schedulers": [{}],
+                "callbacks": {
+                    "ModelCheckpoint": {
+                        "monitor": "val_accuracy",
+                        "best_model_path": original,
+                        "best_model_score": score,
+                        "best_k_models": {original: score},
+                    }
+                },
+            },
+            f=checkpoint,
+        )
+        client = training_logger.experiment
+        client.log_artifact(
+            run_id=run_id,
+            local_path=original,
+            artifact_path="best",
+        )
+        client.log_dict(
+            run_id=run_id,
+            dictionary={
+                "original_filename": checkpoint.name,
+                "score": 1.0,
+                "Checkpoint": {
+                    "monitor": "val_accuracy",
+                    "mode": "max",
+                    "save_last": False,
+                    "save_top_k": 1,
+                    "save_weights_only": False,
+                    "_every_n_train_steps": 0,
+                },
+            },
+            artifact_file="best/metadata.yaml",
+        )
+        for step in range(2):
+            client.log_metric(
+                run_id=run_id, key="val_accuracy", value=1.0, step=step
+            )
+        training_logger.finalize(status="success")
     output = tmp_path / "results" / "test.json"
     return SourceRun(
         arguments=[
@@ -451,8 +459,11 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
         torch.backends.cudnn.benchmark = benchmark
 
 
-@pytest.mark.parametrize("top_k", [0, 1, 2], ids=["dense", "top1", "top2"])
-@pytest.mark.parametrize(argnames="smoothing", argvalues=[None, 0.1])
+@pytest.mark.parametrize(
+    argnames=("top_k", "smoothing"),
+    argvalues=[(0, None), (2, 0.1)],
+    ids=["dense-legacy", "top2-nondefault"],
+)
 def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     tmp_path: Path,
     device: torch.device,
@@ -466,6 +477,7 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
         device=device,
         cifar_archive=cifar_archive,
         top_k=top_k,
+        train=True,
         label_smoothing=smoothing if smoothing is not None else 0.0,
     )
     if smoothing is None:
@@ -507,6 +519,17 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     )
     owners: list[ClassificationModule] = []
     batches: list[int] = []
+    git_arguments = [
+        "git",
+        "--no-pager",
+        "-C",
+        str(object=_ROOT),
+        "status",
+        "--porcelain",
+    ]
+    git_before = subprocess.run(
+        args=git_arguments, check=True, capture_output=True, text=True
+    ).stdout
 
     def register(
         module: torch.nn.Module,
@@ -545,6 +568,11 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
                 actual=images[0], expected=(pixels - mean) / std
             )
         if owners and module is owners[0].model.head:
+            # Regression: artifact scratch must not change repository status.
+            git_during = subprocess.run(
+                args=git_arguments, check=True, capture_output=True, text=True
+            ).stdout
+            assert git_during == git_before
             assert isinstance(output, torch.Tensor)
             assert output.shape[1] == 100
             assert not torch.is_grad_enabled()
@@ -651,7 +679,9 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     assert evaluation.data.tags["source_run_id"] == source.run_id
     assert parent.data.tags["evaluation_run_id"] == evaluation_id
     assert evaluation.data.tags["git_commit"] == parent.data.tags["git_commit"]
-    assert evaluation.data.tags["git_dirty"] in ("true", "false")
+    assert evaluation.data.tags["git_dirty"] == (
+        "true" if git_before.strip() else "false"
+    )
     assert not any(key.startswith("test_") for key in parent.data.metrics)
     for key, value in expected.items():
         assert evaluation.data.metrics[key] == pytest.approx(expected=value)
@@ -893,12 +923,17 @@ def test_post_reservation_write_failure_stays_failed_and_cannot_retry(
 
 
 def test_missing_tracking_database_is_not_created(
-    source: SourceRun, tmp_path: Path, device: torch.device
+    tmp_path: Path,
 ) -> None:
+    evaluation = import_module(name="moe_experiments.training.evaluate")
     database = tmp_path / "absent" / "mlflow.db"
-    source.arguments[source.arguments.index("--tracking-database") + 1] = str(
-        object=database
-    )
     with pytest.raises(expected_exception=FileNotFoundError):
-        invoke(source=source, device=device)
+        evaluation.evaluate(
+            tracking_database=database,
+            run_id="unused",
+            checkpoint_artifact="best/best.ckpt",
+            root=tmp_path / "data",
+            repository=_ROOT,
+            output=tmp_path / "test.json",
+        )
     assert not database.parent.exists()
