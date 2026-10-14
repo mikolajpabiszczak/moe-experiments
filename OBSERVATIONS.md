@@ -2222,3 +2222,25 @@ for recipe provenance and baseline-count wording only.
   responsibilities without cached routers, new parameters, detached budgets
   or checkpoint-key changes. Invalid composition and allocation modes retain
   their existing ValueError behavior.
+
+### 2026-10-14 · Implementation · Separate MoE routing mode validation
+- **Context:** Approved behavior-preserving configuration maintenance after
+  the constructor and soft-budget refactors.
+- **Observation:** Private `_validate_soft_mode` and `_validate_top_k_mode`
+  helpers separate required soft settings from settings forbidden in discrete
+  routing. One typed module-level `_SOFT_FIELDS` tuple preserves the field
+  check order without adding a Pydantic field.
+- **Evidence / reasoning:** The unchanged MoE, model, loader and recipe tests
+  pass before the refactor. The existing after-validator retains its name,
+  mode dispatch, shared expert-count check and return value; mode rules retain
+  their existing ValueError messages.
+  The same 192 checks pass afterward, including nested budget validation,
+  YAML/JSON round-trips and shipped recipe invariants. A Debtmap 0.24.1
+  Compose rerun reduces the total score from 83.11 to 60.43: neither the
+  public validator nor its new helpers is reported, and the other four
+  finding scores are unchanged. Ruff lint/format, ty and whitespace checks
+  pass.
+- **Consequence:** Configuration fields, defaults and schema stay unchanged.
+  Layer-dependent learned-budget bounds remain in ModelConfig, while positive
+  soft auxiliary weights remain valid for programmatic configuration and
+  production's zero-weight requirement stays at the lifecycle boundary.

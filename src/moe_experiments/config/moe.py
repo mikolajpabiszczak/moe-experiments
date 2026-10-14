@@ -1,8 +1,16 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+_SOFT_FIELDS: Final[tuple[str, ...]] = (
+    "k_target",
+    "alpha_start",
+    "alpha_end",
+    "tau",
+    "hard_threshold_coeff",
+)
 
 
 class MoEConfig(BaseModel):
@@ -134,35 +142,46 @@ class MoEConfig(BaseModel):
         """Validate mode-specific routing settings.
 
         Returns:
-            This configuration after checking the expert selection count.
+            This configuration after checking routing settings and the
+            expert selection count.
 
         Raises:
             ValueError: If routing settings conflict or a budget is invalid.
         """
-        soft_fields = (
-            "k_target",
-            "alpha_start",
-            "alpha_end",
-            "tau",
-            "hard_threshold_coeff",
-        )
         if self.routing_mode == "soft_moe":
-            for field in soft_fields:
-                if getattr(self, field) is None:
-                    raise ValueError(f"{field} is required for soft_moe")
-            if self.top_k != 1:
-                raise ValueError("soft_moe requires unused top_k=1")
-            if self.k_target is not None and self.k_target >= self.num_experts:
-                raise ValueError("k_target must be below num_experts")
+            self._validate_soft_mode()
         else:
-            for field in soft_fields:
-                if getattr(self, field) is not None:
-                    raise ValueError(f"{field} requires soft_moe")
-            if self.learn_k:
-                raise ValueError("learn_k requires soft_moe")
+            self._validate_top_k_mode()
         if self.top_k > self.num_experts:
             raise ValueError(
                 "top_k must not exceed num_experts "
                 f"(got {self.top_k} and {self.num_experts})"
             )
         return self
+
+    def _validate_soft_mode(self) -> None:
+        """Require complete soft settings and a target below the expert count.
+
+        Raises:
+            ValueError: If a required soft field is missing, top_k is not one,
+                or k_target reaches the expert count.
+        """
+        for field in _SOFT_FIELDS:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} is required for soft_moe")
+        if self.top_k != 1:
+            raise ValueError("soft_moe requires unused top_k=1")
+        if self.k_target is not None and self.k_target >= self.num_experts:
+            raise ValueError("k_target must be below num_experts")
+
+    def _validate_top_k_mode(self) -> None:
+        """Reject soft-only settings for discrete top-k routing.
+
+        Raises:
+            ValueError: If a soft-only field is supplied or learn_k is enabled.
+        """
+        for field in _SOFT_FIELDS:
+            if getattr(self, field) is not None:
+                raise ValueError(f"{field} requires soft_moe")
+        if self.learn_k:
+            raise ValueError("learn_k requires soft_moe")
