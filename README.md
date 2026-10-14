@@ -82,6 +82,25 @@ DIR produces `best.ckpt`; explicit CHECKPOINT wins. Training verifies data and
 refreshes the split without downloading, and never evaluates the test set.
 Use new output paths: no overwrite, resume or `--force` bypass.
 
+### SoftMoE comparison variants
+
+| Soft AA recipe | Continuous mean budget |
+| --- | --- |
+| [softmoe4_k1-aa](configs/softmoe4_k1-aa.yaml) | 1.0, fixed |
+| [softmoe4_k1p25-aa](configs/softmoe4_k1p25-aa.yaml) | 1.25, fixed |
+| [softmoe4_k1p25_learn_k-aa](configs/softmoe4_k1p25_learn_k-aa.yaml) | 1.25, learned |
+
+Also full seed-1 MPS runs, using the AA baseline's shared training settings:
+
+```bash
+task train CONFIG=configs/softmoe4_k1p25_learn_k-aa.yaml \
+  DIR=models/softmoe4_k1p25_learn_k-aa-seed1
+```
+
+The k=1.25 pair isolates allocation learning. See the
+[soft comparison contract](docs/experiment_spec.md#softmoe-comparison-family)
+for routing settings, budgets and the soft/discrete auxiliary-loss difference.
+
 <a id="preparing-seeds-2-and-3"></a>
 
 For final comparisons, copy complete recipes for seeds 2/3, changing only
@@ -108,8 +127,9 @@ Results default beside the original checkpoint; override DIR or OUTPUT explicitl
 even if it later fails. New outputs/`--force` cannot repeat evaluation.
 See [output and recovery rules](docs/experiment_spec.md#final-test-evaluation).
 
-Collect six variants x three seeds; report test-accuracy mean/std, never tune
-on test results. Aggregation and additional compute measurements are not automated.
+For the chosen comparison family, collect seeds 1/2/3 and report test-accuracy
+mean/std, never tune on test results. Aggregation and additional compute
+measurements are not automated.
 
 <a id="tracking-and-artifacts"></a>
 <a id="development-checks"></a>

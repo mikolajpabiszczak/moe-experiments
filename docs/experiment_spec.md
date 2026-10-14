@@ -9,9 +9,9 @@ the [implementation plan](implementation_plan.md), and development rules in
 Configuration, dense/top-k/soft MoE ViTs, data preparation, Task orchestration,
 training, routing diagnostics, MLflow tracking, best-validation checkpoints
 and once-only final evaluation are implemented. AutoAugment, label smoothing
-and both six-variant recipe families are available. Soft comparison recipes
-remain separately approved future work. Full comparison runs and additional
-compute measurements are not automated or claimed complete.
+and both six-variant recipe families are available, alongside a three-recipe
+soft AA comparison family. Full comparison runs and additional compute
+measurements are not automated or claimed complete.
 
 ## Goal and comparison
 
@@ -67,10 +67,11 @@ approved defaults, never recipe names or environment overrides.
 
 ### Recipes and parameter budgets
 
-Both families contain six standalone seed-1 recipes with MPS/float32,
-200 epochs and all batches. Within a family, only `name`/`model.moe` differ.
+The original and discrete AA families contain six standalone seed-1 recipes
+each with MPS/float32, 200 epochs and all batches. Within a family, only
+`name`/`model.moe` differ.
 Shared defaults above apply except the explicit recipe device.
-All MoE recipes use capacity factor 1.25 and auxiliary weight 0.01.
+All discrete MoE recipes use capacity factor 1.25 and auxiliary weight 0.01.
 
 | Original / AutoAugment recipe | Experts / top-k / width | Total FFN linear weights | Total / active weight ratios | Model parameters |
 | --- | --- | ---: | --- | ---: |
@@ -109,6 +110,63 @@ standard-normal CLS/positions, no explicit clipping, mixed precision and
 epoch-indexed scheduling. Its patch=8 means eight patches per side, not
 eight-pixel patches. Its reported 66.54% uses all 50000 training images and
 official-test validation; our held-out protocol and budget remain different.
+
+### SoftMoE comparison family
+
+Three standalone AA recipes share the existing AA family's seed, backbone,
+data, augmentation, smoothing, optimizer, LR schedule and runtime settings:
+seed 1, width 192, six blocks, three heads, expert width 768, batch 128,
+200 epochs, split seed 42, MPS/float32 and all batches. They change only
+name/model.moe relative to the dense AA baseline. Soft run names are the
+filename variant followed by `_autoaugment_smoothing`.
+
+| Recipe | Continuous mean budget / allocation | FFN linear weights | Stored FFN weight ratio | Model parameters |
+| --- | --- | ---: | ---: | ---: |
+| [softmoe4_k1-aa](../configs/softmoe4_k1-aa.yaml) | 1.0 / fixed | 7,077,888 | 4 | 8,041,276 |
+| [softmoe4_k1p25-aa](../configs/softmoe4_k1p25-aa.yaml) | 1.25 / fixed | 7,077,888 | 4 | 8,041,276 |
+| [softmoe4_k1p25_learn_k-aa](../configs/softmoe4_k1p25_learn_k-aa.yaml) | 1.25 / learned | 7,077,888 | 4 | 8,041,282 |
+
+All use four experts, routing_mode=soft_moe, the unused top_k=1 placeholder,
+capacity_factor=1.25, aux_loss_weight=0.0, alpha_start=1.0, alpha_end=0.1,
+tau=1.0 and hard_threshold_coeff=1.25. The optimizer-update cosine schedule
+sharpens the positive-temperature relaxation. These are exploratory starting
+settings, not tuned optima, accuracy promises or a paper reproduction.
+The hard cap limits requests/token; capacity_factor instead limits retained
+assignments/expert. Fixed recipes permit one or two requested
+experts/token; capacity can still drop every assignment for a token.
+
+The k=1.25 fixed/learned pair differs only in name and learn_k, isolating
+layer-allocation learning at equal continuous mean budget and shared settings.
+The k=1 recipe is a separate lower-budget reference. For four experts and six
+participating layers, learned targets require 1 <= k_target < 1.5; target one
+cannot redistribute allocation. Six scalar eta parameters explain the learned
+model's six extra parameters. FFN weight ratios exclude biases/routers/eta;
+the model counts include all registered parameters.
+
+Continuous k is gate mass, not an active FFN linear-weight or FLOPs ratio.
+For a batch with T tokens/layer, let A_l be the number of retained assignments
+in layer l. With M layers and equal expert/dense FFN widths, the active FFN
+linear-weight ratio to dense is `sum_l(A_l)/(M*T)`. More generally multiply
+by `expert_hidden_dim/ffn_hidden_dim`. Before capacity the request ratio uses
+the mean of the logged per-layer mean_active_experts instead.
+At batch level, `A_l = T*mean_active_experts_l - sum_e(capacity_overflow_l,e)`.
+Epoch ratios must aggregate assignment/token totals, not average unequal
+batches equally. Continuous budgets, requested/retained counts, dropping,
+stored parameters and whole-model compute are distinct; identical k does not
+guarantee identical realized compute. Current diagnostics do not log token
+totals or automate retained-ratio, FLOPs, throughput or memory measurements.
+
+Use validation only to explore/freeze shared soft routing settings and select
+each run's best checkpoint. Final comparisons use seeds 1, 2, 3, keeping the
+split and shared settings unchanged. Existing dense/discrete AA recipes remain
+reference models, but soft training is classification-only while discrete MoE
+uses auxiliary weight 0.01; disclose this difference rather than claiming a
+routing-only ablation. No auxiliary-disabled discrete control is shipped here.
+After settings are frozen, the owner evaluates each selected checkpoint once
+on the official test set, using its saved validation alpha, not necessarily
+the terminal 0.1. Report test-accuracy mean/std and preserve selected epoch,
+configuration/provenance and routing diagnostics. Do not tune on test results;
+recipe availability does not authorize agent-launched comparison runs.
 
 ## Dense model
 
@@ -322,7 +380,8 @@ scalar tensor `k`; each layer passes the same budget to its router and
 supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
 reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
 Dense/discrete models retain their interfaces, initialization and checkpoint
-keys. Soft recipes remain separately approved comparison work.
+keys. Soft recipes and production lifecycle follow their explicit contracts
+in this specification.
 
 ### Soft routing diagnostics (S10.6 contract)
 
@@ -782,8 +841,9 @@ recipe with explicit parameter selection rather than a new name alone.
   variants without a defined balancing loss. Disclose this objective difference;
   it is not a routing-only ablation. Exploration may use one seed;
   final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
-- Launch dense, moe2, moe4, moe8, moe4_matched and moe4_top2 as described in the
-  [launch guide](../README.md#launching-all-six-comparison-variants).
+- Launch the original/discrete families and the three soft AA variants as
+  described in the [launch guide](../README.md#launching-all-six-comparison-variants)
+  and [soft recipe guide](../README.md#softmoe-comparison-variants).
   Tracked recipes provide seed 1. Prepare standalone seed-2/seed-3 copies manually,
   changing only the top-level run seed and optionally descriptive name; preserve
   split seed 42 and other settings. Any owner-selected device change applies

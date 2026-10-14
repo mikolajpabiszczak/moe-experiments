@@ -2112,3 +2112,35 @@ for recipe provenance and baseline-count wording only.
   explicit implementation settings, with None for dense/top-k. No new
   dependencies, downloads, official-test inference, full experiment runs or
   recipes were introduced. CUDA remains unexecuted.
+
+### 2026-10-14 · Experiment · A same-budget soft allocation comparison
+- **Context:** S10.7b, approved standalone AA recipe family; no comparison
+  runs have been launched.
+- **Observation:** The fixed/learned pair uses k_target=1.25 and differs only
+  in name/learn_k. Fixed k=1 is a separate lower-budget reference: at target
+  one the allocation formula cannot redistribute budgets, and four experts
+  across six layers require learned targets below 1.5.
+  All recipes preserve the AA backbone/data/optimization/seed/device settings,
+  with alpha 1.0→0.1, tau 1.0, hard cap coefficient 1.25, capacity factor 1.25
+  and explicit zero auxiliary weight.
+- **Evidence / reasoning:** The
+  [pinned reference](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch)
+  defaults the hard cap coefficient to 1.25 and threshold coefficient to 2.0.
+  With E=4 and k=1, the latter's nominal threshold is k/2, generally reducing
+  requests to one except tied scores; the approved local tau=1 instead allows
+  variable requests up to the cap. Local positive-temperature endpoints are
+  exploratory settings, not a reproduction of the reference's signed alpha
+  defaults or multi-point clock. Staging the learned recipe as fixed caused
+  two behavioral failures: its allocation flag was false, and real CPU
+  registration counted 8,041,276 rather than 8,041,282 parameters.
+  After correction, all 34 recipe checks pass, including existing families,
+  exact pair isolation and independently derived fixed/learned counts.
+  Ruff lint/format, ty and whitespace checks pass; no forward/training run
+  or accelerator check was needed for these configuration/counting assertions.
+- **Consequence:** Compare allocation learning through the equal-budget pair,
+  not k=1 versus learned k=1.25. Stored FFN weights are 4× dense, but continuous
+  k does not establish equal retained assignments or whole-model compute.
+  Report requested/retained counts and dropping separately, and disclose the
+  soft/discrete auxiliary-objective difference. Freeze settings on validation
+  before owner-launched final seeds/testing; use each selected checkpoint's
+  saved alpha. No source behavior, dependencies or run artifacts change.

@@ -1,0 +1,62 @@
+name: softmoe4_k1p25_autoaugment_smoothing
+seed: 1
+
+model:
+  image_size: 32
+  patch_size: 4
+  in_channels: 3
+  num_classes: 100
+  d_model: 192
+  num_layers: 6
+  num_heads: 3
+  ffn_hidden_dim: 768
+  dropout: 0.0
+  attention_dropout: 0.0
+  cls_init_std: 0.02
+  moe:
+    num_experts: 4
+    expert_hidden_dim: 768
+    top_k: 1
+    capacity_factor: 1.25
+    aux_loss_weight: 0.0
+    routing_mode: soft_moe
+    k_target: 1.25
+    alpha_start: 1.0
+    alpha_end: 0.1
+    tau: 1.0
+    hard_threshold_coeff: 1.25
+    learn_k: false
+
+data:
+  dataset: cifar100
+  autoaugment: true
+  crop_padding: 4
+  horizontal_flip_prob: 0.5
+  num_workers: 0
+  pin_memory: false
+  train_drop_last: true
+  split_seed: 42
+  train_size: 45000
+  val_size: 5000
+  batch_size: 128
+
+optim:
+  label_smoothing: 0.1
+  optimizer:
+    name: adamw
+    lr: 0.0003
+    weight_decay: 0.05
+    betas: [0.9, 0.999]
+    eps: 0.00000001
+  epochs: 200
+  warmup_epochs: 10
+  min_lr: 0.000001
+  gradient_clip_val: 1.0
+  accumulate_grad_batches: 1
+
+runtime:
+  device: mps
+  precision: 32-true
+  log_every_n_steps: 50
+  limit_train_batches: null
+  limit_val_batches: null

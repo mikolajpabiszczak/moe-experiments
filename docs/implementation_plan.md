@@ -615,11 +615,16 @@ failing tests, and surgical implementation following the project standards.
     selected native MPS lifecycle checks passed, including all-example
     synthetic evaluation. Ruff lint/format, ty and whitespace checks passed.
     CUDA is unexecuted. Review approved; no commit or experiment run.
-- [ ] **S10.7b** Controlled comparison recipes and evaluation protocol.
-  - Separate Plan gate after S10.7a; recipe membership, temperatures and
-    threshold settings remain open.
-  - Define benchmark recipes (e.g. `softmoe4_k1-aa.yaml`, `softmoe4_learn_k-aa.yaml`)
-    matching backbone, optimization, data, and seed settings of the approved S8.6
-    baseline family.
+- [x] **S10.7b** Controlled comparison recipes and evaluation protocol.
+  - Approved three standalone soft AA recipes: fixed k=1, fixed k=1.25,
+    learned k=1.25. The equal-budget pair differs only in name/learn_k.
+  - Shared alpha 1.0→0.1, tau 1.0, hard_threshold_coeff 1.25, capacity_factor
+    1.25 and zero auxiliary weight; preserve S8.6 shared settings and seed.
   - Document parameter counts, active compute ratios, and validation-based
-    comparison protocol.
+    comparison protocol without claiming matched realized compute or launching
+    runs. Verify conformance and real CPU parameter registration counts.
+  - Verified: all 34 recipe checks passed, including original/discrete family
+    compatibility, exact soft pair isolation and real fixed/learned counts.
+    Ruff lint/format, ty and whitespace checks passed. No training, forwards,
+    downloads or accelerator checks were run in this recipe/documentation step.
+    Review approved; no commit or comparison run.
