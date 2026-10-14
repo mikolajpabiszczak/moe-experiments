@@ -18,6 +18,7 @@ from mlflow.tracking.client import MlflowClient
 from torch import Tensor
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
+from torchmetrics.classification import MulticlassAccuracy
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.model import ModelConfig
@@ -26,7 +27,6 @@ from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
-from moe_experiments.training.loss import classification_loss
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import (
     JsonValue,
@@ -113,12 +113,13 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
             *,
             batch: Sequence[Tensor],
             stage: Literal["train", "val", "test"],
-            accuracy: object,
+            accuracy: MulticlassAccuracy,
         ) -> Tensor:
-            images, targets = batch
-            logits, metrics = self.model.forward_with_soft_metrics(
-                x=images, alpha=images.new_tensor(data=0.9)
-            )
+            images = batch[0]
+            with torch.no_grad():
+                _, metrics = self.model.forward_with_soft_metrics(
+                    x=images, alpha=images.new_tensor(data=0.9)
+                )
             for layer, values in metrics.items():
                 means = {
                     "mean_active_experts": values.mean_active_experts,
@@ -139,10 +140,7 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
                         expected.setdefault(key, {}).setdefault(
                             self.current_epoch, []
                         ).append((value.item(), weight))
-            self.log_soft_routing_metrics(stage=stage, layer_metrics=metrics)
-            return classification_loss(
-                logits=logits, targets=targets, label_smoothing=0.0
-            )
+            return super()._step(batch=batch, stage=stage, accuracy=accuracy)
 
     module = SoftDiagnosticModule(
         model=model,
@@ -153,6 +151,8 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
         warmup_epochs=0,
         min_lr=1e-30,
         label_smoothing=0.0,
+        alpha_start=0.9,
+        alpha_end=0.9,
     )
     config = ExperimentConfig(
         name="soft-metric-test",
@@ -167,6 +167,7 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
             ffn_hidden_dim=16,
             moe=MoEConfig(
                 routing_mode="soft_moe",
+                aux_loss_weight=0.0,
                 num_experts=4,
                 expert_hidden_dim=7,
                 k_target=1.5,

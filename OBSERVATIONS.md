@@ -2083,3 +2083,32 @@ for recipe provenance and baseline-count wording only.
   fabricated auxiliary loss. Explicit alpha and the logging adapter permit
   diagnostics without choosing production temperature-clock/loss policies.
   Production soft guards stay intact; no recipes or dependencies change.
+
+### 2026-10-14 · Implementation · Soft temperature belongs to the selected checkpoint
+- **Context:** S10.7a, approved production lifecycle prerequisite to comparison
+  recipes; temporary synthetic runs only.
+- **Observation:** Soft training uses the actual optimizer-update clock,
+  including capped batches and accumulation tails. Microbatches in the same
+  update share alpha; validation uses the last completed update's alpha.
+  A soft-only `soft_alpha` buffer preserves that value with the selected
+  weights, so final evaluation does not substitute the terminal temperature.
+  Dense/top-k state dictionaries have no new temperature key.
+- **Evidence / reasoning:** Staged public-step tests reached the old discrete
+  forward and failed. Before clock wiring, a capped four-update fit kept
+  alpha at 4 instead of the hand-calculated 4, 3.25, 1.75, 1 sequence; a
+  single-update fit used 4 instead of 1. Real CLI reload and earlier-best
+  checkpoint tests also failed their temperature assertions. Final checks
+  protect classification-only soft loss/gradients, learned allocation updates,
+  automatic epoch diagnostics/SQLite histories, strict state restoration,
+  and missing/nonfinite/nonpositive temperature rejection before reservation.
+  A real best checkpoint uses alpha 4 while the final model uses 1; evaluation
+  restores 4 and covers all 10000 synthetic examples exactly once.
+  All 252 related CPU checks and seven selected native MPS checks pass,
+  together with Ruff lint/format, ty and whitespace checks.
+- **Consequence:** Soft production requires explicit `aux_loss_weight=0.0`,
+  rejecting positive weights rather than silently ignoring an undefined
+  balancing loss. Discrete MoE keeps its existing auxiliary objective; future
+  comparisons must disclose the difference. Required alpha endpoints remain
+  explicit implementation settings, with None for dense/top-k. No new
+  dependencies, downloads, official-test inference, full experiment runs or
+  recipes were introduced. CUDA remains unexecuted.

@@ -65,15 +65,17 @@ class MoEConfig(BaseModel):
         default=0.01,
         ge=0.0,
         description=(
-            "Finite nonnegative weight of the MoE load-balancing loss "
-            "in the training objective; zero disables its contribution."
+            "Finite nonnegative weight of the top-k MoE load-balancing loss "
+            "in the training objective; zero disables its contribution. "
+            "Soft production training/evaluation require explicit zero; "
+            "no soft balancing loss is defined."
         ),
     )
     routing_mode: Literal["top_k", "soft_moe"] = Field(
         default="top_k",
         description=(
-            "Routing contract; soft_moe is not yet supported by "
-            "production train/evaluate."
+            "Routing contract; top_k uses discrete selection, soft_moe uses "
+            "continuous LapSum gates and dynamic thresholding."
         ),
     )
     k_target: float | None = Field(

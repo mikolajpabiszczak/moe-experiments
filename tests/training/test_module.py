@@ -1,5 +1,6 @@
 import math
 from collections.abc import Sequence
+from copy import deepcopy
 from pathlib import Path
 from typing import Literal, override
 
@@ -13,7 +14,7 @@ from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
-from tests.models.test_vit import make_small_moe_vit
+from tests.models.test_vit import make_small_moe_vit, make_soft_vit
 from tests.training.conftest import (
     loader_advisory,
     make_loader,
@@ -28,6 +29,63 @@ def expected_loss(*, labels: list[int]) -> float:
     return log_partition - sum(
         [2.0, 0.0, -1.0][label] for label in labels
     ) / len(labels)
+
+
+@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+def test_soft_steps_use_classification_loss_and_preserve_gradients(
+    device: torch.device, stage: str
+) -> None:
+    model = make_soft_vit(device=device)
+    reference = deepcopy(x=model)
+    module = ClassificationModule(
+        model=model,
+        lr=0.03,
+        weight_decay=0.0,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=0,
+        min_lr=0.03,
+        label_smoothing=0.1,
+        alpha_start=0.9,
+        alpha_end=0.2,
+        aux_loss_weight=0.0,
+    ).to(device=device)
+    images = torch.randn(size=(3, 3, 4, 4), device=device)
+    targets = torch.tensor(data=[0, 1, 2], device=device)
+    logits = reference.forward_with_soft_routing(
+        x=images, alpha=images.new_tensor(data=0.9)
+    )
+    assert logits.shape == (3, 5)
+    epsilon = 0.1 if stage == "train" else 0.0
+    q = torch.full_like(input=logits, fill_value=epsilon / 5.0)
+    q[torch.arange(end=3, device=device), targets] += 1.0 - epsilon
+    expected = -(q * logits.log_softmax(dim=-1)).sum(dim=-1).mean()
+    step = {
+        "train": module.training_step,
+        "val": module.validation_step,
+        "test": module.test_step,
+    }[stage]
+    # Regression: automatic steps previously selected the discrete forward.
+    with unattached_logging():
+        actual = step(batch=[images, targets], batch_idx=0)
+    assert actual.shape == ()
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=module(x=images), expected=logits)
+    actual.backward()
+    expected.backward()
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is not None
+        torch.testing.assert_close(
+            actual=parameter.grad,
+            expected=reference.get_parameter(target=name).grad,
+        )
+    for fragment in (".router.proj.", ".router.eta", ".experts."):
+        assert any(
+            parameter.grad is not None
+            and torch.count_nonzero(input=parameter.grad).item() > 0
+            for name, parameter in model.named_parameters()
+            if fragment in name
+        )
 
 
 def test_soft_logging_weights_tokens_and_resets(
@@ -69,6 +127,8 @@ def test_soft_logging_weights_tokens_and_resets(
         warmup_epochs=0,
         min_lr=0.03,
         label_smoothing=0.0,
+        alpha_start=None,
+        alpha_end=None,
     )
     trainer = make_trainer(
         device=torch.device(device="cpu"), tmp_path=tmp_path
@@ -117,6 +177,8 @@ def test_dense_smoothing_stage_loss_accuracy_and_gradient(
         warmup_epochs=1,
         min_lr=0.003,
         label_smoothing=epsilon,
+        alpha_start=None,
+        alpha_end=None,
     ).to(device=device)
     set_constant_logits(module=smoothed, device=device)
     images = torch.randn(size=(3, 3, 4, 4), device=device)
@@ -179,6 +241,8 @@ def make_balanced_loss_module(
     with device:
         return ClassificationModule(
             label_smoothing=label_smoothing,
+            alpha_start=None,
+            alpha_end=None,
             model=model,
             lr=lr,
             weight_decay=0.05,
@@ -378,6 +442,8 @@ def test_one_class_model_retains_supported_accuracy(
         )
         module = ClassificationModule(
             label_smoothing=0.0,
+            alpha_start=None,
+            alpha_end=None,
             model=model,
             lr=0.03,
             weight_decay=0.05,

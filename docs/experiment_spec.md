@@ -6,11 +6,12 @@ history belongs in [OBSERVATIONS.md](../OBSERVATIONS.md), scheduling/status in
 the [implementation plan](implementation_plan.md), and development rules in
 [AGENTS.md](../AGENTS.md). Unresolved choices require approval, not guesses.
 
-Configuration, dense/top-k MoE ViTs, data preparation, Task orchestration,
+Configuration, dense/top-k/soft MoE ViTs, data preparation, Task orchestration,
 training, routing diagnostics, MLflow tracking, best-validation checkpoints
 and once-only final evaluation are implemented. AutoAugment, label smoothing
-and both six-variant recipe families are available. Full comparison runs and
-additional compute measurements are not automated or claimed complete.
+and both six-variant recipe families are available. Soft comparison recipes
+remain separately approved future work. Full comparison runs and additional
+compute measurements are not automated or claimed complete.
 
 ## Goal and comparison
 
@@ -300,8 +301,8 @@ implementation differences, not claims of flaws in the paper.
 
 ### Layer-wise soft expert budget (S10.4 contract)
 
-Programmatic soft models opt in with ViT constructor settings `k_target`,
-`tau`, `hard_threshold_coeff` and `learn_k`. Production training integration remains future work. Soft routers register one scalar
+Soft models opt in with ViT constructor settings `k_target`,
+`tau`, `hard_threshold_coeff` and `learn_k`. Soft routers register one scalar
 `eta`, initialized to zero, only when learning allocation is enabled.
 For M participating layers, ViT stacks these parameters without detaching and
 computes `k_l = 1 + M*(k_target-1)*softmax(eta)_l`.
@@ -321,7 +322,7 @@ scalar tensor `k`; each layer passes the same budget to its router and
 supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
 reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
 Dense/discrete models retain their interfaces, initialization and checkpoint
-keys. Soft loss, recipes and production lifecycle remain deferred.
+keys. Soft recipes remain separately approved comparison work.
 
 ### Soft routing diagnostics (S10.6 contract)
 
@@ -352,8 +353,8 @@ Lightning owns token-weighted reduction, sums and independent stage/epoch
 reset. Names follow `{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}`
 for overflow vectors. Values persist as SQLite-backed MLflow metric histories;
 no duplicate JSON diagnostic artifact is produced.
-Automatic classification steps and production soft guards remain unchanged:
-this interface does not establish a temperature clock or soft-loss policy.
+Production soft classification steps use this adapter and the real soft
+metrics forward automatically, without a second routing pass.
 
 ### Soft routing configuration (S10.5 contract)
 
@@ -373,11 +374,37 @@ Top-k mode rejects non-null soft-only fields and learn_k=True. Soft mode
 requires the legacy top_k=1 compatibility placeholder, which is unused for
 soft routing; capacity uses k rather than top_k.
 
-Production train and evaluation commands explicitly reject soft_moe rather
-than silently constructing top-k models. Training rejects immediately after
-loading configuration, before side effects. Evaluation rejects after loading
-the source resolved configuration, before retrieving checkpoints, inference,
-or reserving test evaluation. Production soft forwarding, scheduling, loss and recipes remain deferred.
+Production builders supply the soft budget, allocation and threshold settings
+explicitly rather than constructing a top-k substitute. Soft production
+training/evaluation require `aux_loss_weight=0.0`: a positive value raises
+ValueError before training side effects or evaluation checkpoint retrieval
+and test reservation. The configuration still permits positive weights for
+programmatic diagnostics; no soft auxiliary loss is defined.
+
+### Soft production lifecycle (S10.7a contract)
+
+ClassificationModule takes required keyword-only `alpha_start` and `alpha_end`
+settings. Both are None for dense/top-k models and explicit positive endpoints
+for soft models. Soft training uses classification cross-entropy with configured
+training-only smoothing, without a balancing loss or fabricated auxiliary metric.
+AdamW includes all soft router/expert parameters and learned allocation scalars.
+
+Temperature uses the existing stateless cosine helper with zero-based upcoming
+optimizer-update index and the Trainer's finite estimated update count.
+Accumulated microbatches share alpha; capped batches and incomplete accumulation
+groups count exactly as in the LR schedule. First/last updates use start/end;
+one update uses end. Validation uses the last completed update's temperature
+without advancing or resetting the clock. Ordinary soft module forwards and
+test steps use the stored temperature.
+
+Only soft modules persist a scalar temperature buffer in their state dict.
+Best-validation checkpoints save the temperature used for that validation
+alongside the selected weights and allocation parameters. Final evaluation
+strictly restores this state, including when the best epoch precedes completion;
+it does not substitute alpha_end or restore an optimizer to recover the clock.
+Missing, nonfinite or nonpositive selected temperature state fails explicitly
+before inference and test reservation. Existing dense/top-k checkpoint keys
+and once-only evaluation, tracking and selection rules remain unchanged.
 
 ### Load-balancing loss and forward interfaces
 
@@ -492,9 +519,9 @@ validation/test use zero. Omitted legacy AutoAugment/smoothing fields resolve
 to false/zero. Both entry points supply required implementation settings;
 smoothing adds no state-dict keys.
 
-MoE training minimizes `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`,
+Top-k MoE training minimizes `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`,
 weighted once in the module. Zero-weight MoE still collects diagnostics.
-Dense training and all validation/test objectives are classification-only.
+Dense/soft training and all validation/test objectives are classification-only.
 Log epoch-only `{train,val,test}_{loss,accuracy}`, `train_classification_loss`,
 and unweighted `train_aux_loss` when MoE auxiliary training is enabled.
 Losses are sample-weighted; micro/top-1 accuracy is a `[0,1]` fraction using
@@ -751,7 +778,9 @@ recipe with explicit parameter selection rather than a new name alone.
 ### Comparison runs and measurements
 
 - Keep the shared baseline optimizer, schedule and budget, with fixed
-  `aux_loss_weight=0.01` for all MoE variants. Exploration may use one seed;
+  `aux_loss_weight=0.01` for top-k MoE variants and explicit zero for soft
+  variants without a defined balancing loss. Disclose this objective difference;
+  it is not a routing-only ablation. Exploration may use one seed;
   final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
 - Launch dense, moe2, moe4, moe8, moe4_matched and moe4_top2 as described in the
   [launch guide](../README.md#launching-all-six-comparison-variants).

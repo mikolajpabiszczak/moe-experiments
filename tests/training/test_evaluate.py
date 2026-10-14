@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.evaluate import evaluate
@@ -43,10 +44,10 @@ _PROBABILITIES: tuple[tuple[float, ...], ...] = (
 )
 
 
-def test_soft_evaluation_rejected_before_checkpoint_and_reservation(
+def test_soft_auxiliary_evaluation_rejected_before_checkpoint_and_reservation(
     tmp_path: Path,
 ) -> None:
-    # Regression: config-only sources must not reach checkpoint retrieval.
+    # Regression: unsupported soft balancing must fail before reservation.
     database = tmp_path / "tracking.db"
     client = MlflowClient(tracking_uri=f"sqlite:///{database}")
     experiment_id = client.create_experiment(
@@ -82,7 +83,7 @@ def test_soft_evaluation_rejected_before_checkpoint_and_reservation(
     client.set_terminated(run_id=run_id, status="FINISHED")
     output = tmp_path / "output" / "result.json"
     with pytest.raises(
-        expected_exception=ValueError, match=r"soft_moe.*production"
+        expected_exception=ValueError, match=r"soft_moe.*aux_loss_weight"
     ):
         evaluate(
             run_id=run_id,
@@ -282,11 +283,34 @@ def make_source(
     top_k: int,
     train: bool,
     label_smoothing: float = 0.0,
+    soft: bool = False,
 ) -> SourceRun:
     shutil.copytree(
         src=cifar_archive.source / "cifar-100-python",
         dst=cifar_archive.root / "cifar-100-python",
     )
+    moe: dict[str, object] | None = (
+        {
+            "num_experts": 3,
+            "expert_hidden_dim": 12,
+            "top_k": top_k,
+            "capacity_factor": 0.75,
+        }
+        if top_k
+        else None
+    )
+    if soft:
+        assert moe is not None
+        moe.update(
+            routing_mode="soft_moe",
+            aux_loss_weight=0.0,
+            k_target=1.25,
+            alpha_start=4.0,
+            alpha_end=1.0,
+            tau=0.0,
+            hard_threshold_coeff=1.0,
+            learn_k=True,
+        )
     config = ExperimentConfig.model_validate(
         obj={
             "name": "final-evaluation",
@@ -297,14 +321,7 @@ def make_source(
                 "num_layers": 2,
                 "num_heads": 2,
                 "ffn_hidden_dim": 16,
-                "moe": {
-                    "num_experts": 3,
-                    "expert_hidden_dim": 12,
-                    "top_k": top_k,
-                    "capacity_factor": 0.75,
-                }
-                if top_k
-                else None,
+                "moe": moe,
             },
             "data": {"batch_size": 4096},
             "optim": {
@@ -338,6 +355,10 @@ def make_source(
             expert_hidden_dim=12 if top_k else None,
             capacity_factor=0.75 if top_k else None,
             top_k=top_k or 1,
+            k_target=1.25 if soft else None,
+            learn_k=soft,
+            tau=0.0 if soft else None,
+            hard_threshold_coeff=1.0 if soft else None,
         )
         with torch.no_grad():
             model.head.weight.zero_()
@@ -349,14 +370,19 @@ def make_source(
                     assert isinstance(block, TransformerBlock)
                     assert isinstance(block.ffn, MoEFFN)
                     block.ffn.router.proj.weight.zero_()
-                    block.ffn.router.proj.bias.copy_(
-                        other=torch.tensor(
-                            data=_PROBABILITIES[layer], device=device
-                        ).log()
-                    )
+                    if soft:
+                        block.ffn.router.proj.bias.zero_()
+                    else:
+                        block.ffn.router.proj.bias.copy_(
+                            other=torch.tensor(
+                                data=_PROBABILITIES[layer], device=device
+                            ).log()
+                        )
                     block.ffn.router.requires_grad_(requires_grad=False)
         module = ClassificationModule(
             label_smoothing=label_smoothing,
+            alpha_start=4.0 if soft else None,
+            alpha_end=1.0 if soft else None,
             model=model,
             lr=0.001,
             weight_decay=0.1,
@@ -364,7 +390,7 @@ def make_source(
             eps=1e-8,
             warmup_epochs=0,
             min_lr=0.0001,
-            aux_loss_weight=0.01 if top_k else 0.0,
+            aux_loss_weight=0.01 if top_k and not soft else 0.0,
         )
     training_logger = build_mlflow_logger(
         database_path=tmp_path / "tracking" / "mlflow.db",
@@ -515,9 +541,9 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
 
 
 @pytest.mark.parametrize(
-    argnames=("top_k", "smoothing"),
-    argvalues=[(0, None), (2, 0.1)],
-    ids=["dense-legacy", "top2-nondefault"],
+    argnames=("top_k", "smoothing", "soft"),
+    argvalues=[(0, None, False), (2, 0.1, False), (1, 0.1, True)],
+    ids=["dense-legacy", "top2-nondefault", "soft-learned"],
 )
 def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     tmp_path: Path,
@@ -526,6 +552,7 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     dataset_boundary: DatasetBoundary,
     top_k: int,
     smoothing: float | None,
+    soft: bool,
 ) -> None:
     source = make_source(
         tmp_path=tmp_path,
@@ -534,6 +561,7 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
         top_k=top_k,
         train=True,
         label_smoothing=smoothing if smoothing is not None else 0.0,
+        soft=soft,
     )
     if smoothing is None:
         old_config = source.config.copy()
@@ -568,6 +596,10 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     checkpoint_bytes = source.checkpoint.read_bytes()
     saved = torch.load(f=source.checkpoint, weights_only=True)
     assert saved["epoch"] == 0
+    if soft:
+        # Regression: final alpha differs from the earlier best's alpha.
+        assert saved["state_dict"]["soft_alpha"].item() == 4.0
+        assert source.final_state["soft_alpha"].item() == 1.0
     assert any(
         not torch.equal(input=value.cpu(), other=source.final_state[key].cpu())
         for key, value in saved["state_dict"].items()
@@ -600,6 +632,10 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
         kwargs: dict[str, object],
         output: object,
     ) -> None:
+        if soft and isinstance(module, SoftTopKRouter):
+            alpha = kwargs["alpha"]
+            assert isinstance(alpha, torch.Tensor)
+            assert alpha.item() == 4.0
         if owners and module is owners[0].model.embedding and not batches:
             images = kwargs["x"]
             assert isinstance(images, torch.Tensor)
@@ -687,7 +723,26 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
         "test_accuracy": correct / 10000,
         "test_loss": math.log(math.exp(2.0) + 99) - 2.0 * correct / 10000,
     }
-    if top_k:
+    if soft:
+        tokens = [size * 5 for size in batches]
+        dropped = sum(
+            count - math.ceil(1.25 * count * 0.75 / 3) for count in tokens
+        )
+        for layer in range(2):
+            prefix = f"test_moe_layer_{layer}_"
+            expected.update(
+                {
+                    f"{prefix}mean_active_experts": 2.0,
+                    f"{prefix}k": 1.25,
+                    f"{prefix}router_entropy": math.log(3),
+                    f"{prefix}tokens_dropped": float(dropped),
+                }
+            )
+            for expert in range(3):
+                expected[f"{prefix}capacity_overflow_expert_{expert}"] = float(
+                    dropped if expert < 2 else 0
+                )
+    elif top_k:
         tokens = [size * 5 for size in batches]
         dropped = sum(
             count - math.ceil(top_k * count * 0.75 / 3) for count in tokens
@@ -764,6 +819,65 @@ def test_full_evaluation_uses_selected_weights_and_independent_metrics(
     with pytest.raises(expected_exception=ValueError, match="evaluation"):
         invoke(source=source, device=device)
     assert dataset_boundary.calls == [False]
+
+
+@pytest.mark.parametrize(
+    argnames="invalid", argvalues=["missing", "nan", "zero"]
+)
+def test_invalid_soft_temperature_fails_before_test_reservation(
+    tmp_path: Path,
+    device: torch.device,
+    cifar_archive: CifarArchive,
+    dataset_boundary: DatasetBoundary,
+    invalid: str,
+) -> None:
+    source = make_source(
+        tmp_path=tmp_path,
+        device=device,
+        cifar_archive=cifar_archive,
+        top_k=1,
+        train=False,
+        soft=True,
+    )
+    saved = torch.load(f=source.checkpoint, weights_only=True)
+    if invalid == "missing":
+        del saved["state_dict"]["soft_alpha"]
+    else:
+        saved["state_dict"]["soft_alpha"].fill_(
+            value=float("nan") if invalid == "nan" else 0.0
+        )
+    torch.save(obj=saved, f=source.checkpoint)
+    source.client.log_artifact(
+        run_id=source.run_id,
+        local_path=str(object=source.checkpoint),
+        artifact_path="best",
+    )
+    # Regression: invalid checkpoint alpha must not consume once-only testing.
+    with pytest.raises(
+        expected_exception=(
+            RuntimeError if invalid == "missing" else ValueError
+        ),
+        match="soft_alpha" if invalid == "missing" else "temperature",
+    ):
+        invoke(source=source, device=device)
+    assert dataset_boundary.calls == []
+    assert not source.output.exists()
+    assert (
+        "evaluation_run_id"
+        not in source.client.get_run(run_id=source.run_id).data.tags
+    )
+    assert (
+        len(
+            source.client.search_runs(
+                experiment_ids=[
+                    source.client.get_run(
+                        run_id=source.run_id
+                    ).info.experiment_id
+                ]
+            )
+        )
+        == 1
+    )
 
 
 def test_duplicate_validation_steps_cannot_replace_a_missing_epoch(

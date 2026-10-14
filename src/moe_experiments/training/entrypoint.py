@@ -41,7 +41,7 @@ def train(
         Path, typer.Option(help="Git provenance repository.")
     ],
 ) -> None:
-    """Fit a dense or top-k MoE ViT with explicit inputs and run outputs.
+    """Fit a dense, top-k or soft MoE ViT with explicit inputs and outputs.
 
     Relative paths resolve against the caller's working directory.
 
@@ -58,7 +58,7 @@ def train(
 
     Raises:
         ValueError: If the checkpoint filename is invalid or soft_moe requests
-            the unsupported production training lifecycle.
+            an unsupported auxiliary loss.
         FileExistsError: If the checkpoint already exists or is a symlink.
         RuntimeError: If the requested device is unavailable, data is corrupt,
             or PyTorch/Lightning cannot train or save the checkpoint.
@@ -70,10 +70,12 @@ def train(
     """
     experiment = load_config(path=config)
     moe = experiment.model.moe
-    if moe is not None and moe.routing_mode == "soft_moe":
-        raise ValueError(
-            "soft_moe is unsupported by the production training lifecycle"
-        )
+    if (
+        moe is not None
+        and moe.routing_mode == "soft_moe"
+        and moe.aux_loss_weight != 0.0
+    ):
+        raise ValueError("soft_moe requires aux_loss_weight=0.0")
     if checkpoint.exists() or checkpoint.is_symlink():
         raise FileExistsError(
             f"Checkpoint output already exists: {checkpoint}"
@@ -134,6 +136,12 @@ def train(
             else None,
             capacity_factor=moe.capacity_factor if moe is not None else None,
             top_k=moe.top_k if moe is not None else 1,
+            k_target=moe.k_target if moe is not None else None,
+            learn_k=moe.learn_k if moe is not None else False,
+            tau=moe.tau if moe is not None else None,
+            hard_threshold_coeff=moe.hard_threshold_coeff
+            if moe is not None
+            else None,
         )
     optim = experiment.optim
     module = ClassificationModule(
@@ -145,6 +153,8 @@ def train(
         warmup_epochs=optim.warmup_epochs,
         min_lr=optim.min_lr,
         label_smoothing=optim.label_smoothing,
+        alpha_start=moe.alpha_start if moe is not None else None,
+        alpha_end=moe.alpha_end if moe is not None else None,
         aux_loss_weight=moe.aux_loss_weight if moe is not None else 0.0,
     )
     tracking_logger = build_mlflow_logger(

@@ -603,7 +603,21 @@ failing tests, and surgical implementation following the project standards.
   - Verified: 135 related CPU regressions, four selected native MPS checks,
     Ruff lint/format, ty and whitespace checks passed. CUDA unexecuted.
     Review approved; no commit or experiment run.
-- [ ] **S10.7** Controlled comparison recipes and evaluation.
+- [x] **S10.7a** Production SoftMoE lifecycle.
+  - Approved prerequisite split: wire fixed/learned soft construction,
+    classification-only training and automatic diagnostics into production.
+  - Temperature follows actual optimizer updates; validation uses the last
+    completed update and selected checkpoints persist its alpha for final
+    evaluation. Soft production requires explicit zero auxiliary weight.
+  - Preserve dense/top-k behavior, checkpoint compatibility, native best
+    selection and once-only evaluation; verify with real tiny lifecycle tests.
+  - Verified: 252 CPU training/configuration/pipeline regressions and seven
+    selected native MPS lifecycle checks passed, including all-example
+    synthetic evaluation. Ruff lint/format, ty and whitespace checks passed.
+    CUDA is unexecuted. Review approved; no commit or experiment run.
+- [ ] **S10.7b** Controlled comparison recipes and evaluation protocol.
+  - Separate Plan gate after S10.7a; recipe membership, temperatures and
+    threshold settings remain open.
   - Define benchmark recipes (e.g. `softmoe4_k1-aa.yaml`, `softmoe4_learn_k-aa.yaml`)
     matching backbone, optimization, data, and seed settings of the approved S8.6
     baseline family.

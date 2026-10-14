@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
+from tests.models.test_vit import make_soft_vit
 from tests.training.conftest import (
     loader_advisory,
     make_loader,
@@ -107,6 +108,87 @@ class ShiftLabels(Callback):
                     data=labels, device=dataset.tensors[1].device
                 )
             )
+
+
+@pytest.mark.parametrize(
+    argnames=("epochs", "accumulation", "cap", "training_alpha", "val_alpha"),
+    argvalues=[
+        (2, 2, 3, [4.0, 4.0, 3.25, 1.75, 1.75, 1.0], [3.25] * 4 + [1.0] * 4),
+        (1, 1, 1, [1.0], [1.0] * 4),
+    ],
+    ids=["capped-accumulation-tails", "single-update"],
+)
+def test_soft_temperature_counts_capped_updates_and_accumulation_tails(
+    device: torch.device,
+    tmp_path: Path,
+    epochs: int,
+    accumulation: int,
+    cap: int,
+    training_alpha: list[float],
+    val_alpha: list[float],
+) -> None:
+    module = ClassificationModule(
+        model=make_soft_vit(device=device, learn_k=False),
+        lr=0.001,
+        weight_decay=0.0,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=0,
+        min_lr=0.001,
+        label_smoothing=0.0,
+        alpha_start=4.0,
+        alpha_end=1.0,
+    ).to(device=device)
+    training: list[float] = []
+    validation: list[float] = []
+
+    class TemperatureTrace(Callback):
+        @override
+        def on_train_batch_end(
+            self,
+            trainer: Trainer,
+            pl_module: LightningModule,
+            outputs: object,
+            batch: object,
+            batch_idx: int,
+        ) -> None:
+            assert module.soft_alpha is not None
+            training.append(module.soft_alpha.item())
+
+        @override
+        def on_validation_batch_end(
+            self,
+            trainer: Trainer,
+            pl_module: LightningModule,
+            outputs: object,
+            batch: object,
+            batch_idx: int,
+            dataloader_idx: int = 0,
+        ) -> None:
+            assert module.soft_alpha is not None
+            validation.append(module.soft_alpha.item())
+
+    trainer = make_trainer(
+        device=device,
+        tmp_path=tmp_path,
+        epochs=epochs,
+        accumulate_grad_batches=accumulation,
+        limit_train_batches=cap,
+        callbacks=[TemperatureTrace()],
+    )
+    loader = make_loader(device=device, labels=[0, 1, 2] * 4)
+    with loader_advisory(stage="train"):
+        trainer.fit(
+            model=module, train_dataloaders=loader, val_dataloaders=loader
+        )
+    # Regression: minibatch clocks and floor-counted tails anneal too early.
+    assert trainer.global_step == epochs * math.ceil(cap / accumulation)
+    assert training == pytest.approx(expected=training_alpha)
+    assert validation == pytest.approx(expected=val_alpha)
+    with loader_advisory(stage="test"):
+        trainer.test(model=module, dataloaders=loader, verbose=False)
+    assert module.soft_alpha is not None
+    assert module.soft_alpha.item() == 1.0
 
 
 def test_accumulation_counts_updates_and_uses_expected_rates(
@@ -210,6 +292,8 @@ def test_balanced_images_are_learned_within_forty_updates(
             warmup_epochs=0,
             min_lr=0.03,
             label_smoothing=0.0,
+            alpha_start=None,
+            alpha_end=None,
             aux_loss_weight=0.01,
         )
     labels = [0, 1, 2, 0, 1, 2]

@@ -271,7 +271,7 @@ def evaluate(
         ValueError: If output/artifact paths, run selection, dataset size,
             validation history, metadata or metrics are invalid, or the
             source run has already been reserved for evaluation, or soft_moe
-            requests the unsupported production evaluation lifecycle.
+            requests an auxiliary loss or has invalid saved temperature.
         RuntimeError: If the device is unavailable, weights do not match
             the source configuration, or data/inference operations fail.
         OSError: If storage, data or repository paths cannot be accessed.
@@ -337,11 +337,9 @@ def evaluate(
         if (
             experiment.model.moe is not None
             and experiment.model.moe.routing_mode == "soft_moe"
+            and experiment.model.moe.aux_loss_weight != 0.0
         ):
-            raise ValueError(
-                "soft_moe is unsupported by the production "
-                "evaluation lifecycle"
-            )
+            raise ValueError("soft_moe requires aux_loss_weight=0.0")
         checkpoint = Path(
             client.download_artifacts(
                 run_id=run_id,
@@ -395,6 +393,12 @@ def evaluate(
                 if moe is not None
                 else None,
                 top_k=moe.top_k if moe is not None else 1,
+                k_target=moe.k_target if moe is not None else None,
+                learn_k=moe.learn_k if moe is not None else False,
+                tau=moe.tau if moe is not None else None,
+                hard_threshold_coeff=moe.hard_threshold_coeff
+                if moe is not None
+                else None,
             )
         optim = experiment.optim
         module = ClassificationModule(
@@ -406,9 +410,18 @@ def evaluate(
             warmup_epochs=optim.warmup_epochs,
             min_lr=optim.min_lr,
             label_smoothing=optim.label_smoothing,
+            alpha_start=moe.alpha_start if moe is not None else None,
+            alpha_end=moe.alpha_end if moe is not None else None,
             aux_loss_weight=moe.aux_loss_weight if moe is not None else 0.0,
         )
         module.load_state_dict(state_dict=state, strict=True)
+        if module.soft_alpha is not None and (
+            not torch.isfinite(input=module.soft_alpha).item()
+            or module.soft_alpha.item() <= 0.0
+        ):
+            raise ValueError(
+                "Selected soft temperature must be finite and positive"
+            )
         data = experiment.data
         data_module = CIFAR100DataModule(
             root=root.resolve(),
