@@ -24,6 +24,7 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
+from moe_experiments.training.evaluate import evaluate
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import build_mlflow_logger
 from tests.data.conftest import CifarArchive
@@ -40,6 +41,60 @@ _PROBABILITIES: tuple[tuple[float, ...], ...] = (
     (0.6, 0.3, 0.1),
     (0.2, 0.3, 0.5),
 )
+
+
+def test_soft_evaluation_rejected_before_checkpoint_and_reservation(
+    tmp_path: Path,
+) -> None:
+    # Regression: config-only sources must not reach checkpoint retrieval.
+    database = tmp_path / "tracking.db"
+    client = MlflowClient(tracking_uri=f"sqlite:///{database}")
+    experiment_id = client.create_experiment(
+        name="soft", artifact_location=(tmp_path / "artifacts").as_uri()
+    )
+    source = client.create_run(experiment_id=experiment_id)
+    run_id = source.info.run_id
+    config = tmp_path / "resolved.json"
+    config.write_text(
+        data=json.dumps(
+            obj={
+                "name": "soft",
+                "seed": 1,
+                "model": {
+                    "moe": {
+                        "num_experts": 4,
+                        "expert_hidden_dim": 16,
+                        "routing_mode": "soft_moe",
+                        "k_target": 1.0,
+                        "alpha_start": 1.0,
+                        "alpha_end": 2.0,
+                        "tau": 0.0,
+                        "hard_threshold_coeff": 1.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    client.log_artifact(
+        run_id=run_id, local_path=str(object=config), artifact_path="config"
+    )
+    client.set_terminated(run_id=run_id, status="FINISHED")
+    output = tmp_path / "output" / "result.json"
+    with pytest.raises(
+        expected_exception=ValueError, match=r"soft_moe.*production"
+    ):
+        evaluate(
+            run_id=run_id,
+            checkpoint_artifact="best/best.ckpt",
+            tracking_database=database,
+            output=output,
+            root=tmp_path / "missing-data",
+            repository=_ROOT,
+        )
+    assert "evaluation_run_id" not in client.get_run(run_id=run_id).data.tags
+    assert len(client.search_runs(experiment_ids=[experiment_id])) == 1
+    assert not output.parent.exists()
 
 
 def test_output_resolution_precedence_and_missing_original(

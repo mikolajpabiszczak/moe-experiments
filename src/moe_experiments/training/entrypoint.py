@@ -57,7 +57,8 @@ def train(
         repository: Directory used for read-only git provenance.
 
     Raises:
-        ValueError: If the checkpoint filename is invalid.
+        ValueError: If the checkpoint filename is invalid or soft_moe requests
+            the unsupported production training lifecycle.
         FileExistsError: If the checkpoint already exists or is a symlink.
         RuntimeError: If the requested device is unavailable, data is corrupt,
             or PyTorch/Lightning cannot train or save the checkpoint.
@@ -69,6 +70,10 @@ def train(
     """
     experiment = load_config(path=config)
     moe = experiment.model.moe
+    if moe is not None and moe.routing_mode == "soft_moe":
+        raise ValueError(
+            "soft_moe is unsupported by the production training lifecycle"
+        )
     if checkpoint.exists() or checkpoint.is_symlink():
         raise FileExistsError(
             f"Checkpoint output already exists: {checkpoint}"

@@ -13,6 +13,13 @@ def test_moe_defaults_match_specification() -> None:
         "top_k": 1,
         "capacity_factor": 1.25,
         "aux_loss_weight": 0.01,
+        "routing_mode": "top_k",
+        "k_target": None,
+        "alpha_start": None,
+        "alpha_end": None,
+        "tau": None,
+        "hard_threshold_coeff": None,
+        "learn_k": False,
     }
 
 
@@ -158,3 +165,140 @@ def test_moe_rejects_unknown_fields() -> None:
                 "expert_width": 16,
             }
         )
+
+
+@pytest.fixture
+def soft_values() -> dict[str, object]:
+    return {
+        "num_experts": 4,
+        "expert_hidden_dim": 16,
+        "routing_mode": "soft_moe",
+        "k_target": 0.5,
+        "alpha_start": 1.0,
+        "alpha_end": 2.0,
+        "tau": 0.0,
+        "hard_threshold_coeff": 1.0,
+    }
+
+
+@pytest.mark.parametrize(argnames="alpha_end", argvalues=[0.5, 1.0, 2.0])
+def test_soft_accepts_explicit_budget_and_endpoints(
+    soft_values: dict[str, object], alpha_end: float
+) -> None:
+    soft_values["alpha_end"] = alpha_end
+    config = MoEConfig.model_validate(obj=soft_values)
+    assert config.model_dump() == {
+        **soft_values,
+        "top_k": 1,
+        "capacity_factor": 1.25,
+        "aux_loss_weight": 0.01,
+        "learn_k": False,
+    }
+
+
+@pytest.mark.parametrize(
+    argnames="field",
+    argvalues=[
+        "k_target",
+        "alpha_start",
+        "alpha_end",
+        "tau",
+        "hard_threshold_coeff",
+    ],
+)
+@pytest.mark.parametrize(
+    argnames="value",
+    argvalues=[None, True, "1", float("nan"), float("inf"), -0.1],
+)
+def test_soft_rejects_missing_invalid_scalars(
+    soft_values: dict[str, object], field: str, value: object
+) -> None:
+    soft_values[field] = value
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        MoEConfig.model_validate(obj=soft_values)
+
+
+@pytest.mark.parametrize(
+    argnames=("field", "value"),
+    argvalues=[
+        ("k_target", 0.0),
+        ("k_target", 4.0),
+        ("alpha_start", 0.0),
+        ("alpha_end", 0.0),
+        ("hard_threshold_coeff", 0.0),
+        ("top_k", 2),
+        ("learn_k", 1),
+        ("learn_k", "true"),
+        ("routing_mode", "soft"),
+    ],
+)
+def test_soft_rejects_boundaries_and_mode_types(
+    soft_values: dict[str, object], field: str, value: object
+) -> None:
+    soft_values[field] = value
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        MoEConfig.model_validate(obj=soft_values)
+
+
+@pytest.mark.parametrize(
+    argnames="field",
+    argvalues=[
+        "k_target",
+        "alpha_start",
+        "alpha_end",
+        "tau",
+        "hard_threshold_coeff",
+        "learn_k",
+    ],
+)
+def test_top_k_rejects_soft_settings(field: str) -> None:
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        MoEConfig.model_validate(
+            obj={
+                "num_experts": 4,
+                "expert_hidden_dim": 16,
+                field: True if field == "learn_k" else 1.0,
+            }
+        )
+
+
+def test_moe_fields_have_descriptions() -> None:
+    for field in MoEConfig.model_fields.values():
+        assert field.description
+
+
+@pytest.mark.parametrize(
+    argnames="field",
+    argvalues=[
+        "k_target",
+        "alpha_start",
+        "alpha_end",
+        "tau",
+        "hard_threshold_coeff",
+    ],
+)
+def test_soft_requires_omitted_scalars(
+    soft_values: dict[str, object], field: str
+) -> None:
+    del soft_values[field]
+    with pytest.raises(expected_exception=ValidationError, match=field):
+        MoEConfig.model_validate(obj=soft_values)
+
+
+@pytest.mark.parametrize(
+    argnames="field",
+    argvalues=[
+        "k_target",
+        "alpha_start",
+        "alpha_end",
+        "tau",
+        "hard_threshold_coeff",
+    ],
+)
+def test_soft_accepts_integer_numeric_scalars(
+    soft_values: dict[str, object], field: str
+) -> None:
+    soft_values[field] = 1
+    config = MoEConfig.model_validate(obj=soft_values)
+    assert getattr(config, field) == 1.0
+    assert isinstance(getattr(config, field), float)

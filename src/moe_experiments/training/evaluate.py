@@ -270,7 +270,8 @@ def evaluate(
         FileExistsError: If output exists or is a symlink.
         ValueError: If output/artifact paths, run selection, dataset size,
             validation history, metadata or metrics are invalid, or the
-            source run has already been reserved for evaluation.
+            source run has already been reserved for evaluation, or soft_moe
+            requests the unsupported production evaluation lifecycle.
         RuntimeError: If the device is unavailable, weights do not match
             the source configuration, or data/inference operations fail.
         OSError: If storage, data or repository paths cannot be accessed.
@@ -333,6 +334,14 @@ def evaluate(
         experiment = ExperimentConfig.model_validate_json(
             json_data=Path(downloaded_config).read_text(encoding="utf-8")
         )
+        if (
+            experiment.model.moe is not None
+            and experiment.model.moe.routing_mode == "soft_moe"
+        ):
+            raise ValueError(
+                "soft_moe is unsupported by the production "
+                "evaluation lifecycle"
+            )
         checkpoint = Path(
             client.download_artifacts(
                 run_id=run_id,

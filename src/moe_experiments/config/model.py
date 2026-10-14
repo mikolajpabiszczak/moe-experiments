@@ -128,7 +128,8 @@ class ModelConfig(BaseModel):
 
         Raises:
             ValueError: If image_size is not divisible by patch_size or
-                d_model is not divisible by num_heads.
+                d_model is not divisible by num_heads, or learned soft
+                k_target cannot keep every layer budget below num_experts.
         """
         if self.image_size % self.patch_size != 0:
             raise ValueError(
@@ -140,4 +141,12 @@ class ModelConfig(BaseModel):
                 "d_model must be divisible by num_heads "
                 f"(got {self.d_model} and {self.num_heads})"
             )
+        if self.moe is not None and self.moe.learn_k:
+            target = self.moe.k_target
+            upper = 1 + (self.moe.num_experts - 1) / self.num_layers
+            if target is None or not 1 <= target < upper:
+                raise ValueError(
+                    "learned k_target must satisfy "
+                    "1 <= k_target < 1+(num_experts-1)/num_layers"
+                )
         return self

@@ -2044,3 +2044,24 @@ for recipe provenance and baseline-count wording only.
   ownership and recipes remain deferred. Existing dense/discrete state and
   initialization remain unchanged. CUDA is unexecuted; no dataset download
   or experiment run was performed.
+
+### 2026-10-14 · Implementation · Explicit soft configuration lifecycle boundary
+- **Context:** S10.5, approved flat soft-routing schema and production guards.
+- **Observation:** Soft configuration requires explicit budget, temperature
+  endpoints and threshold settings, without scientific defaults or schedule
+  state. Fixed targets retain (0, E); learned targets additionally satisfy
+  `1 <= k_target < 1+(E-1)/num_layers`, with every block participating.
+  The unused legacy top_k=1 placeholder avoids changing existing interfaces.
+- **Evidence / reasoning:** Before schema implementation, valid soft configs
+  failed validation; after schema acceptance, the training guard regression
+  reached missing-data validation and the config-only MLflow evaluation
+  regression attempted to retrieve its deliberately absent checkpoint.
+  Explicit guards now stop both paths with production-lifecycle ValueErrors.
+  Config tests protect strict finite scalars, mode compatibility, learned
+  bounds, old saved defaults and YAML/JSON round trips. Existing dense/top-k
+  checkpoint and evaluation integrations remain real. CPU verification:
+  370 targeted tests, Ruff lint/format and ty all pass.
+- **Consequence:** Accepting configuration does not enable soft production
+  training or evaluation. Soft forwards, clock ownership, losses, metrics and
+  recipes remain deferred. No model math or public CLI signatures changed;
+  no dependency changes, downloads or full experiments were performed.

@@ -5,6 +5,7 @@ import yaml
 from pydantic import ValidationError
 from yaml.constructor import ConstructorError
 
+from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.loader import load_config
 
 
@@ -66,20 +67,27 @@ def complete_values() -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    argnames="use_moe", argvalues=[False, True], ids=["dense", "moe"]
+    argnames="use_moe", argvalues=["dense", "top_k", "fixed", "learned"]
 )
 def test_load_preserves_nondefault_settings_and_round_trip(
-    tmp_path: Path, complete_values: dict[str, object], use_moe: bool
+    tmp_path: Path, complete_values: dict[str, object], use_moe: str
 ) -> None:
-    if use_moe:
+    if use_moe != "dense":
         model = complete_values["model"]
         assert isinstance(model, dict)
         model["moe"] = {
             "num_experts": 4,
             "expert_hidden_dim": 6,
-            "top_k": 2,
+            "top_k": 2 if use_moe == "top_k" else 1,
             "capacity_factor": 0.75,
             "aux_loss_weight": 0.02,
+            "routing_mode": "top_k" if use_moe == "top_k" else "soft_moe",
+            "k_target": None if use_moe == "top_k" else 1.5,
+            "alpha_start": None if use_moe == "top_k" else 2.0,
+            "alpha_end": None if use_moe == "top_k" else 1.0,
+            "tau": None if use_moe == "top_k" else 0.0,
+            "hard_threshold_coeff": None if use_moe == "top_k" else 1.0,
+            "learn_k": use_moe == "learned",
         }
     path = tmp_path / "recipe.yaml"
     path.write_text(
@@ -96,6 +104,12 @@ def test_load_preserves_nondefault_settings_and_round_trip(
         encoding="utf-8",
     )
     assert load_config(path=resolved) == config
+    assert (
+        ExperimentConfig.model_validate_json(
+            json_data=config.model_dump_json()
+        )
+        == config
+    )
 
 
 def test_load_partial_config_uses_defaults(tmp_path: Path) -> None:
@@ -125,6 +139,9 @@ def test_old_saved_config_defaults_new_fields(
     assert isinstance(optim, dict)
     del data["autoaugment"]
     del optim["label_smoothing"]
+    model = complete_values["model"]
+    assert isinstance(model, dict)
+    model["moe"] = {"num_experts": 4, "expert_hidden_dim": 16}
     path = tmp_path / "old.yaml"
     path.write_text(
         data=yaml.safe_dump(data=complete_values), encoding="utf-8"
@@ -136,6 +153,10 @@ def test_old_saved_config_defaults_new_fields(
     assert config.optim.label_smoothing == 0.0
     assert config.data.batch_size == 16
     assert config.optim.optimizer.lr == 0.001
+    assert config.model.moe is not None
+    assert config.model.moe.routing_mode == "top_k"
+    assert config.model.moe.k_target is None
+    assert config.model.moe.learn_k is False
 
 
 @pytest.mark.parametrize(

@@ -581,10 +581,13 @@ failing tests, and surgical implementation following the project standards.
     three selected native MPS checks passed; CPU float64 Jacobians and
     lint/format/type/whitespace checks passed. CUDA is unexecuted.
     Review approved; no commit or experiment run.
-- [ ] **S10.5** SoftMoE configuration schemas.
+- [x] **S10.5** SoftMoE configuration schemas.
   - Extend Pydantic configuration schemas under `config/moe.py` with validated
     routing mode (`top_k` vs `soft_moe`), float $k$ target, temperature $\alpha$
-    and schedule parameters, threshold coefficients, and `learn_k` toggle.
+    endpoints (no clock or total_steps), threshold coefficients, and `learn_k`
+    toggle. All blocks participate in learned-budget validation. Keep legacy
+    top-k defaults and reject production soft training/evaluation explicitly
+    until lifecycle integration is implemented.
   - Strict validation, JSON schema descriptions, and YAML round-trip tests.
 - [ ] **S10.6** SoftMoE metrics collection and MLflow logging.
   - Track SoftMoE diagnostics per layer and epoch: mean active experts per token

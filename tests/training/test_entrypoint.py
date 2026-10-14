@@ -22,7 +22,7 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import create_split, save_split
 from moe_experiments.models.vit import ViT
-from moe_experiments.training.entrypoint import app
+from moe_experiments.training.entrypoint import app, train
 from moe_experiments.training.module import ClassificationModule
 from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
@@ -38,6 +38,46 @@ from tests.training.test_tracking import (
 )
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
+
+
+def test_soft_training_rejected_before_side_effects(tmp_path: Path) -> None:
+    # Regression: the production builder otherwise silently uses top-k.
+    recipe = tmp_path / "soft.yaml"
+    recipe.write_text(
+        data=yaml.safe_dump(
+            data={
+                "name": "soft",
+                "seed": 1,
+                "model": {
+                    "moe": {
+                        "num_experts": 4,
+                        "expert_hidden_dim": 16,
+                        "routing_mode": "soft_moe",
+                        "k_target": 1.0,
+                        "alpha_start": 1.0,
+                        "alpha_end": 2.0,
+                        "tau": 0.0,
+                        "hard_threshold_coeff": 1.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        expected_exception=ValueError, match=r"soft_moe.*production"
+    ):
+        train(
+            config=recipe,
+            root=tmp_path / "missing-data",
+            split=tmp_path / "missing-split.json",
+            checkpoint=tmp_path / "checkpoints" / "best.ckpt",
+            tracking_database=tmp_path / "tracking" / "runs.db",
+            artifact_root=tmp_path / "artifacts",
+            experiment_name="soft",
+            repository=_ROOT,
+        )
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["soft.yaml"]
 
 
 @dataclass
@@ -554,12 +594,18 @@ def test_real_moe_cli_trains_logs_and_reloads(
     downloaded = client.download_artifacts(
         run_id=run.info.run_id, path="config/resolved.json"
     )
-    assert (
-        json.loads(s=Path(downloaded).read_text(encoding="utf-8"))["model"][
-            "moe"
-        ]
-        == values["model"]["moe"]
-    )
+    assert json.loads(s=Path(downloaded).read_text(encoding="utf-8"))["model"][
+        "moe"
+    ] == {
+        **values["model"]["moe"],
+        "routing_mode": "top_k",
+        "k_target": None,
+        "alpha_start": None,
+        "alpha_end": None,
+        "tau": None,
+        "hard_threshold_coeff": None,
+        "learn_k": False,
+    }
     assert {"train_classification_loss", "train_aux_loss"} <= (
         run.data.metrics.keys()
     )
@@ -724,6 +770,16 @@ def test_seed_67_replays_training_with_warning_only_determinism(
         downloaded = client.download_artifacts(
             run_id=run.info.run_id, path="config/resolved.json"
         )
+        if top_k is not None:
+            values["model"]["moe"].update(
+                routing_mode="top_k",
+                k_target=None,
+                alpha_start=None,
+                alpha_end=None,
+                tau=None,
+                hard_threshold_coeff=None,
+                learn_k=False,
+            )
         assert (
             json.loads(s=Path(downloaded).read_text(encoding="utf-8"))
             == values

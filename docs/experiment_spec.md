@@ -247,7 +247,7 @@ are supported by the supplied-gates entry point described below.
 
 `MoEFFN.forward_with_gates(x, *, gates, k)` consumes already-normalized
 tokens `(B,L,D)` and sparse raw gates `(B,L,E)` from `SoftTopKRouter`.
-It bypasses the discrete router; configuration/model integration remains
+It bypasses the discrete router; production lifecycle integration remains
 future work. Inputs are nonempty float32/float64 tensors with matching
 dtype/device. Gates must be finite and nonnegative; zero means unselected.
 The scalar tensor budget is finite and satisfies `0 < k < E`.
@@ -301,8 +301,7 @@ implementation differences, not claims of flaws in the paper.
 ### Layer-wise soft expert budget (S10.4 contract)
 
 Programmatic soft models opt in with ViT constructor settings `k_target`,
-`tau`, `hard_threshold_coeff` and `learn_k`. Configuration and production
-training integration remain future work. Soft routers register one scalar
+`tau`, `hard_threshold_coeff` and `learn_k`. Production training integration remains future work. Soft routers register one scalar
 `eta`, initialized to zero, only when learning allocation is enabled.
 For M participating layers, ViT stacks these parameters without detaching and
 computes `k_l = 1 + M*(k_target-1)*softmax(eta)_l`.
@@ -323,6 +322,31 @@ supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
 reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
 Dense/discrete models retain their interfaces, initialization and checkpoint
 keys. Soft loss, metrics, recipes and production lifecycle remain deferred.
+
+### Soft routing configuration (S10.5 contract)
+
+The flat `model.moe` configuration retains all existing defaults and adds
+`routing_mode: Literal["top_k", "soft_moe"] = "top_k"` and strict
+`learn_k: bool = False`. The nullable float fields `k_target`, `alpha_start`,
+`alpha_end`, `tau` and `hard_threshold_coeff` default to None; soft mode
+requires all five explicitly. Alpha endpoints and hard_threshold_coeff are
+positive finite values; tau is finite and nonnegative. Fixed budgets require
+`0 < k_target < num_experts`. Learned budgets additionally require
+`1 <= k_target < 1+(num_experts-1)/num_layers`, with every block participating.
+Equal alpha endpoints are constant; unequal endpoints use the existing
+stateless cosine semantics, including increasing endpoints. Configuration
+owns no clock, total_steps or scientific defaults.
+
+Top-k mode rejects non-null soft-only fields and learn_k=True. Soft mode
+requires the legacy top_k=1 compatibility placeholder, which is unused for
+soft routing; capacity uses k rather than top_k.
+
+Production train and evaluation commands explicitly reject soft_moe rather
+than silently constructing top-k models. Training rejects immediately after
+loading configuration, before side effects. Evaluation rejects after loading
+the source resolved configuration, before retrieving checkpoints, inference,
+or reserving test evaluation. Production soft forwarding, scheduling, loss,
+metrics and recipes remain deferred.
 
 ### Load-balancing loss and forward interfaces
 
