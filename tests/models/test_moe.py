@@ -385,7 +385,15 @@ def test_saturated_fixed_k_requests_remain_selected(
 
 @pytest.mark.parametrize(
     argnames="invalid",
-    argvalues=["negative", "nan", "budget", "dtype", "shape", "width"],
+    argvalues=[
+        "negative",
+        "nan",
+        "budget",
+        "dtype",
+        "budget_dtype",
+        "shape",
+        "width",
+    ],
 )
 def test_supplied_gate_values_rejected(invalid: str) -> None:
     layer = make_layer(device=torch.device(device="cpu"))
@@ -400,6 +408,8 @@ def test_supplied_gate_values_rejected(invalid: str) -> None:
         k.fill_(value=3.0)
     elif invalid == "dtype":
         gates = gates.to(dtype=torch.float64)
+    elif invalid == "budget_dtype":
+        k = k.to(dtype=torch.float64)
     elif invalid == "shape":
         gates = gates[:, :, :2]
     else:

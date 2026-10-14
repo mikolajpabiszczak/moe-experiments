@@ -252,6 +252,7 @@ cases = [
     (base[:0], k, alpha),
     (base.to(dtype=torch.int64), k, alpha),
     (base, k.double(), alpha),
+    (base, k, alpha.double()),
     (base, k.to(device='meta'), alpha),
 ]
 for logits, budget, temperature in cases:

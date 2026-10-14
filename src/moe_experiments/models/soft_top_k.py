@@ -10,6 +10,10 @@ from torch.autograd.function import (
     once_differentiable,
 )
 
+from moe_experiments.models.tensor_validation import (
+    share_float_dtype_and_device,
+)
+
 
 class SoftTopK(Function):
     """Compute continuous LapSum gates with an analytical first-order backward.
@@ -138,10 +142,7 @@ def soft_top_k(
     """
     if logits.ndim != 2 or 0 in logits.shape or k.ndim != 0 or alpha.ndim != 0:
         raise ValueError("Expected nonempty (T, E) logits and scalar k/alpha")
-    if logits.dtype not in (torch.float32, torch.float64) or any(
-        value.dtype != logits.dtype or value.device != logits.device
-        for value in (k, alpha)
-    ):
+    if not share_float_dtype_and_device(reference=logits, others=(k, alpha)):
         raise ValueError("Inputs must share float32/float64 dtype and device")
     if not all(
         torch.isfinite(input=value).all().item()

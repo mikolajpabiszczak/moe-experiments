@@ -82,34 +82,19 @@ class ViT(nn.Module):
         hard_threshold_coeff: float | None = None,
     ) -> None:
         super().__init__()
-        if (
-            num_experts is None
-            or expert_hidden_dim is None
-            or capacity_factor is None
-        ) and (
-            num_experts is not None
-            or expert_hidden_dim is not None
-            or capacity_factor is not None
-        ):
-            raise ValueError(
-                "Supply num_experts, expert_hidden_dim and capacity_factor "
-                "together, or leave all three as None for dense FFNs"
-            )
-        if k_target is None:
-            if learn_k or tau is not None or hard_threshold_coeff is not None:
-                raise ValueError("Soft settings require k_target")
-        elif (
-            num_experts is None
-            or tau is None
-            or hard_threshold_coeff is None
-            or not math.isfinite(k_target)
-            or not 0 < k_target < num_experts
-            or (
-                learn_k
-                and not 1 <= k_target < 1 + (num_experts - 1) / num_layers
-            )
-        ):
-            raise ValueError("Incomplete soft settings or invalid budget")
+        self._validate_moe_settings(
+            num_experts=num_experts,
+            expert_hidden_dim=expert_hidden_dim,
+            capacity_factor=capacity_factor,
+        )
+        self._validate_soft_settings(
+            num_experts=num_experts,
+            num_layers=num_layers,
+            k_target=k_target,
+            learn_k=learn_k,
+            tau=tau,
+            hard_threshold_coeff=hard_threshold_coeff,
+        )
         self.k_target = k_target
         self.embedding = ViTEmbedding(
             image_size=image_size,
@@ -147,6 +132,55 @@ class ViT(nn.Module):
         self.head = nn.Linear(
             in_features=d_model, out_features=num_classes, bias=True
         )
+
+    @staticmethod
+    def _validate_moe_settings(
+        *,
+        num_experts: int | None,
+        expert_hidden_dim: int | None,
+        capacity_factor: float | None,
+    ) -> None:
+        """Require all MoE constructor settings together or all absent.
+
+        Raises:
+            ValueError: If only some MoE settings are supplied.
+        """
+        provided = (
+            num_experts is not None,
+            expert_hidden_dim is not None,
+            capacity_factor is not None,
+        )
+        if any(provided) and not all(provided):
+            raise ValueError(
+                "Supply num_experts, expert_hidden_dim and capacity_factor "
+                "together, or leave all three as None for dense FFNs"
+            )
+
+    @staticmethod
+    def _validate_soft_settings(
+        *,
+        num_experts: int | None,
+        num_layers: int,
+        k_target: float | None,
+        learn_k: bool,
+        tau: float | None,
+        hard_threshold_coeff: float | None,
+    ) -> None:
+        """Require complete soft settings and a feasible expert budget.
+
+        Raises:
+            ValueError: If soft settings are incomplete or budgets invalid.
+        """
+        if k_target is None:
+            if learn_k or tau is not None or hard_threshold_coeff is not None:
+                raise ValueError("Soft settings require k_target")
+            return
+        if num_experts is None or tau is None or hard_threshold_coeff is None:
+            raise ValueError("Incomplete soft settings or invalid budget")
+        if not math.isfinite(k_target) or not 0 < k_target < num_experts:
+            raise ValueError("Incomplete soft settings or invalid budget")
+        if learn_k and not 1 <= k_target < 1 + (num_experts - 1) / num_layers:
+            raise ValueError("Incomplete soft settings or invalid budget")
 
     @classmethod
     def _make_ffn(
@@ -308,22 +342,16 @@ class ViT(nn.Module):
         layer_losses: list[Tensor] = []
         layer_metrics: dict[int, RoutingMetrics] = {}
         for index, block in enumerate(self.blocks):
-            if with_metrics:
-                assert isinstance(block, TransformerBlock)
-                tokens, auxiliary, metrics = block.forward_with_metrics(
-                    x=tokens
-                )
-                if auxiliary is not None:
-                    layer_losses.append(auxiliary)
-                if metrics is not None:
-                    layer_metrics[index] = metrics
-            elif with_aux_loss:
-                assert isinstance(block, TransformerBlock)
-                tokens, auxiliary = block.forward_with_aux_loss(x=tokens)
-                if auxiliary is not None:
-                    layer_losses.append(auxiliary)
-            else:
-                tokens = block(x=tokens)
+            tokens, auxiliary, metrics = self._forward_block(
+                block=block,
+                x=tokens,
+                with_aux_loss=with_aux_loss,
+                with_metrics=with_metrics,
+            )
+            if auxiliary is not None:
+                layer_losses.append(auxiliary)
+            if metrics is not None:
+                layer_metrics[index] = metrics
         tokens = self.norm(input=tokens)
         cls = tokens[:, 0, :]  # (B, D)
         logits = self.head(input=cls)  # (B, N)
@@ -332,6 +360,33 @@ class ViT(nn.Module):
         )
         return logits, auxiliary, layer_metrics
 
+    @staticmethod
+    def _forward_block(
+        *,
+        block: nn.Module,
+        x: Float[Tensor, "B L D"],
+        with_aux_loss: bool,
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"],
+        Float[Tensor, ""] | None,
+        RoutingMetrics | None,
+    ]:
+        """Execute one block API and normalize its optional diagnostic outputs.
+
+        Returns:
+            Tokens shaped (B, L, D), an optional scalar balancing loss and
+            optional routing metrics. Unrequested diagnostics are None.
+        """
+        if with_metrics:
+            assert isinstance(block, TransformerBlock)
+            return block.forward_with_metrics(x=x)
+        if with_aux_loss:
+            assert isinstance(block, TransformerBlock)
+            tokens, auxiliary = block.forward_with_aux_loss(x=x)
+            return tokens, auxiliary, None
+        return block(x=x), None, None
+
     def layer_expert_budgets(self) -> Float[Tensor, _LAYER_SHAPE]:
         """Return continuous budgets in soft block order.
 
@@ -339,10 +394,50 @@ class ViT(nn.Module):
             Budgets shaped (M,), conserving M times the target budget.
 
         Raises:
-            ValueError: If the model is not soft or computed budgets invalid.
+            ValueError: If the model is not soft, its participating layers
+                are invalid, allocation modes differ, or computed budgets
+                are invalid.
         """
         if self.k_target is None:
             raise ValueError("Layer budgets require a soft model")
+        routers = self._soft_routers()
+        parameters: list[Tensor] = [
+            router.eta for router in routers if router.eta is not None
+        ]
+        if parameters and len(parameters) != len(routers):
+            raise ValueError("Allocation mode must match across layers")
+        if parameters:
+            eta = torch.stack(
+                tensors=parameters
+            )  # (M,), preserving each registered scalar's gradient
+            budgets = 1 + len(routers) * (self.k_target - 1) * eta.softmax(
+                dim=0
+            )
+        else:
+            budgets = routers[0].proj.weight.new_full(
+                size=(len(routers),), fill_value=self.k_target
+            )  # (M,)
+        if (
+            not torch.isfinite(input=budgets).all().item()
+            or (budgets <= 0).any().item()
+            or any(
+                (budgets[index] >= router.num_experts).item()
+                for index, router in enumerate(routers)
+            )
+        ):
+            raise ValueError("Computed budgets must be finite and in (0, E)")
+        return budgets
+
+    def _soft_routers(self) -> list[SoftTopKRouter]:
+        """Collect participating soft routers in block order.
+
+        Returns:
+            A nonempty list of soft routers.
+
+        Raises:
+            ValueError: If a block is not a soft MoE block or no layers
+                participate.
+        """
         routers: list[SoftTopKRouter] = []
         for block in self.blocks:
             if (
@@ -354,34 +449,7 @@ class ViT(nn.Module):
             routers.append(block.ffn.router)
         if not routers:
             raise ValueError("Soft models require participating layers")
-        parameters = [router.eta for router in routers]
-        if all(parameter is None for parameter in parameters):
-            budgets = routers[0].proj.weight.new_full(
-                size=(len(routers),), fill_value=self.k_target
-            )
-        else:
-            if any(parameter is None for parameter in parameters):
-                raise ValueError("Allocation mode must match across layers")
-            eta = torch.stack(
-                tensors=[
-                    parameter
-                    for parameter in parameters
-                    if parameter is not None
-                ]
-            )  # (M,), preserving each registered scalar's gradient
-            budgets = 1 + len(routers) * (self.k_target - 1) * eta.softmax(
-                dim=0
-            )
-        if (
-            not torch.isfinite(input=budgets).all().item()
-            or (budgets <= 0).any().item()
-            or any(
-                (budgets[index] >= router.num_experts).item()
-                for index, router in enumerate(routers)
-            )
-        ):
-            raise ValueError("Computed budgets must be finite and in (0, E)")
-        return budgets
+        return routers
 
     def forward_with_soft_routing(
         self,

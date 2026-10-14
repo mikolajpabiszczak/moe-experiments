@@ -2179,3 +2179,116 @@ for recipe provenance and baseline-count wording only.
   SoftTopKRouter remains separate because its variable counts, LapSum gates
   and differentiable budgets are different contracts. The earlier top-k
   decision's top-1 shape compatibility is superseded, not its routing math.
+
+### 2026-10-14 · Implementation · Separate ViT constructor validation
+- **Context:** Approved behavior-preserving maintenance prompted by Debtmap's
+  high-complexity finding for ViT construction.
+- **Observation:** Private static `_validate_moe_settings` and
+  `_validate_soft_settings` helpers separate complete-or-absent MoE settings
+  and feasible soft budgets from model assembly. They receive explicit
+  keyword-only settings and run before component construction.
+- **Evidence / reasoning:** The focused ViT and parameter-count baseline
+  passes with the added single-setting-present MoE cases and representative
+  incomplete soft settings. Presence checks retain the all-or-none contract;
+  soft guard clauses retain validation order and existing ValueError messages.
+  A Debtmap 0.24.1 rerun via `docker compose run --rm -T debtmap` reduces the
+  reported total score from 178.31 to 117.84. The constructor's high-severity
+  finding is no longer reported; the soft validator has a low-severity
+  finding scored 12.10. The other five finding scores are unchanged.
+- **Consequence:** Public interfaces, construction order and parameter
+  registration remain unchanged. Operational validation is preserved;
+  lowering a complexity score alone does not justify removing checks or
+  introducing configuration containers.
+
+### 2026-10-14 · Implementation · Separate soft router and budget validation
+- **Context:** Approved behavior-preserving maintenance of layer-wise soft
+  expert budgets following the constructor refactor.
+- **Observation:** Private `_soft_routers` collects a nonempty, valid router
+  list in block order. Budget calculation collects allocation parameters
+  once, rejects partial participation and uses flat learned/fixed branches.
+- **Evidence / reasoning:** The pre-refactor ViT baseline passes with added
+  public-interface cases for a non-soft FFN, no participating layers and
+  mixed allocation modes. Stacking the original registered parameters keeps
+  their gradient paths; the learned formula and final budget checks are
+  unchanged. Fixed budgets still inherit dtype/device from the first router.
+  The initial ty check rejects inferred `list[Parameter]` at `torch.stack`,
+  whose stubs accept invariant `list[Tensor]`. An explicit `list[Tensor]`
+  annotation matches that boundary without converting or detaching parameters.
+  Post-refactor CPU ViT checks and the two selected MPS budget/model-gradient
+  checks pass. A Debtmap 0.24.1 Compose rerun reduces the total score from
+  117.84 to 83.11: neither the budget method nor its new helper is reported,
+  and the other five finding scores are unchanged.
+- **Consequence:** Model composition and budget calculation have separate
+  responsibilities without cached routers, new parameters, detached budgets
+  or checkpoint-key changes. Invalid composition and allocation modes retain
+  their existing ValueError behavior.
+
+### 2026-10-14 · Implementation · Separate MoE routing mode validation
+- **Context:** Approved behavior-preserving configuration maintenance after
+  the constructor and soft-budget refactors.
+- **Observation:** Private `_validate_soft_mode` and `_validate_top_k_mode`
+  helpers separate required soft settings from settings forbidden in discrete
+  routing. One typed module-level `_SOFT_FIELDS` tuple preserves the field
+  check order without adding a Pydantic field.
+- **Evidence / reasoning:** The unchanged MoE, model, loader and recipe tests
+  pass before the refactor. The existing after-validator retains its name,
+  mode dispatch, shared expert-count check and return value; mode rules retain
+  their existing ValueError messages.
+  The same 192 checks pass afterward, including nested budget validation,
+  YAML/JSON round-trips and shipped recipe invariants. A Debtmap 0.24.1
+  Compose rerun reduces the total score from 83.11 to 60.43: neither the
+  public validator nor its new helpers is reported, and the other four
+  finding scores are unchanged. Ruff lint/format, ty and whitespace checks
+  pass.
+- **Consequence:** Configuration fields, defaults and schema stay unchanged.
+  Layer-dependent learned-budget bounds remain in ModelConfig, while positive
+  soft auxiliary weights remain valid for programmatic configuration and
+  production's zero-weight requirement stays at the lifecycle boundary.
+
+### 2026-10-14 · Implementation · Separate ViT block dispatch and collection
+- **Context:** Approved optional maintenance of the remaining medium-severity
+  ViT forward-loop finding after the three core refactors.
+- **Observation:** Private static `_forward_block` selects exactly one block
+  API and returns tokens, optional auxiliary loss and optional metrics.
+  The model loop collects losses and metrics in one place.
+- **Evidence / reasoning:** The pre-refactor ViT baseline passes with three
+  public-forward cases recording the chosen block API and its execution count.
+  Test-only wrappers call the real original block methods, preserving model
+  computation rather than replacing it with fabricated outputs. Numerical
+  equivalence alone cannot prove that unrequested diagnostics were avoided.
+  The same 34 CPU ViT cases pass afterward, along with four selected MPS
+  independent-reference and seeded dropout/gradient cases. A Debtmap 0.24.1
+  Compose rerun reduces the total score from 60.43 to 38.51: neither the loop
+  nor its helper is reported, no medium/high findings remain, and the three
+  low-severity finding scores are unchanged. Ruff lint/format, ty and
+  whitespace checks pass.
+- **Consequence:** Ordinary forwards still compute neither auxiliary loss nor
+  metrics. Explicit paths retain type checks, metrics precedence, original
+  block indices and mean layer-loss aggregation. No cached state, production
+  hooks, routing changes or soft-forward changes are introduced.
+
+### 2026-10-14 · Implementation · Share tensor dtype and device validation
+- **Context:** Approved single-purpose maintenance after the Debtmap refactors.
+- **Observation:** The metadata-only `share_float_dtype_and_device` predicate
+  owns the float32/float64 whitelist and matching dtype/device rule shared by
+  supplied-gate dispatch and soft top-k. Callers retain their own exceptions,
+  shape checks and value/budget validation.
+- **Evidence / reasoning:** The caller baseline passes with added budget and
+  temperature dtype mismatches. Isolated predicate checks cover both supported
+  dtypes, different ranks, unsupported float16 and a mismatched second tensor.
+  Nonfinite values deliberately pass when metadata matches; `Shaped` permits
+  the predicate to inspect arbitrary shapes and dtypes without annotation
+  checks masking its result.
+  Ruff initially interprets the literal `"..."` shape as a quoted Python
+  annotation and suggests removing its quotes. The repository's typed-shape
+  constant pattern retains the same jaxtyping string without ignoring a rule
+  or changing lint configuration.
+  Final verification passes the combined CPU selection (75 tests), two selected
+  MPS gradient checks, Ruff lint/format, ty and whitespace checks.
+  Debtmap's total score falls from 38.51 to 23.32, leaving two low findings:
+  `ViT._validate_soft_settings` stays at 12.10 and `MoEFFN._forward_gates` falls
+  from 15.03 to 11.22. `soft_top_k` and the new predicate are not flagged.
+- **Consequence:** The helper reads metadata only, without casting, transfers,
+  tensor-value reads or gradient changes. Finiteness remains caller-specific:
+  dispatch checks gates and budget, while soft top-k checks logits, budget and
+  temperature. Python settings validation stays separate.

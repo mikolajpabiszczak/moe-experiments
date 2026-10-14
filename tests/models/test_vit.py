@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.router import SoftTopKRouter
@@ -253,6 +254,33 @@ def test_soft_budget_cpu_float64_and_single_layer() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    argnames=("case", "message"),
+    argvalues=[
+        ("dense_ffn", "All soft model blocks must use soft routers"),
+        ("empty", "Soft models require participating layers"),
+        ("mixed", "Allocation mode must match across layers"),
+    ],
+)
+def test_soft_budget_rejects_invalid_composition(
+    case: str, message: str
+) -> None:
+    model = make_soft_vit(device=torch.device(device="cpu"))
+    block = model.blocks[0]
+    assert isinstance(block, TransformerBlock)
+    if case == "dense_ffn":
+        block.ffn = DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0)
+    elif case == "empty":
+        model.blocks = torch.nn.ModuleList(modules=[])
+    else:
+        assert case == "mixed"
+        assert isinstance(block.ffn, MoEFFN)
+        assert isinstance(block.ffn.router, SoftTopKRouter)
+        block.ffn.router.eta = None
+    with pytest.raises(expected_exception=ValueError, match=message):
+        model.layer_expert_budgets()
+
+
 def make_small_vit(
     device: torch.device,
     dropout: float = 0.0,
@@ -419,6 +447,65 @@ def make_small_moe_vit(
             capacity_factor=capacity_factor,
             top_k=top_k,
         )
+
+
+@pytest.mark.parametrize(
+    argnames="mode", argvalues=["plain", "auxiliary", "metrics"]
+)
+def test_forward_selects_one_block_api_per_layer(
+    device: torch.device, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    calls = {"plain": 0, "auxiliary": 0, "metrics": 0}
+    # Capture originals before patching so the spies execute real blocks.
+    plain_forward = TransformerBlock.forward
+    auxiliary_forward = TransformerBlock.forward_with_aux_loss
+    metrics_forward = TransformerBlock.forward_with_metrics
+
+    def record_plain(block: TransformerBlock, x: Tensor) -> Tensor:
+        calls["plain"] += 1
+        return plain_forward(self=block, x=x)
+
+    def record_auxiliary(
+        block: TransformerBlock, x: Tensor
+    ) -> tuple[Tensor, Tensor | None]:
+        calls["auxiliary"] += 1
+        return auxiliary_forward(self=block, x=x)
+
+    def record_metrics(
+        block: TransformerBlock, x: Tensor
+    ) -> tuple[Tensor, Tensor | None, RoutingMetrics | None]:
+        calls["metrics"] += 1
+        return metrics_forward(self=block, x=x)
+
+    monkeypatch.setattr(
+        target=TransformerBlock, name="forward", value=record_plain
+    )
+    monkeypatch.setattr(
+        target=TransformerBlock,
+        name="forward_with_aux_loss",
+        value=record_auxiliary,
+    )
+    monkeypatch.setattr(
+        target=TransformerBlock,
+        name="forward_with_metrics",
+        value=record_metrics,
+    )
+    if mode == "plain":
+        logits = model(x=images)
+    elif mode == "auxiliary":
+        logits, _ = model.forward_with_aux_loss(x=images)
+    else:
+        assert mode == "metrics"
+        logits, _, _ = model.forward_with_metrics(x=images)
+    assert logits.shape == (2, 5)
+    assert calls == {
+        "plain": 2 if mode == "plain" else 0,
+        "auxiliary": 2 if mode == "auxiliary" else 0,
+        "metrics": 2 if mode == "metrics" else 0,
+    }
 
 
 @pytest.mark.parametrize(
@@ -754,6 +841,9 @@ def test_moe_assembly_and_logits_shape(
         (3, 7, None),
         (3, None, 1.25),
         (None, 7, 1.25),
+        (3, None, None),
+        (None, 7, None),
+        (None, None, 1.25),
     ],
 )
 def test_partial_moe_settings_raise(
@@ -771,6 +861,39 @@ def test_partial_moe_settings_raise(
             num_experts=num_experts,
             expert_hidden_dim=expert_hidden_dim,
             capacity_factor=capacity_factor,
+        )
+
+
+@pytest.mark.parametrize(
+    argnames=("k_target", "tau", "message"),
+    argvalues=[
+        (None, 0.0, "Soft settings require k_target"),
+        (1.5, None, "Incomplete soft settings or invalid budget"),
+    ],
+)
+def test_incomplete_soft_constructor_settings_raise(
+    k_target: float | None, tau: float | None, message: str
+) -> None:
+    with pytest.raises(expected_exception=ValueError, match=message):
+        ViT(
+            image_size=4,
+            patch_size=2,
+            in_channels=3,
+            num_classes=5,
+            d_model=8,
+            num_layers=3,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=0.0,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+            num_experts=4,
+            expert_hidden_dim=7,
+            capacity_factor=0.5,
+            k_target=k_target,
+            learn_k=False,
+            tau=tau,
+            hard_threshold_coeff=4.0,
         )
 
 
