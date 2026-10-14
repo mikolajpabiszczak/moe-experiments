@@ -2144,3 +2144,20 @@ for recipe provenance and baseline-count wording only.
   soft/discrete auxiliary-objective difference. Freeze settings on validation
   before owner-launched final seeds/testing; use each selected checkpoint's
   saved alpha. No source behavior, dependencies or run artifacts change.
+
+### 2026-10-14 · Implementation · Separate ViT construction decisions
+- **Context:** Approved behavior-preserving maintenance of ViT construction.
+- **Observation:** Private `_make_ffn` and `_make_soft_router` methods replace
+  nested conditional expressions with explicit branches. The constructor
+  retains validation and block assembly; MoEFFN still owns discrete router
+  creation.
+- **Evidence / reasoning:** Each helper handles one construction decision and
+  receives explicit keyword-only settings. Creating the FFN inside the block
+  comprehension retains fresh components per layer and the original
+  initialization order. The FFN builder is a class method because it calls
+  the router helper through `cls`; the router builder is static because it
+  only needs its explicit arguments. Neither needs instance state.
+- **Consequence:** Construction is easier to follow without new configuration
+  containers, instance settings or public interfaces. Existing tests are
+  reused unchanged; seeded before/after snapshots check checkpoint keys and
+  initial tensors for dense, top-1, top-2, fixed-soft and learned-soft models.

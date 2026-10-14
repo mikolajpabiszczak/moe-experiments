@@ -126,36 +126,18 @@ class ViT(nn.Module):
                     num_heads=num_heads,
                     dropout=dropout,
                     attention_dropout=attention_dropout,
-                    ffn=(
-                        MoEFFN(
-                            d_model=d_model,
-                            num_experts=num_experts,
-                            expert_hidden_dim=expert_hidden_dim,
-                            dropout=dropout,
-                            capacity_factor=capacity_factor,
-                            top_k=top_k,
-                            soft_router=(
-                                SoftTopKRouter(
-                                    d_model=d_model,
-                                    num_experts=num_experts,
-                                    tau=tau,
-                                    hard_threshold_coeff=hard_threshold_coeff,
-                                    learn_k=learn_k,
-                                )
-                                if k_target is not None
-                                and tau is not None
-                                and hard_threshold_coeff is not None
-                                else None
-                            ),
-                        )
-                        if num_experts is not None
-                        and expert_hidden_dim is not None
-                        and capacity_factor is not None
-                        else DenseFFN(
-                            d_model=d_model,
-                            ffn_hidden_dim=ffn_hidden_dim,
-                            dropout=dropout,
-                        )
+                    ffn=self._make_ffn(
+                        d_model=d_model,
+                        ffn_hidden_dim=ffn_hidden_dim,
+                        dropout=dropout,
+                        num_experts=num_experts,
+                        expert_hidden_dim=expert_hidden_dim,
+                        capacity_factor=capacity_factor,
+                        top_k=top_k,
+                        k_target=k_target,
+                        learn_k=learn_k,
+                        tau=tau,
+                        hard_threshold_coeff=hard_threshold_coeff,
                     ),
                 )
                 for _ in range(num_layers)
@@ -164,6 +146,79 @@ class ViT(nn.Module):
         self.norm = nn.LayerNorm(normalized_shape=d_model)
         self.head = nn.Linear(
             in_features=d_model, out_features=num_classes, bias=True
+        )
+
+    @classmethod
+    def _make_ffn(
+        cls,
+        *,
+        d_model: int,
+        ffn_hidden_dim: int,
+        dropout: float,
+        num_experts: int | None,
+        expert_hidden_dim: int | None,
+        capacity_factor: float | None,
+        top_k: int,
+        k_target: float | None,
+        learn_k: bool,
+        tau: float | None,
+        hard_threshold_coeff: float | None,
+    ) -> DenseFFN | MoEFFN:
+        """Build one block's FFN from the validated constructor settings.
+
+        Returns:
+            A fresh dense or MoE FFN.
+        """
+        if (
+            num_experts is None
+            or expert_hidden_dim is None
+            or capacity_factor is None
+        ):
+            return DenseFFN(
+                d_model=d_model,
+                ffn_hidden_dim=ffn_hidden_dim,
+                dropout=dropout,
+            )
+        return MoEFFN(
+            d_model=d_model,
+            num_experts=num_experts,
+            expert_hidden_dim=expert_hidden_dim,
+            dropout=dropout,
+            capacity_factor=capacity_factor,
+            top_k=top_k,
+            soft_router=cls._make_soft_router(
+                d_model=d_model,
+                num_experts=num_experts,
+                k_target=k_target,
+                learn_k=learn_k,
+                tau=tau,
+                hard_threshold_coeff=hard_threshold_coeff,
+            ),
+        )
+
+    @staticmethod
+    def _make_soft_router(
+        *,
+        d_model: int,
+        num_experts: int,
+        k_target: float | None,
+        learn_k: bool,
+        tau: float | None,
+        hard_threshold_coeff: float | None,
+    ) -> SoftTopKRouter | None:
+        """Build the optional soft router from validated constructor settings.
+
+        Returns:
+            A fresh soft router, or None for discrete routing.
+        """
+        if k_target is None or tau is None or hard_threshold_coeff is None:
+            return None
+        return SoftTopKRouter(
+            d_model=d_model,
+            num_experts=num_experts,
+            tau=tau,
+            hard_threshold_coeff=hard_threshold_coeff,
+            learn_k=learn_k,
         )
 
     @override
