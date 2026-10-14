@@ -2199,3 +2199,26 @@ for recipe provenance and baseline-count wording only.
   registration remain unchanged. Operational validation is preserved;
   lowering a complexity score alone does not justify removing checks or
   introducing configuration containers.
+
+### 2026-10-14 · Implementation · Separate soft router and budget validation
+- **Context:** Approved behavior-preserving maintenance of layer-wise soft
+  expert budgets following the constructor refactor.
+- **Observation:** Private `_soft_routers` collects a nonempty, valid router
+  list in block order. Budget calculation collects allocation parameters
+  once, rejects partial participation and uses flat learned/fixed branches.
+- **Evidence / reasoning:** The pre-refactor ViT baseline passes with added
+  public-interface cases for a non-soft FFN, no participating layers and
+  mixed allocation modes. Stacking the original registered parameters keeps
+  their gradient paths; the learned formula and final budget checks are
+  unchanged. Fixed budgets still inherit dtype/device from the first router.
+  The initial ty check rejects inferred `list[Parameter]` at `torch.stack`,
+  whose stubs accept invariant `list[Tensor]`. An explicit `list[Tensor]`
+  annotation matches that boundary without converting or detaching parameters.
+  Post-refactor CPU ViT checks and the two selected MPS budget/model-gradient
+  checks pass. A Debtmap 0.24.1 Compose rerun reduces the total score from
+  117.84 to 83.11: neither the budget method nor its new helper is reported,
+  and the other five finding scores are unchanged.
+- **Consequence:** Model composition and budget calculation have separate
+  responsibilities without cached routers, new parameters, detached budgets
+  or checkpoint-key changes. Invalid composition and allocation modes retain
+  their existing ValueError behavior.

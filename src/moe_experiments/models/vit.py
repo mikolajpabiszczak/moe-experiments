@@ -373,10 +373,50 @@ class ViT(nn.Module):
             Budgets shaped (M,), conserving M times the target budget.
 
         Raises:
-            ValueError: If the model is not soft or computed budgets invalid.
+            ValueError: If the model is not soft, its participating layers
+                are invalid, allocation modes differ, or computed budgets
+                are invalid.
         """
         if self.k_target is None:
             raise ValueError("Layer budgets require a soft model")
+        routers = self._soft_routers()
+        parameters: list[Tensor] = [
+            router.eta for router in routers if router.eta is not None
+        ]
+        if parameters and len(parameters) != len(routers):
+            raise ValueError("Allocation mode must match across layers")
+        if parameters:
+            eta = torch.stack(
+                tensors=parameters
+            )  # (M,), preserving each registered scalar's gradient
+            budgets = 1 + len(routers) * (self.k_target - 1) * eta.softmax(
+                dim=0
+            )
+        else:
+            budgets = routers[0].proj.weight.new_full(
+                size=(len(routers),), fill_value=self.k_target
+            )  # (M,)
+        if (
+            not torch.isfinite(input=budgets).all().item()
+            or (budgets <= 0).any().item()
+            or any(
+                (budgets[index] >= router.num_experts).item()
+                for index, router in enumerate(routers)
+            )
+        ):
+            raise ValueError("Computed budgets must be finite and in (0, E)")
+        return budgets
+
+    def _soft_routers(self) -> list[SoftTopKRouter]:
+        """Collect participating soft routers in block order.
+
+        Returns:
+            A nonempty list of soft routers.
+
+        Raises:
+            ValueError: If a block is not a soft MoE block or no layers
+                participate.
+        """
         routers: list[SoftTopKRouter] = []
         for block in self.blocks:
             if (
@@ -388,34 +428,7 @@ class ViT(nn.Module):
             routers.append(block.ffn.router)
         if not routers:
             raise ValueError("Soft models require participating layers")
-        parameters = [router.eta for router in routers]
-        if all(parameter is None for parameter in parameters):
-            budgets = routers[0].proj.weight.new_full(
-                size=(len(routers),), fill_value=self.k_target
-            )
-        else:
-            if any(parameter is None for parameter in parameters):
-                raise ValueError("Allocation mode must match across layers")
-            eta = torch.stack(
-                tensors=[
-                    parameter
-                    for parameter in parameters
-                    if parameter is not None
-                ]
-            )  # (M,), preserving each registered scalar's gradient
-            budgets = 1 + len(routers) * (self.k_target - 1) * eta.softmax(
-                dim=0
-            )
-        if (
-            not torch.isfinite(input=budgets).all().item()
-            or (budgets <= 0).any().item()
-            or any(
-                (budgets[index] >= router.num_experts).item()
-                for index, router in enumerate(routers)
-            )
-        ):
-            raise ValueError("Computed budgets must be finite and in (0, E)")
-        return budgets
+        return routers
 
     def forward_with_soft_routing(
         self,

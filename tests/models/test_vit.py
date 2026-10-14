@@ -253,6 +253,33 @@ def test_soft_budget_cpu_float64_and_single_layer() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    argnames=("case", "message"),
+    argvalues=[
+        ("dense_ffn", "All soft model blocks must use soft routers"),
+        ("empty", "Soft models require participating layers"),
+        ("mixed", "Allocation mode must match across layers"),
+    ],
+)
+def test_soft_budget_rejects_invalid_composition(
+    case: str, message: str
+) -> None:
+    model = make_soft_vit(device=torch.device(device="cpu"))
+    block = model.blocks[0]
+    assert isinstance(block, TransformerBlock)
+    if case == "dense_ffn":
+        block.ffn = DenseFFN(d_model=8, ffn_hidden_dim=16, dropout=0.0)
+    elif case == "empty":
+        model.blocks = torch.nn.ModuleList(modules=[])
+    else:
+        assert case == "mixed"
+        assert isinstance(block.ffn, MoEFFN)
+        assert isinstance(block.ffn.router, SoftTopKRouter)
+        block.ffn.router.eta = None
+    with pytest.raises(expected_exception=ValueError, match=message):
+        model.layer_expert_budgets()
+
+
 def make_small_vit(
     device: torch.device,
     dropout: float = 0.0,
