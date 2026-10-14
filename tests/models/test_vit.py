@@ -754,6 +754,9 @@ def test_moe_assembly_and_logits_shape(
         (3, 7, None),
         (3, None, 1.25),
         (None, 7, 1.25),
+        (3, None, None),
+        (None, 7, None),
+        (None, None, 1.25),
     ],
 )
 def test_partial_moe_settings_raise(
@@ -771,6 +774,39 @@ def test_partial_moe_settings_raise(
             num_experts=num_experts,
             expert_hidden_dim=expert_hidden_dim,
             capacity_factor=capacity_factor,
+        )
+
+
+@pytest.mark.parametrize(
+    argnames=("k_target", "tau", "message"),
+    argvalues=[
+        (None, 0.0, "Soft settings require k_target"),
+        (1.5, None, "Incomplete soft settings or invalid budget"),
+    ],
+)
+def test_incomplete_soft_constructor_settings_raise(
+    k_target: float | None, tau: float | None, message: str
+) -> None:
+    with pytest.raises(expected_exception=ValueError, match=message):
+        ViT(
+            image_size=4,
+            patch_size=2,
+            in_channels=3,
+            num_classes=5,
+            d_model=8,
+            num_layers=3,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=0.0,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+            num_experts=4,
+            expert_hidden_dim=7,
+            capacity_factor=0.5,
+            k_target=k_target,
+            learn_k=False,
+            tau=tau,
+            hard_threshold_coeff=4.0,
         )
 
 

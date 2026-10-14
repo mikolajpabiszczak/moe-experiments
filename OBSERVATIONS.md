@@ -2179,3 +2179,23 @@ for recipe provenance and baseline-count wording only.
   SoftTopKRouter remains separate because its variable counts, LapSum gates
   and differentiable budgets are different contracts. The earlier top-k
   decision's top-1 shape compatibility is superseded, not its routing math.
+
+### 2026-10-14 · Implementation · Separate ViT constructor validation
+- **Context:** Approved behavior-preserving maintenance prompted by Debtmap's
+  high-complexity finding for ViT construction.
+- **Observation:** Private static `_validate_moe_settings` and
+  `_validate_soft_settings` helpers separate complete-or-absent MoE settings
+  and feasible soft budgets from model assembly. They receive explicit
+  keyword-only settings and run before component construction.
+- **Evidence / reasoning:** The focused ViT and parameter-count baseline
+  passes with the added single-setting-present MoE cases and representative
+  incomplete soft settings. Presence checks retain the all-or-none contract;
+  soft guard clauses retain validation order and existing ValueError messages.
+  A Debtmap 0.24.1 rerun via `docker compose run --rm -T debtmap` reduces the
+  reported total score from 178.31 to 117.84. The constructor's high-severity
+  finding is no longer reported; the soft validator has a low-severity
+  finding scored 12.10. The other five finding scores are unchanged.
+- **Consequence:** Public interfaces, construction order and parameter
+  registration remain unchanged. Operational validation is preserved;
+  lowering a complexity score alone does not justify removing checks or
+  introducing configuration containers.

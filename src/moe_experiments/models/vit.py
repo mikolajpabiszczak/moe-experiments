@@ -82,34 +82,19 @@ class ViT(nn.Module):
         hard_threshold_coeff: float | None = None,
     ) -> None:
         super().__init__()
-        if (
-            num_experts is None
-            or expert_hidden_dim is None
-            or capacity_factor is None
-        ) and (
-            num_experts is not None
-            or expert_hidden_dim is not None
-            or capacity_factor is not None
-        ):
-            raise ValueError(
-                "Supply num_experts, expert_hidden_dim and capacity_factor "
-                "together, or leave all three as None for dense FFNs"
-            )
-        if k_target is None:
-            if learn_k or tau is not None or hard_threshold_coeff is not None:
-                raise ValueError("Soft settings require k_target")
-        elif (
-            num_experts is None
-            or tau is None
-            or hard_threshold_coeff is None
-            or not math.isfinite(k_target)
-            or not 0 < k_target < num_experts
-            or (
-                learn_k
-                and not 1 <= k_target < 1 + (num_experts - 1) / num_layers
-            )
-        ):
-            raise ValueError("Incomplete soft settings or invalid budget")
+        self._validate_moe_settings(
+            num_experts=num_experts,
+            expert_hidden_dim=expert_hidden_dim,
+            capacity_factor=capacity_factor,
+        )
+        self._validate_soft_settings(
+            num_experts=num_experts,
+            num_layers=num_layers,
+            k_target=k_target,
+            learn_k=learn_k,
+            tau=tau,
+            hard_threshold_coeff=hard_threshold_coeff,
+        )
         self.k_target = k_target
         self.embedding = ViTEmbedding(
             image_size=image_size,
@@ -147,6 +132,55 @@ class ViT(nn.Module):
         self.head = nn.Linear(
             in_features=d_model, out_features=num_classes, bias=True
         )
+
+    @staticmethod
+    def _validate_moe_settings(
+        *,
+        num_experts: int | None,
+        expert_hidden_dim: int | None,
+        capacity_factor: float | None,
+    ) -> None:
+        """Require all MoE constructor settings together or all absent.
+
+        Raises:
+            ValueError: If only some MoE settings are supplied.
+        """
+        provided = (
+            num_experts is not None,
+            expert_hidden_dim is not None,
+            capacity_factor is not None,
+        )
+        if any(provided) and not all(provided):
+            raise ValueError(
+                "Supply num_experts, expert_hidden_dim and capacity_factor "
+                "together, or leave all three as None for dense FFNs"
+            )
+
+    @staticmethod
+    def _validate_soft_settings(
+        *,
+        num_experts: int | None,
+        num_layers: int,
+        k_target: float | None,
+        learn_k: bool,
+        tau: float | None,
+        hard_threshold_coeff: float | None,
+    ) -> None:
+        """Require complete soft settings and a feasible expert budget.
+
+        Raises:
+            ValueError: If soft settings are incomplete or budgets invalid.
+        """
+        if k_target is None:
+            if learn_k or tau is not None or hard_threshold_coeff is not None:
+                raise ValueError("Soft settings require k_target")
+            return
+        if num_experts is None or tau is None or hard_threshold_coeff is None:
+            raise ValueError("Incomplete soft settings or invalid budget")
+        if not math.isfinite(k_target) or not 0 < k_target < num_experts:
+            raise ValueError("Incomplete soft settings or invalid budget")
+        if learn_k and not 1 <= k_target < 1 + (num_experts - 1) / num_layers:
+            raise ValueError("Incomplete soft settings or invalid budget")
 
     @classmethod
     def _make_ffn(
