@@ -342,22 +342,16 @@ class ViT(nn.Module):
         layer_losses: list[Tensor] = []
         layer_metrics: dict[int, RoutingMetrics] = {}
         for index, block in enumerate(self.blocks):
-            if with_metrics:
-                assert isinstance(block, TransformerBlock)
-                tokens, auxiliary, metrics = block.forward_with_metrics(
-                    x=tokens
-                )
-                if auxiliary is not None:
-                    layer_losses.append(auxiliary)
-                if metrics is not None:
-                    layer_metrics[index] = metrics
-            elif with_aux_loss:
-                assert isinstance(block, TransformerBlock)
-                tokens, auxiliary = block.forward_with_aux_loss(x=tokens)
-                if auxiliary is not None:
-                    layer_losses.append(auxiliary)
-            else:
-                tokens = block(x=tokens)
+            tokens, auxiliary, metrics = self._forward_block(
+                block=block,
+                x=tokens,
+                with_aux_loss=with_aux_loss,
+                with_metrics=with_metrics,
+            )
+            if auxiliary is not None:
+                layer_losses.append(auxiliary)
+            if metrics is not None:
+                layer_metrics[index] = metrics
         tokens = self.norm(input=tokens)
         cls = tokens[:, 0, :]  # (B, D)
         logits = self.head(input=cls)  # (B, N)
@@ -365,6 +359,33 @@ class ViT(nn.Module):
             torch.stack(tensors=layer_losses).mean() if layer_losses else None
         )
         return logits, auxiliary, layer_metrics
+
+    @staticmethod
+    def _forward_block(
+        *,
+        block: nn.Module,
+        x: Float[Tensor, "B L D"],
+        with_aux_loss: bool,
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"],
+        Float[Tensor, ""] | None,
+        RoutingMetrics | None,
+    ]:
+        """Execute one block API and normalize its optional diagnostic outputs.
+
+        Returns:
+            Tokens shaped (B, L, D), an optional scalar balancing loss and
+            optional routing metrics. Unrequested diagnostics are None.
+        """
+        if with_metrics:
+            assert isinstance(block, TransformerBlock)
+            return block.forward_with_metrics(x=x)
+        if with_aux_loss:
+            assert isinstance(block, TransformerBlock)
+            tokens, auxiliary = block.forward_with_aux_loss(x=x)
+            return tokens, auxiliary, None
+        return block(x=x), None, None
 
     def layer_expert_budgets(self) -> Float[Tensor, _LAYER_SHAPE]:
         """Return continuous budgets in soft block order.

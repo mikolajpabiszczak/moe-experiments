@@ -2244,3 +2244,25 @@ for recipe provenance and baseline-count wording only.
   Layer-dependent learned-budget bounds remain in ModelConfig, while positive
   soft auxiliary weights remain valid for programmatic configuration and
   production's zero-weight requirement stays at the lifecycle boundary.
+
+### 2026-10-14 · Implementation · Separate ViT block dispatch and collection
+- **Context:** Approved optional maintenance of the remaining medium-severity
+  ViT forward-loop finding after the three core refactors.
+- **Observation:** Private static `_forward_block` selects exactly one block
+  API and returns tokens, optional auxiliary loss and optional metrics.
+  The model loop collects losses and metrics in one place.
+- **Evidence / reasoning:** The pre-refactor ViT baseline passes with three
+  public-forward cases recording the chosen block API and its execution count.
+  Test-only wrappers call the real original block methods, preserving model
+  computation rather than replacing it with fabricated outputs. Numerical
+  equivalence alone cannot prove that unrequested diagnostics were avoided.
+  The same 34 CPU ViT cases pass afterward, along with four selected MPS
+  independent-reference and seeded dropout/gradient cases. A Debtmap 0.24.1
+  Compose rerun reduces the total score from 60.43 to 38.51: neither the loop
+  nor its helper is reported, no medium/high findings remain, and the three
+  low-severity finding scores are unchanged. Ruff lint/format, ty and
+  whitespace checks pass.
+- **Consequence:** Ordinary forwards still compute neither auxiliary loss nor
+  metrics. Explicit paths retain type checks, metrics precedence, original
+  block indices and mean layer-loss aggregation. No cached state, production
+  hooks, routing changes or soft-forward changes are introduced.

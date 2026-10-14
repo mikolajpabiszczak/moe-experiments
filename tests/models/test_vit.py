@@ -6,6 +6,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.router import SoftTopKRouter
@@ -446,6 +447,65 @@ def make_small_moe_vit(
             capacity_factor=capacity_factor,
             top_k=top_k,
         )
+
+
+@pytest.mark.parametrize(
+    argnames="mode", argvalues=["plain", "auxiliary", "metrics"]
+)
+def test_forward_selects_one_block_api_per_layer(
+    device: torch.device, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    calls = {"plain": 0, "auxiliary": 0, "metrics": 0}
+    # Capture originals before patching so the spies execute real blocks.
+    plain_forward = TransformerBlock.forward
+    auxiliary_forward = TransformerBlock.forward_with_aux_loss
+    metrics_forward = TransformerBlock.forward_with_metrics
+
+    def record_plain(block: TransformerBlock, x: Tensor) -> Tensor:
+        calls["plain"] += 1
+        return plain_forward(self=block, x=x)
+
+    def record_auxiliary(
+        block: TransformerBlock, x: Tensor
+    ) -> tuple[Tensor, Tensor | None]:
+        calls["auxiliary"] += 1
+        return auxiliary_forward(self=block, x=x)
+
+    def record_metrics(
+        block: TransformerBlock, x: Tensor
+    ) -> tuple[Tensor, Tensor | None, RoutingMetrics | None]:
+        calls["metrics"] += 1
+        return metrics_forward(self=block, x=x)
+
+    monkeypatch.setattr(
+        target=TransformerBlock, name="forward", value=record_plain
+    )
+    monkeypatch.setattr(
+        target=TransformerBlock,
+        name="forward_with_aux_loss",
+        value=record_auxiliary,
+    )
+    monkeypatch.setattr(
+        target=TransformerBlock,
+        name="forward_with_metrics",
+        value=record_metrics,
+    )
+    if mode == "plain":
+        logits = model(x=images)
+    elif mode == "auxiliary":
+        logits, _ = model.forward_with_aux_loss(x=images)
+    else:
+        assert mode == "metrics"
+        logits, _, _ = model.forward_with_metrics(x=images)
+    assert logits.shape == (2, 5)
+    assert calls == {
+        "plain": 2 if mode == "plain" else 0,
+        "auxiliary": 2 if mode == "auxiliary" else 0,
+        "metrics": 2 if mode == "metrics" else 0,
+    }
 
 
 @pytest.mark.parametrize(
