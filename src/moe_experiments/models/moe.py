@@ -9,6 +9,9 @@ from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.experts import ExpertBank
 from moe_experiments.models.load_balancing import load_balancing_loss
 from moe_experiments.models.router import SoftTopKRouter, TopKRouter
+from moe_experiments.models.tensor_validation import (
+    share_float_dtype_and_device,
+)
 
 _EXPERT_SHAPE: Final[str] = "E"
 _ASSIGNMENT_SHAPE: Final[str] = "A"
@@ -361,13 +364,7 @@ class MoEFFN(nn.Module):
             or k.ndim != 0
         ):
             raise ValueError("Invalid token, gate or budget shape")
-        if (
-            x.dtype not in (torch.float32, torch.float64)
-            or gates.dtype != x.dtype
-            or k.dtype != x.dtype
-            or gates.device != x.device
-            or k.device != x.device
-        ):
+        if not share_float_dtype_and_device(reference=x, others=(gates, k)):
             raise ValueError(
                 "Tokens, gates and budget must match dtype/device"
             )

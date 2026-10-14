@@ -2266,3 +2266,29 @@ for recipe provenance and baseline-count wording only.
   metrics. Explicit paths retain type checks, metrics precedence, original
   block indices and mean layer-loss aggregation. No cached state, production
   hooks, routing changes or soft-forward changes are introduced.
+
+### 2026-10-14 · Implementation · Share tensor dtype and device validation
+- **Context:** Approved single-purpose maintenance after the Debtmap refactors.
+- **Observation:** The metadata-only `share_float_dtype_and_device` predicate
+  owns the float32/float64 whitelist and matching dtype/device rule shared by
+  supplied-gate dispatch and soft top-k. Callers retain their own exceptions,
+  shape checks and value/budget validation.
+- **Evidence / reasoning:** The caller baseline passes with added budget and
+  temperature dtype mismatches. Isolated predicate checks cover both supported
+  dtypes, different ranks, unsupported float16 and a mismatched second tensor.
+  Nonfinite values deliberately pass when metadata matches; `Shaped` permits
+  the predicate to inspect arbitrary shapes and dtypes without annotation
+  checks masking its result.
+  Ruff initially interprets the literal `"..."` shape as a quoted Python
+  annotation and suggests removing its quotes. The repository's typed-shape
+  constant pattern retains the same jaxtyping string without ignoring a rule
+  or changing lint configuration.
+  Final verification passes the combined CPU selection (75 tests), two selected
+  MPS gradient checks, Ruff lint/format, ty and whitespace checks.
+  Debtmap's total score falls from 38.51 to 23.32, leaving two low findings:
+  `ViT._validate_soft_settings` stays at 12.10 and `MoEFFN._forward_gates` falls
+  from 15.03 to 11.22. `soft_top_k` and the new predicate are not flagged.
+- **Consequence:** The helper reads metadata only, without casting, transfers,
+  tensor-value reads or gradient changes. Finiteness remains caller-specific:
+  dispatch checks gates and budget, while soft top-k checks logits, budget and
+  temperature. Python settings validation stays separate.
