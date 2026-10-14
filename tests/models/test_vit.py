@@ -1,3 +1,4 @@
+import math
 from copy import deepcopy
 
 import pytest
@@ -7,9 +8,249 @@ from torch.nn import functional as F
 
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
-from tests.models.test_moe import reference_moe, reference_topk_moe
+from tests.models.test_moe import (
+    reference_moe,
+    reference_topk_moe,
+    sparse_reference,
+)
+
+
+def make_soft_vit(
+    *,
+    device: torch.device,
+    learn_k: bool = True,
+    k_target: float = 1.5,
+    num_layers: int = 3,
+) -> ViT:
+    torch.manual_seed(seed=12)
+    with device:
+        return ViT(
+            image_size=4,
+            patch_size=2,
+            in_channels=3,
+            num_classes=5,
+            d_model=8,
+            num_layers=num_layers,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            dropout=0.0,
+            attention_dropout=0.0,
+            cls_init_std=0.02,
+            num_experts=4,
+            expert_hidden_dim=7,
+            capacity_factor=0.5,
+            k_target=k_target,
+            learn_k=learn_k,
+            tau=0.0,
+            hard_threshold_coeff=4.0,
+        )
+
+
+def allocation_parameters(*, model: ViT) -> list[Tensor]:
+    result: list[Tensor] = []
+    for block in model.blocks:
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        assert isinstance(block.ffn.router, SoftTopKRouter)
+        assert block.ffn.router.eta is not None
+        result.append(block.ffn.router.eta)
+    return result
+
+
+def test_soft_budget_math_and_jacobian(device: torch.device) -> None:
+    model = make_soft_vit(device=device)
+    eta = allocation_parameters(model=model)
+    torch.testing.assert_close(
+        actual=model.layer_expert_budgets(),
+        expected=torch.full(size=(3,), fill_value=1.5, device=device),
+    )
+    for parameter, value in zip(eta, (1.0, 2.0, 3.0), strict=True):
+        with torch.no_grad():
+            parameter.fill_(value=math.log(value))
+    # Regression: fixed allocation ignores learned layer preferences.
+    budgets = model.layer_expert_budgets()
+    assert budgets.shape == (3,)
+    torch.testing.assert_close(
+        actual=budgets,
+        expected=torch.tensor(data=[1.25, 1.5, 1.75], device=device),
+    )
+    weights = torch.tensor(data=[1 / 6, 2 / 6, 3 / 6], device=device)
+    expected_jacobian = 1.5 * (
+        torch.diag(input=weights) - weights[:, None] * weights[None, :]
+    )
+    actual_jacobian = torch.stack(
+        tensors=[
+            torch.stack(
+                tensors=torch.autograd.grad(
+                    outputs=budget, inputs=eta, retain_graph=True
+                )
+            )
+            for budget in budgets
+        ]
+    )
+    torch.testing.assert_close(
+        actual=actual_jacobian, expected=expected_jacobian
+    )
+    optimizer = torch.optim.SGD(params=eta, lr=0.1)
+    for _ in range(3):
+        optimizer.zero_grad()
+        model.layer_expert_budgets()[0].backward()
+        optimizer.step()
+        updated = model.layer_expert_budgets()
+        torch.testing.assert_close(
+            actual=updated.sum(),
+            expected=torch.tensor(data=4.5, device=device),
+        )
+        assert (updated >= 1).all()
+        assert (updated < 4).all()
+
+
+def test_soft_routing_reference_gradients_and_reload(
+    device: torch.device,
+) -> None:
+    model = make_soft_vit(device=device)
+    for parameter, value in zip(
+        allocation_parameters(model=model), (1.0, 2.0, 3.0), strict=True
+    ):
+        with torch.no_grad():
+            parameter.fill_(value=math.log(value))
+    reference = deepcopy(x=model)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    alpha = torch.tensor(data=0.9, device=device)
+    eta = torch.stack(tensors=allocation_parameters(model=reference))
+    weights = eta.exp()
+    budgets = 1 + 1.5 * weights / weights.sum()
+    tokens = reference.embedding(x=images)
+    for block, budget, capacity in zip(
+        reference.blocks, budgets, (2, 2, 3), strict=True
+    ):
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        assert isinstance(block.ffn.router, SoftTopKRouter)
+        tokens = tokens + block.attention(x=block.norm1(input=tokens))
+        normalized = block.norm2(input=tokens)
+        _, gates = block.ffn.router(x=normalized, k=budget, alpha=alpha)
+        tokens = tokens + sparse_reference(
+            layer=block.ffn, x=normalized, gates=gates, capacity=capacity
+        )
+    expected = reference.head(input=reference.norm(input=tokens)[:, 0])
+    actual, metrics = model.forward_with_soft_metrics(x=images, alpha=alpha)
+    assert actual.shape == (2, 5)
+    assert set(metrics) == {0, 1, 2}
+    for index, capacity in enumerate((2, 2, 3)):
+        assert metrics[index].capacity == capacity
+        assert metrics[index].token_count == 10
+        torch.testing.assert_close(
+            actual=metrics[index].k, expected=budgets[index].detach()
+        )
+    torch.testing.assert_close(actual=actual, expected=expected)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    for parameter, other in zip(
+        model.parameters(), reference.parameters(), strict=True
+    ):
+        if other.grad is None:
+            assert parameter.grad is None
+        else:
+            assert parameter.grad is not None
+            torch.testing.assert_close(
+                actual=parameter.grad, expected=other.grad
+            )
+    for parameter in allocation_parameters(model=model):
+        assert parameter.grad is not None
+        assert torch.isfinite(input=parameter.grad).all()
+        assert parameter.grad.abs() > 0
+        assert any(parameter is p for p in model.parameters())
+        assert parameter.device == images.device
+    restored = make_soft_vit(device=device)
+    restored.load_state_dict(state_dict=model.state_dict())
+    torch.testing.assert_close(
+        actual=restored.forward_with_soft_routing(x=images, alpha=alpha),
+        expected=actual,
+    )
+
+
+def test_soft_budget_fixed_degenerate_and_boundaries(
+    device: torch.device,
+) -> None:
+    fixed = make_soft_vit(device=device, learn_k=False, k_target=2.0)
+    assert not any(
+        name.endswith("eta") for name, _ in fixed.named_parameters()
+    )
+    assert not fixed.layer_expert_budgets().requires_grad
+    degenerate = make_soft_vit(device=device, k_target=1.0)
+    gradients = torch.autograd.grad(
+        outputs=degenerate.layer_expert_budgets().sum(),
+        inputs=allocation_parameters(model=degenerate),
+    )
+    assert all(gradient.item() == 0 for gradient in gradients)
+    for target in (0.5, 2.0, float("nan")):
+        with pytest.raises(
+            expected_exception=ValueError, match="invalid budget"
+        ):
+            make_soft_vit(device=device, k_target=target)
+    soft = make_soft_vit(device=device)
+    images = torch.zeros(size=(1, 3, 4, 4), device=device)
+    for forward in (
+        soft.forward,
+        soft.forward_with_aux_loss,
+        soft.forward_with_metrics,
+    ):
+        with pytest.raises(
+            expected_exception=ValueError, match="forward_with_soft_routing"
+        ):
+            forward(x=images)
+    with torch.no_grad():
+        allocation_parameters(model=soft)[0].fill_(value=float("nan"))
+    with pytest.raises(
+        expected_exception=ValueError, match="Computed budgets"
+    ):
+        soft.layer_expert_budgets()
+
+
+def test_soft_budget_cpu_float64_and_single_layer() -> None:
+    model = make_soft_vit(device=torch.device(device="cpu")).to(
+        dtype=torch.float64
+    )
+    parameters = allocation_parameters(model=model)
+    for parameter, value in zip(parameters, (1.0, 2.0, 3.0), strict=True):
+        with torch.no_grad():
+            parameter.fill_(value=math.log(value))
+    budgets = model.layer_expert_budgets()
+    assert budgets.dtype == torch.float64
+    weights = torch.tensor(data=[1 / 6, 2 / 6, 3 / 6], dtype=torch.float64)
+    expected = 1.5 * (
+        torch.diag(input=weights) - weights[:, None] * weights[None, :]
+    )
+    actual = torch.stack(
+        tensors=[
+            torch.stack(
+                tensors=torch.autograd.grad(
+                    outputs=budget, inputs=parameters, retain_graph=True
+                )
+            )
+            for budget in budgets
+        ]
+    )
+    torch.testing.assert_close(
+        actual=actual, expected=expected, rtol=1e-12, atol=1e-12
+    )
+    single = make_soft_vit(device=torch.device(device="cpu"), num_layers=1)
+    gradients = torch.autograd.grad(
+        outputs=single.layer_expert_budgets().sum(),
+        inputs=allocation_parameters(model=single),
+    )
+    assert gradients[0].item() == 0
+    fixed = make_soft_vit(
+        device=torch.device(device="cpu"), learn_k=False, k_target=0.5
+    )
+    torch.testing.assert_close(
+        actual=fixed.layer_expert_budgets(),
+        expected=torch.full(size=(3,), fill_value=0.5),
+    )
 
 
 def make_small_vit(

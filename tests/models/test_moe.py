@@ -8,7 +8,407 @@ from torch.nn import functional as F
 
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
+
+
+def test_soft_metrics_continuous_entropy_and_capacity(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=17)
+    router = SoftTopKRouter(
+        d_model=4, num_experts=3, tau=0.5, hard_threshold_coeff=1.0
+    )
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=0.5,
+        soft_router=router,
+    ).to(device=device)
+    # Controlled real projection produces continuous gates summing to k=1.
+    continuous = torch.tensor(
+        data=[
+            [
+                [0.6, 0.3, 0.1],
+                [0.2, 0.7, 0.1],
+                [0.4, 0.35, 0.25],
+                [0.4, 0.35, 0.25],
+            ]
+        ],
+        device=device,
+    )
+    with torch.no_grad():
+        router.proj.bias.zero_()
+        router.proj.weight.copy_(
+            other=torch.where(
+                condition=continuous[0] > 0.5,
+                input=-(2 * (1 - continuous[0])).log(),
+                other=(continuous[0] * 2).log(),
+            ).transpose(dim0=0, dim1=1)
+        )
+    x = torch.eye(n=4, device=device).unsqueeze(dim=0).requires_grad_()
+    k = torch.tensor(data=1.0, device=device, requires_grad=True)
+    alpha = torch.tensor(data=1.0, device=device, requires_grad=True)
+    sparse = torch.zeros_like(input=continuous)
+    sparse[0, 0, 0], sparse[0, 1, 1] = 0.6, 0.7
+    sparse[0, 2:, 0] = 0.4
+    expected = sparse_reference(layer=layer, x=x, gates=sparse, capacity=1)
+    output, metrics = layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    assert output.shape == x.shape
+    torch.testing.assert_close(actual=output, expected=expected)
+    # Regression: sparse/retained gates erase entropy carried by other experts.
+    torch.testing.assert_close(
+        actual=metrics.router_entropy,
+        expected=-(continuous * continuous.log()).sum(dim=-1).mean(),
+    )
+    assert metrics.capacity == 1
+    assert metrics.token_count == 4
+    assert metrics.tokens_dropped.item() == 2
+    assert metrics.capacity_overflow.tolist() == [2, 0, 0]
+    assert metrics.mean_active_experts.item() == 1.0
+    assert metrics.k.item() == 1.0
+    for value in (
+        metrics.mean_active_experts,
+        metrics.k,
+        metrics.router_entropy,
+        metrics.tokens_dropped,
+        metrics.capacity_overflow,
+    ):
+        assert not value.requires_grad
+        assert value.device == x.device
+    assert metrics.tokens_dropped.dtype == torch.int64
+    assert metrics.capacity_overflow.dtype == torch.int64
+    # Entropy uses normalized full gates even when their mass is not one.
+    with torch.no_grad():
+        k.fill_(value=1.5)
+    full, sparse_gates = router(x=x[:, :2], k=k, alpha=alpha)
+    _, current = layer.forward_with_soft_metrics(x=x[:, :2], k=k, alpha=alpha)
+    probabilities = full / full.sum(dim=-1, keepdim=True)
+    torch.testing.assert_close(
+        actual=current.router_entropy,
+        expected=-(probabilities * probabilities.log()).sum(dim=-1).mean(),
+    )
+    torch.testing.assert_close(
+        actual=current.mean_active_experts,
+        expected=(sparse_gates > 0).float().sum(dim=-1).mean(),
+    )
+    assert current.token_count == 2
+    assert current.k.item() == 1.5
+    assert metrics.token_count == 4
+    assert metrics.k.item() == 1.0
+
+
+def test_soft_metrics_preserve_dropout_and_task_gradients(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=7)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.5,
+        capacity_factor=0.7,
+        soft_router=SoftTopKRouter(
+            d_model=4, num_experts=3, tau=0.0, hard_threshold_coeff=2.0
+        ),
+    ).to(device=device)
+    reference = deepcopy(x=layer)
+    x = torch.randn(size=(1, 4, 4), device=device, requires_grad=True)
+    k = torch.tensor(data=1.2, device=device, requires_grad=True)
+    alpha = torch.tensor(data=0.9, device=device, requires_grad=True)
+    rx, rk, ra = [
+        value.detach().clone().requires_grad_() for value in (x, k, alpha)
+    ]
+    calls: list[None] = []
+    handle = layer.router.register_forward_hook(
+        hook=lambda *_: calls.append(None)
+    )
+    torch.manual_seed(seed=24)
+    actual, _ = layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    handle.remove()
+    assert len(calls) == 1
+    actual_next = torch.rand(size=(4,), device=device)
+    torch.manual_seed(seed=24)
+    expected = reference.forward_with_soft_routing(x=rx, k=rk, alpha=ra)
+    expected_next = torch.rand(size=(4,), device=device)
+    assert actual.shape == x.shape
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=actual_next, expected=expected_next)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    for value, other in zip(
+        (x, k, alpha, *layer.parameters()),
+        (rx, rk, ra, *reference.parameters()),
+        strict=True,
+    ):
+        if other.grad is None:
+            assert value.grad is None
+        else:
+            assert value.grad is not None
+            torch.testing.assert_close(actual=value.grad, expected=other.grad)
+
+
+def sparse_reference(
+    *, layer: MoEFFN, x: Tensor, gates: Tensor, capacity: int
+) -> Tensor:
+    flat = x.reshape(shape=(-1, x.shape[-1]))
+    weights = gates.reshape(shape=(-1, len(layer.experts)))
+    retained: set[tuple[int, int]] = set()
+    for expert in range(len(layer.experts)):
+        requests = [
+            token
+            for token in range(len(flat))
+            if weights[token, expert].detach().item() > 0
+        ]
+        requests.sort(
+            key=lambda token: -weights[token, expert].detach().item()
+        )
+        retained.update((token, expert) for token in requests[:capacity])
+    outputs = []
+    for token in range(len(flat)):
+        output = flat[token] * 0.0 + weights[token].sum() * 0.0
+        for expert in range(len(layer.experts)):
+            if (token, expert) in retained:
+                output = (
+                    output
+                    + weights[token, expert]
+                    * layer.experts[expert](
+                        x=flat[token].reshape(shape=(1, 1, -1))
+                    )[0, 0]
+                )
+        outputs.append(output)
+    return torch.stack(tensors=outputs).reshape(shape=x.shape)
+
+
+def test_variable_dispatch_capacity_and_gradients(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=12)
+    layer = make_layer(device=device)
+    layer.capacity_factor = 0.6
+    reference = deepcopy(x=layer)
+    x = (
+        torch.randn(size=(3, 2, 4), device=device)
+        .transpose(dim0=0, dim1=1)
+        .requires_grad_()
+    )
+    gates = torch.tensor(
+        data=[
+            [[0.8, 0.2, 0.0], [0.1, 0.7, 0.2], [0.8, 0.0, 0.0]],
+            [[0.9, 0.0, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 0.0]],
+        ],
+        device=device,
+        requires_grad=True,
+    )
+    reference_x = x.detach().clone().requires_grad_()
+    reference_gates = gates.detach().clone().requires_grad_()
+    # Fractional k gives C=2, not the legacy fixed-top-1 capacity C=1.
+    expected = sparse_reference(
+        layer=reference, x=reference_x, gates=reference_gates, capacity=2
+    )
+    actual = layer.forward_with_gates(
+        x=x, gates=gates, k=torch.tensor(data=1.5, device=device)
+    )
+    assert actual.shape == x.shape
+    torch.testing.assert_close(actual=actual, expected=expected)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    for value, expected_value in zip(
+        (x, gates, *layer.experts.parameters()),
+        (reference_x, reference_gates, *reference.experts.parameters()),
+        strict=True,
+    ):
+        assert value.grad is not None
+        assert expected_value.grad is not None
+        torch.testing.assert_close(
+            actual=value.grad, expected=expected_value.grad
+        )
+
+
+def test_variable_identical_experts_and_zero_requests(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=2)
+    layer = make_layer(device=device)
+    for index in range(1, len(layer.experts)):
+        expert = layer.experts[index]
+        expert.load_state_dict(state_dict=layer.experts[0].state_dict())
+    x = torch.randn(size=(1, 3, 4), device=device, requires_grad=True)
+    gates = torch.tensor(
+        data=[[[0.7, 0.0, 0.0], [0.4, 0.3, 0.2], [0.0, 0.0, 0.0]]],
+        device=device,
+    )
+    actual = layer.forward_with_gates(
+        x=x, gates=gates, k=torch.tensor(data=1.5, device=device)
+    )
+    assert actual.shape == x.shape
+    torch.testing.assert_close(
+        actual=actual,
+        expected=gates.sum(dim=-1, keepdim=True) * layer.experts[0](x=x),
+    )
+    zero = torch.zeros_like(input=gates, requires_grad=True)
+    output = layer.forward_with_gates(
+        x=x, gates=zero, k=torch.tensor(data=1.5, device=device)
+    )
+    output.sum().backward()
+    torch.testing.assert_close(
+        actual=output, expected=torch.zeros_like(input=x)
+    )
+    assert x.grad is not None
+    assert zero.grad is not None
+    assert torch.count_nonzero(input=x.grad) == 0
+    assert torch.count_nonzero(input=zero.grad) == 0
+
+
+def test_variable_real_router_gradients(device: torch.device) -> None:
+    torch.manual_seed(seed=3)
+    layer = make_layer(device=device)
+    router = SoftTopKRouter(
+        d_model=4, num_experts=3, tau=0.0, hard_threshold_coeff=2.0
+    ).to(device=device)
+    reference_layer, reference_router = deepcopy(x=layer), deepcopy(x=router)
+    x = torch.randn(size=(1, 4, 4), device=device, requires_grad=True)
+    k = torch.tensor(data=1.2, device=device, requires_grad=True)
+    alpha = torch.tensor(data=0.9, device=device, requires_grad=True)
+    rx, rk, ra = [
+        value.detach().clone().requires_grad_() for value in (x, k, alpha)
+    ]
+    _, gates = router(x=x, k=k, alpha=alpha)
+    _, reference_gates = reference_router(x=rx, k=rk, alpha=ra)
+    actual = layer.forward_with_gates(x=x, gates=gates, k=k)
+    expected = sparse_reference(
+        layer=reference_layer, x=rx, gates=reference_gates, capacity=5
+    )
+    assert actual.shape == x.shape
+    torch.testing.assert_close(actual=actual, expected=expected)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    for value, reference_value in zip(
+        (x, k, alpha, *router.parameters()),
+        (rx, rk, ra, *reference_router.parameters()),
+        strict=True,
+    ):
+        assert value.grad is not None
+        assert reference_value.grad is not None
+        torch.testing.assert_close(
+            actual=value.grad, expected=reference_value.grad
+        )
+
+
+def test_variable_rejected_and_unused_gradients(device: torch.device) -> None:
+    torch.manual_seed(seed=4)
+    layer = make_layer(device=device)
+    layer.capacity_factor = 0.5
+    x = torch.randn(size=(1, 3, 4), device=device, requires_grad=True)
+    gates = torch.tensor(
+        data=[[[0.2, 0.0, 0.0], [0.9, 0.0, 0.0], [0.3, 0.0, 0.0]]],
+        device=device,
+        requires_grad=True,
+    )
+    output = layer.forward_with_gates(
+        x=x, gates=gates, k=torch.tensor(data=1.5, device=device)
+    )
+    assert output.shape == x.shape
+    expected = torch.zeros_like(input=x)
+    expected[:, 1:2] = 0.9 * layer.experts[0](x=x[:, 1:2])
+    torch.testing.assert_close(actual=output, expected=expected)
+    output.sum().backward()
+    assert x.grad is not None
+    assert gates.grad is not None
+    for position in (0, 2):
+        assert torch.count_nonzero(input=x.grad[:, position]) == 0
+        assert torch.count_nonzero(input=gates.grad[:, position]) == 0
+    for index in (1, 2):
+        assert all(
+            parameter.grad is None
+            for parameter in layer.experts[index].parameters()
+        )
+
+
+def test_saturated_fixed_k_requests_remain_selected(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=3)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=4,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=0.35,
+        top_k=4,
+    ).to(device=device)
+    with torch.no_grad():
+        layer.router.proj.weight.zero_()
+        layer.router.proj.bias.copy_(
+            other=torch.tensor(
+                data=[1000.0, -1000.0, -1000.0, -1000.0], device=device
+            )
+        )
+    x = torch.randn(size=(1, 4, 4), device=device)
+    expected, auxiliary, fractions, overflow, dropped = reference_topk_moe(
+        layer=layer, x=x, top_k=4
+    )
+    actual, loss, metrics = layer.forward_with_metrics(x=x)
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=loss, expected=auxiliary)
+    torch.testing.assert_close(
+        actual=metrics.expert_fraction, expected=fractions
+    )
+    torch.testing.assert_close(
+        actual=metrics.capacity_overflow, expected=overflow
+    )
+    torch.testing.assert_close(actual=metrics.tokens_dropped, expected=dropped)
+    actual_gradients = torch.autograd.grad(
+        outputs=actual.sum(),
+        inputs=tuple(layer.parameters()),
+        retain_graph=True,
+        allow_unused=True,
+    )
+    expected_gradients = torch.autograd.grad(
+        outputs=expected.sum(),
+        inputs=tuple(layer.parameters()),
+        allow_unused=True,
+    )
+    for gradient, expected_gradient in zip(
+        actual_gradients, expected_gradients, strict=True
+    ):
+        if expected_gradient is None:
+            assert gradient is None
+        else:
+            assert gradient is not None
+            torch.testing.assert_close(
+                actual=gradient, expected=expected_gradient
+            )
+
+
+@pytest.mark.parametrize(
+    argnames="invalid",
+    argvalues=["negative", "nan", "budget", "dtype", "shape", "width"],
+)
+def test_supplied_gate_values_rejected(invalid: str) -> None:
+    layer = make_layer(device=torch.device(device="cpu"))
+    x = torch.ones(size=(1, 2, 4))
+    gates = torch.ones(size=(1, 2, 3))
+    k = torch.tensor(data=1.5)
+    if invalid == "negative":
+        gates[0, 0, 0] = -1.0
+    elif invalid == "nan":
+        gates[0, 0, 0] = float("nan")
+    elif invalid == "budget":
+        k.fill_(value=3.0)
+    elif invalid == "dtype":
+        gates = gates.to(dtype=torch.float64)
+    elif invalid == "shape":
+        gates = gates[:, :, :2]
+    else:
+        x = x[:, :, :3]
+    with pytest.raises(
+        expected_exception=ValueError,
+        match=r"invalid values|dtype/device|shape",
+    ):
+        layer.forward_with_gates(x=x, gates=gates, k=k)
 
 
 def make_layer(

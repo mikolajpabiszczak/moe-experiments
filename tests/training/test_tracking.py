@@ -18,9 +18,13 @@ from mlflow.tracking.client import MlflowClient
 from torch import Tensor
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
+from torchmetrics.classification import MulticlassAccuracy
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.config.model import ModelConfig
+from moe_experiments.config.moe import MoEConfig
 from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
 from moe_experiments.training.module import ClassificationModule
@@ -29,7 +33,7 @@ from moe_experiments.training.tracking import (
     MLFlowInterruptCallback,
     build_mlflow_logger,
 )
-from tests.models.test_vit import make_small_moe_vit
+from tests.models.test_vit import make_small_moe_vit, make_soft_vit
 from tests.training.conftest import (
     device_advisories,
     loader_advisory,
@@ -80,6 +84,150 @@ def get_run_id(*, logger: MLFlowLogger) -> str:
     run_id = logger.run_id
     assert isinstance(run_id, str)
     return run_id
+
+
+def test_soft_epoch_metrics_round_trip_through_sqlite(
+    tmp_path: Path,
+) -> None:
+    device = torch.device(device="cpu")
+    model = make_soft_vit(device=device)
+    expected: dict[str, dict[int, list[tuple[float, int]]]] = {}
+
+    class SoftDiagnosticModule(ClassificationModule):
+        @override
+        def on_train_epoch_start(self) -> None:
+            # Distinct epoch allocations expose accidentally cached budgets.
+            with torch.no_grad():
+                for index, block in enumerate(self.model.blocks):
+                    assert isinstance(block, TransformerBlock)
+                    assert isinstance(block.ffn, MoEFFN)
+                    assert isinstance(block.ffn.router, SoftTopKRouter)
+                    assert block.ffn.router.eta is not None
+                    block.ffn.router.eta.fill_(
+                        value=float(index * self.current_epoch)
+                    )
+
+        @override
+        def _step(
+            self,
+            *,
+            batch: Sequence[Tensor],
+            stage: Literal["train", "val", "test"],
+            accuracy: MulticlassAccuracy,
+        ) -> Tensor:
+            images = batch[0]
+            with torch.no_grad():
+                _, metrics = self.model.forward_with_soft_metrics(
+                    x=images, alpha=images.new_tensor(data=0.9)
+                )
+            for layer, values in metrics.items():
+                means = {
+                    "mean_active_experts": values.mean_active_experts,
+                    "k": values.k,
+                    "router_entropy": values.router_entropy,
+                }
+                counts = {"tokens_dropped": values.tokens_dropped}
+                for expert in range(values.capacity_overflow.numel()):
+                    counts[f"capacity_overflow_expert_{expert}"] = (
+                        values.capacity_overflow[expert]
+                    )
+                for group, weight in (
+                    (means, values.token_count),
+                    (counts, 1),
+                ):
+                    for name, value in group.items():
+                        key = f"{stage}_moe_layer_{layer}_{name}"
+                        expected.setdefault(key, {}).setdefault(
+                            self.current_epoch, []
+                        ).append((value.item(), weight))
+            return super()._step(batch=batch, stage=stage, accuracy=accuracy)
+
+    module = SoftDiagnosticModule(
+        model=model,
+        lr=1e-30,
+        weight_decay=0.0,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=0,
+        min_lr=1e-30,
+        label_smoothing=0.0,
+        alpha_start=0.9,
+        alpha_end=0.9,
+    )
+    config = ExperimentConfig(
+        name="soft-metric-test",
+        seed=12,
+        model=ModelConfig(
+            image_size=4,
+            patch_size=2,
+            num_classes=5,
+            d_model=8,
+            num_layers=3,
+            num_heads=2,
+            ffn_hidden_dim=16,
+            moe=MoEConfig(
+                routing_mode="soft_moe",
+                aux_loss_weight=0.0,
+                num_experts=4,
+                expert_hidden_dim=7,
+                k_target=1.5,
+                capacity_factor=0.5,
+                alpha_start=0.9,
+                alpha_end=0.9,
+                tau=0.0,
+                hard_threshold_coeff=4.0,
+                learn_k=True,
+            ),
+        ),
+    )
+    logger = make_logger(
+        tmp_path=tmp_path, resolved_config=config.model_dump(mode="json")
+    )
+    run_id = get_run_id(logger=logger)
+    trainer = make_trainer(
+        device=device,
+        tmp_path=tmp_path,
+        epochs=2,
+        logger=logger,
+        log_every_n_steps=1,
+    )
+    with loader_advisory(stage="train"):
+        trainer.fit(
+            model=module,
+            train_dataloaders=make_loader(
+                device=device, labels=[0, 1, 2, 0, 1]
+            ),
+            val_dataloaders=make_loader(device=device, labels=[1, 2, 0, 1]),
+        )
+    assert trainer.global_step == 4
+    with loader_advisory(stage="test"):
+        trainer.test(
+            model=module,
+            dataloaders=make_loader(device=device, labels=[0, 1, 2, 0]),
+            verbose=False,
+        )
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
+    )
+    keys = {
+        key
+        for key in client.get_run(run_id=run_id).data.metrics
+        if "_moe_layer_" in key
+    }
+    assert keys == set(expected)
+    for key, epochs in expected.items():
+        history = client.get_metric_history(run_id=run_id, key=key)
+        assert len(history) == len(epochs)
+        for actual, samples in zip(history, epochs.values(), strict=True):
+            total = math.fsum(value * count for value, count in samples)
+            reference = (
+                total
+                if "overflow" in key or "dropped" in key
+                else total / sum(count for _, count in samples)
+            )
+            assert actual.value == pytest.approx(expected=reference)
+        if len(history) > 1:
+            assert history[0].step < history[1].step
 
 
 def test_checkpoint_upload_waits_for_fit_finalization(

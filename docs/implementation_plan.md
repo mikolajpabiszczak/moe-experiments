@@ -513,13 +513,13 @@ Unlike standard discrete top-$k$, SoftMoE uses a continuous LapSum relaxation
 yielding fully differentiable routing gates, dynamic per-token expert truncation,
 and an optional global expert budget parameterized across layers (`learn_k`).
 
-These steps schedule future candidate work and remain unchecked `[ ]`. Each step
+Unchecked steps schedule future candidate work. Each step
 requires fresh Plan-gate approval, formal specification in `experiment_spec.md`,
 failing tests, and surgical implementation following the project standards.
 
-- [ ] **S10.1** Continuous `SoftTopK` autograd operator.
-  - Custom `torch.autograd.Function` implementing the truncated LapSum soft
-    top-$k$ relaxation.
+- [x] **S10.1** Continuous `SoftTopK` autograd operator.
+  - Custom `torch.autograd.Function` implementing the continuous LapSum soft
+    top-$k$ relaxation; hard gate truncation belongs to S10.2.
   - Forward pass finds the root shift $b$ via cumulative log-sum-exp,
     `torch.searchsorted` interval lookup, and closed-form quadratic solving,
     evaluating Laplace CDFs such that $\sum_j p_j = k$ for target $k \in (0, E)$.
@@ -528,7 +528,10 @@ failing tests, and surgical implementation following the project standards.
     and $\partial \mathcal{L}/\partial \alpha$ w.r.t. temperature $\alpha$.
   - Pure PyTorch on CPU, MPS, and CUDA; verified against finite differences via
     `torch.autograd.gradcheck` and invariance $\sum p = k$.
-- [ ] **S10.2** SoftMoE router and dynamic score truncation.
+  - Verified: CPU float64 reference/gradcheck, native CPU/MPS float32 forward
+    and gradients, immutable retained graphs and existing routing regressions.
+    CUDA is unavailable and remains unexecuted.
+- [x] **S10.2** SoftMoE router and dynamic score truncation.
   - `SoftTopKRouter` module in `models/router.py`. Projects normalized tokens
     to logits, applies `soft_top_k`, and imposes dynamic thresholding:
     $\text{threshold} = \text{clamp}(\tau \cdot \frac{k}{E}, \min=p_{(\text{cap})}, \max=p_{(1)})$
@@ -536,7 +539,7 @@ failing tests, and surgical implementation following the project standards.
   - Gates below threshold are zeroed, producing dynamic sparsity where each token
     activates a variable number of experts $K_t \in [1, \text{cap}]$.
   - Optional cosine temperature schedule for $\alpha$ during training.
-- [ ] **S10.3** Variable-expert dispatch and capacity handling in `MoEFFN`.
+- [x] **S10.3** Variable-expert dispatch and capacity handling in `MoEFFN`.
   - Generalize `MoEFFN._dispatch` from fixed-$K$ to variable non-zero expert
     assignments per token without padding or fixed-$K$ scatter shapes.
   - Per-expert assignment capacity $C = \lceil k \cdot \frac{T}{E} \cdot \text{capacity\_factor} \rceil$,
@@ -544,26 +547,84 @@ failing tests, and surgical implementation following the project standards.
     accumulation preserving token order.
   - Verify identical-expert behavior, selective gradients, and dropped-token
     handling.
-- [ ] **S10.4** Global layer-wise budget and learnable $k$ (`learn_k`).
+  - Implemented the approved `forward_with_gates(x, *, gates, k)` entry point
+    and a shared packed-assignment engine. Existing discrete routes retain
+    zero-valued selected requests; constructor/state-dict layout, auxiliary
+    loss and metrics remain unchanged. Soft model/configuration integration
+    is deferred.
+  - Independent loop and raw-mass references verify fractional capacity,
+    stable ties, token order, noncontiguous inputs, dropping and selective
+    gradients, including real-router k/alpha gradients and zero-request
+    backward. Two staged numerical assertion failures established behavioral
+    regression evidence; a fixture setup failure was not counted as evidence.
+  - Verified: 167 CPU model tests, six uninstrumented boundary cases and nine
+    selected native MPS checks passed. After the review naming clarification,
+    all 54 MoEFFN tests and lint/format/type/whitespace checks passed again.
+    CUDA remains unexecuted. Review approved; no commit or training run.
+- [x] **S10.4** Global layer-wise budget and learnable $k$ (`learn_k`).
   - Add learnable scalar parameter $\eta_l \in \mathbb{R}$ per MoE layer.
   - In `ViT`, assemble $\boldsymbol{\eta} = [\eta_1, \dots, \eta_L]$ and compute
     layer capacities $k_l = \text{softmax}(\boldsymbol{\eta})_l \cdot L \cdot (k_{\text{target}} - 1) + 1$,
     strictly conserving the network-wide average active expert budget $k_{\text{target}}$.
   - Pass dynamic $k_l$ to each block's router and dispatch during forward passes;
     verify gradient flow through $\boldsymbol{\eta}$ and conservation invariants.
-- [ ] **S10.5** SoftMoE configuration schemas.
+  - Approved explicit programmatic soft-forward composition; configuration,
+    production training, soft auxiliary loss and metrics remain deferred.
+    Zero-initialized per-router eta parameters conserve continuous budgets.
+    Learned targets require `1 <= k_target < 1+(E-1)/M`; fixed soft budgets
+    retain `(0, E)`. Invalid budgets raise without clamping.
+  - Verified analytical allocation/Jacobians, conservation after updates,
+    independent multi-layer logits/task gradients and distinct capacities,
+    registration/reload and uninstrumented operational boundaries.
+    Fixed-budget staging produced two behavioral assertion failures.
+    128 CPU model regressions, two existing CLI checkpoint integrations and
+    three selected native MPS checks passed; CPU float64 Jacobians and
+    lint/format/type/whitespace checks passed. CUDA is unexecuted.
+    Review approved; no commit or experiment run.
+- [x] **S10.5** SoftMoE configuration schemas.
   - Extend Pydantic configuration schemas under `config/moe.py` with validated
     routing mode (`top_k` vs `soft_moe`), float $k$ target, temperature $\alpha$
-    and schedule parameters, threshold coefficients, and `learn_k` toggle.
+    endpoints (no clock or total_steps), threshold coefficients, and `learn_k`
+    toggle. All blocks participate in learned-budget validation. Keep legacy
+    top-k defaults and reject production soft training/evaluation explicitly
+    until lifecycle integration is implemented.
   - Strict validation, JSON schema descriptions, and YAML round-trip tests.
-- [ ] **S10.6** SoftMoE metrics collection and MLflow logging.
+- [x] **S10.6** SoftMoE metrics collection and MLflow logging.
   - Track SoftMoE diagnostics per layer and epoch: mean active experts per token
     $\bar{K}_l = \frac{1}{T}\sum_t \sum_e \mathbb{I}(p_{t,e} > 0)$, distribution
     of learned $k_l$ across layers, router entropy, overflow count, and tokens dropped.
   - Log to SQLite-backed MLflow run artifacts with unit tests for metric reduction.
-- [ ] **S10.7** Controlled comparison recipes and evaluation.
-  - Define benchmark recipes (e.g. `softmoe4_k1-aa.yaml`, `softmoe4_learn_k-aa.yaml`)
-    matching backbone, optimization, data, and seed settings of the approved S8.6
-    baseline family.
+  - Approved diagnostics-only boundary: explicit soft metric forwards and a
+    Lightning logging adapter, with production soft guards retained. Alpha
+    clock and soft-loss policy require separate lifecycle approval.
+    Active counts are pre-capacity sparse requests; entropy normalizes full
+    continuous gates; per-layer k is a token-weighted epoch mean.
+    Diagnostics use SQLite metric histories, not duplicate JSON artifacts.
+  - Verified: 135 related CPU regressions, four selected native MPS checks,
+    Ruff lint/format, ty and whitespace checks passed. CUDA unexecuted.
+    Review approved; no commit or experiment run.
+- [x] **S10.7a** Production SoftMoE lifecycle.
+  - Approved prerequisite split: wire fixed/learned soft construction,
+    classification-only training and automatic diagnostics into production.
+  - Temperature follows actual optimizer updates; validation uses the last
+    completed update and selected checkpoints persist its alpha for final
+    evaluation. Soft production requires explicit zero auxiliary weight.
+  - Preserve dense/top-k behavior, checkpoint compatibility, native best
+    selection and once-only evaluation; verify with real tiny lifecycle tests.
+  - Verified: 252 CPU training/configuration/pipeline regressions and seven
+    selected native MPS lifecycle checks passed, including all-example
+    synthetic evaluation. Ruff lint/format, ty and whitespace checks passed.
+    CUDA is unexecuted. Review approved; no commit or experiment run.
+- [x] **S10.7b** Controlled comparison recipes and evaluation protocol.
+  - Approved three standalone soft AA recipes: fixed k=1, fixed k=1.25,
+    learned k=1.25. The equal-budget pair differs only in name/learn_k.
+  - Shared alpha 1.0→0.1, tau 1.0, hard_threshold_coeff 1.25, capacity_factor
+    1.25 and zero auxiliary weight; preserve S8.6 shared settings and seed.
   - Document parameter counts, active compute ratios, and validation-based
-    comparison protocol.
+    comparison protocol without claiming matched realized compute or launching
+    runs. Verify conformance and real CPU parameter registration counts.
+  - Verified: all 34 recipe checks passed, including original/discrete family
+    compatibility, exact soft pair isolation and real fixed/learned counts.
+    Ruff lint/format, ty and whitespace checks passed. No training, forwards,
+    downloads or accelerator checks were run in this recipe/documentation step.
+    Review approved; no commit or comparison run.

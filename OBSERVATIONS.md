@@ -1942,3 +1942,240 @@ for recipe provenance and baseline-count wording only.
   future requirements stay separate. README is the starting guide, AGENTS
   owns workflow/standards, the plan owns status and this log owns reasoning.
   No runtime/configuration/test changes or numbered-step status updates.
+
+### 2026-10-13 · Architecture · Continuous LapSum soft top-k
+- **Context:** S10.1, approved standalone operator; no router integration.
+- **Observation:** The LapSum relaxation conserves a fractional scalar budget
+  per token. Hard truncation is a separate operation, scheduled for S10.2.
+  Scalar tensor budget/temperature support the planned per-layer budget;
+  only first-order differentiation is supported.
+- **Evidence / reasoning:** Independent derivation from the
+  [paper, sections 3–4](https://arxiv.org/html/2606.17952v1) and
+  [reference at a785339](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch).
+  The local implementation uses log-space quadratic solving in saturated gaps
+  and immutable saved tensors, rather than the reference's mutating backward.
+  CPU double-precision bisection comparisons and gradcheck, mass derivatives,
+  retained-graph traversal and native MPS float32 checks pass. Before adding
+  analytical backward, gradcheck detected the missing logit Jacobian.
+- **Consequence:** Existing routers/configuration remain unchanged. MPS
+  cannot run float64 gradcheck; CUDA is unavailable and remains unexecuted.
+  Tests compare output devices to actual input devices (`mps:0`, not the
+  unindexed fixture selector). Their CPU double-precision reference first
+  transfers to CPU, then converts dtype: combined MPS-to-CPU/float64 transfer
+  returned zero tensors in the initial backend test on PyTorch 2.14.1.
+  No numerical thresholds were weakened and no CPU fallback was enabled.
+
+### 2026-10-13 · Implementation · Strict soft routing caps and explicit temperature endpoints
+- **Context:** S10.2, approved router and pure schedule helper; no dispatch,
+  configuration, lifecycle or recipe integration.
+- **Observation:** Sparse gates retain raw LapSum values, with a stable
+  rank mask enforcing the cap even for uniform or cutoff-tied scores.
+  The ceil cap saturates at E. Only discrete selection detaches k; retained
+  gates preserve derivatives through tokens, projection, k and alpha.
+  Temperature is a stateless single cosine segment whose first/last updates
+  use start/end; a one-update schedule uses end.
+- **Evidence / reasoning:** The
+  [paper, sections 4–5](https://arxiv.org/html/2606.17952v1) describes
+  threshold truncation, input-dependent counts, an expansion-factor upper
+  bound and cosine annealing. Separately, the
+  [pinned patch at a785339](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch)
+  uses >=threshold without a rank tie mask, passes an unclamped ceil cap to
+  torch.topk, forces float32 before casting output, and owns a stateful
+  multi-point current_iter/total_iters scheduler. These executable details
+  are not attributed to the paper. Independent inverse-CDF gate cases cover
+  clamps, raw mass, fractional caps, saturation and ties. Continuous-only
+  router and constant-temperature staging produced seven behavioral
+  assertion failures (five router, two schedule) before implementation.
+  CPU float64 public-router gradcheck and projection gradients pass;
+  masked logits retain root-coupled gradients. Related CPU checks pass
+  (102 tests versus 87 before changes); native MPS float32 forward/backward
+  passes, alongside the explicitly CPU numerical tests in the MPS selection.
+- **Consequence:** Strict stable ties make the advertised upper bound literal;
+  E saturation avoids invalid topk sizes. Native float32/float64 preserves
+  S10.1 numerical testing rather than matching the patch's forced conversion.
+  The helper deliberately does not reproduce multi-point scheduling or own
+  a clock; later wiring supplies the optimizer-update index. MPS float64
+  gradcheck is unsupported; CUDA is unavailable and unexecuted. Configuration
+  will validate finite scalar settings in S10.5, not in these implementations.
+
+### 2026-10-13 · Implementation · Packed variable-expert dispatch
+- **Context:** S10.3, approved supplied-gates interface; model/configuration
+  integration remains future work.
+- **Observation:** A shared flat assignment engine handles variable nonzero
+  soft gates and fixed-K requests. Fractional k determines assignment capacity;
+  only this discrete calculation detaches k. Retained raw gates preserve
+  upstream router, budget and temperature gradients.
+- **Evidence / reasoning:** Independent loop comparisons cover outputs and
+  gradients, fractional capacity, stable overflow ties, partial/full dropping
+  and noncontiguous tokens. Identical experts establish retained-mass weighting.
+  Saturated discrete gates remain explicitly selected requests, including
+  zero-valued weights; filtering those would alter old metrics/execution.
+  Callable fixed-K staging produced two output assertion failures and one
+  test-fixture slicing failure; the latter is not behavioral failure evidence.
+  CPU model tests, uninstrumented boundary tests and selected native MPS
+  dispatch/gradient regressions pass. CUDA is unexecuted.
+- **Consequence:** `forward_with_gates` bypasses the existing discrete router
+  without registering additional parameters. It returns tokens only; soft
+  auxiliary losses, metrics, recipes and ViT integration are not implied.
+  Empty reductions preserve zero-request backward without multiplying rejected
+  values by zero. No new dependencies, downloads or training are needed.
+
+### 2026-10-13 · Architecture · Conserved layer-wise soft budgets
+- **Context:** S10.4, approved explicit programmatic soft-forward composition.
+- **Observation:** Zero-initialized scalar eta parameters produce uniform
+  initial allocation. Stacking them in ViT preserves gradients through
+  `k_l = 1 + M*(k_target-1)*softmax(eta)_l`. This formula can exceed E;
+  the owner approved restricting learned targets to
+  `1 <= k_target < 1+(E-1)/M`, rather than silently clamping or changing the
+  allocation formula. Fixed budgets retain the operator's full (0, E) range.
+- **Evidence / reasoning:** With six layers, four experts and target two,
+  concentrated allocation approaches seven. Hand-calculated budgets and
+  Jacobians, conservation after optimizer updates, and an independent
+  multi-layer sparse-dispatch reference protect allocation and task gradients.
+  Fixed-budget staging failed both budget and model-logit assertions.
+  CPU model regressions, CPU float64 Jacobians, selected native MPS
+  forward/backward checks, uninstrumented operational checks and existing
+  dense/discrete CLI checkpoint integrations pass. Initial collection/tool
+  setup failures are not counted as behavioral regression evidence.
+- **Consequence:** The conserved quantity is continuous gate mass, not actual
+  retained expert count or FLOPs. Target one and single-layer allocation have
+  zero eta gradients. Soft models require explicit alpha and soft-forward
+  entry points; auxiliary losses, metrics, configuration, training-clock
+  ownership and recipes remain deferred. Existing dense/discrete state and
+  initialization remain unchanged. CUDA is unexecuted; no dataset download
+  or experiment run was performed.
+
+### 2026-10-14 · Implementation · Explicit soft configuration lifecycle boundary
+- **Context:** S10.5, approved flat soft-routing schema and production guards.
+- **Observation:** Soft configuration requires explicit budget, temperature
+  endpoints and threshold settings, without scientific defaults or schedule
+  state. Fixed targets retain (0, E); learned targets additionally satisfy
+  `1 <= k_target < 1+(E-1)/num_layers`, with every block participating.
+  The unused legacy top_k=1 placeholder avoids changing existing interfaces.
+- **Evidence / reasoning:** Before schema implementation, valid soft configs
+  failed validation; after schema acceptance, the training guard regression
+  reached missing-data validation and the config-only MLflow evaluation
+  regression attempted to retrieve its deliberately absent checkpoint.
+  Explicit guards now stop both paths with production-lifecycle ValueErrors.
+  Config tests protect strict finite scalars, mode compatibility, learned
+  bounds, old saved defaults and YAML/JSON round trips. Existing dense/top-k
+  checkpoint and evaluation integrations remain real. CPU verification:
+  370 targeted tests, Ruff lint/format and ty all pass.
+- **Consequence:** Accepting configuration does not enable soft production
+  training or evaluation. Soft forwards, clock ownership, losses, metrics and
+  recipes remain deferred. No model math or public CLI signatures changed;
+  no dependency changes, downloads or full experiments were performed.
+
+### 2026-10-14 · Implementation · Soft diagnostics distinguish budgets and requests
+- **Context:** S10.6, approved explicit metrics/logging scope.
+- **Observation:** Continuous k, positive thresholded gates/token and retained
+  assignments are different quantities. Router entropy normalizes full
+  continuous gates across experts before thresholding and capacity.
+  Overflow counts rejected assignments; dropped counts tokens with none
+  retained. Per-layer k logging is a token-weighted epoch mean, not a final
+  allocation snapshot.
+- **Evidence / reasoning:** Hand-calculated routing and independent capacity
+  references protect metric definitions. The staged model test failed with
+  entropy zero versus 0.9652048; the staged logger emitted no required keys.
+  Unequal-batch reduction/reset and a real temporary SQLite round-trip
+  verify weighted means, summed counts and persisted epoch/stage histories.
+- **Consequence:** Soft metrics have a separate detached result without a
+  fabricated auxiliary loss. Explicit alpha and the logging adapter permit
+  diagnostics without choosing production temperature-clock/loss policies.
+  Production soft guards stay intact; no recipes or dependencies change.
+
+### 2026-10-14 · Implementation · Soft temperature belongs to the selected checkpoint
+- **Context:** S10.7a, approved production lifecycle prerequisite to comparison
+  recipes; temporary synthetic runs only.
+- **Observation:** Soft training uses the actual optimizer-update clock,
+  including capped batches and accumulation tails. Microbatches in the same
+  update share alpha; validation uses the last completed update's alpha.
+  A soft-only `soft_alpha` buffer preserves that value with the selected
+  weights, so final evaluation does not substitute the terminal temperature.
+  Dense/top-k state dictionaries have no new temperature key.
+- **Evidence / reasoning:** Staged public-step tests reached the old discrete
+  forward and failed. Before clock wiring, a capped four-update fit kept
+  alpha at 4 instead of the hand-calculated 4, 3.25, 1.75, 1 sequence; a
+  single-update fit used 4 instead of 1. Real CLI reload and earlier-best
+  checkpoint tests also failed their temperature assertions. Final checks
+  protect classification-only soft loss/gradients, learned allocation updates,
+  automatic epoch diagnostics/SQLite histories, strict state restoration,
+  and missing/nonfinite/nonpositive temperature rejection before reservation.
+  A real best checkpoint uses alpha 4 while the final model uses 1; evaluation
+  restores 4 and covers all 10000 synthetic examples exactly once.
+  All 252 related CPU checks and seven selected native MPS checks pass,
+  together with Ruff lint/format, ty and whitespace checks.
+- **Consequence:** Soft production requires explicit `aux_loss_weight=0.0`,
+  rejecting positive weights rather than silently ignoring an undefined
+  balancing loss. Discrete MoE keeps its existing auxiliary objective; future
+  comparisons must disclose the difference. Required alpha endpoints remain
+  explicit implementation settings, with None for dense/top-k. No new
+  dependencies, downloads, official-test inference, full experiment runs or
+  recipes were introduced. CUDA remains unexecuted.
+
+### 2026-10-14 · Experiment · A same-budget soft allocation comparison
+- **Context:** S10.7b, approved standalone AA recipe family; no comparison
+  runs have been launched.
+- **Observation:** The fixed/learned pair uses k_target=1.25 and differs only
+  in name/learn_k. Fixed k=1 is a separate lower-budget reference: at target
+  one the allocation formula cannot redistribute budgets, and four experts
+  across six layers require learned targets below 1.5.
+  All recipes preserve the AA backbone/data/optimization/seed/device settings,
+  with alpha 1.0→0.1, tau 1.0, hard cap coefficient 1.25, capacity factor 1.25
+  and explicit zero auxiliary weight.
+- **Evidence / reasoning:** The
+  [pinned reference](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch)
+  defaults the hard cap coefficient to 1.25 and threshold coefficient to 2.0.
+  With E=4 and k=1, the latter's nominal threshold is k/2, generally reducing
+  requests to one except tied scores; the approved local tau=1 instead allows
+  variable requests up to the cap. Local positive-temperature endpoints are
+  exploratory settings, not a reproduction of the reference's signed alpha
+  defaults or multi-point clock. Staging the learned recipe as fixed caused
+  two behavioral failures: its allocation flag was false, and real CPU
+  registration counted 8,041,276 rather than 8,041,282 parameters.
+  After correction, all 34 recipe checks pass, including existing families,
+  exact pair isolation and independently derived fixed/learned counts.
+  Ruff lint/format, ty and whitespace checks pass; no forward/training run
+  or accelerator check was needed for these configuration/counting assertions.
+- **Consequence:** Compare allocation learning through the equal-budget pair,
+  not k=1 versus learned k=1.25. Stored FFN weights are 4× dense, but continuous
+  k does not establish equal retained assignments or whole-model compute.
+  Report requested/retained counts and dropping separately, and disclose the
+  soft/discrete auxiliary-objective difference. Freeze settings on validation
+  before owner-launched final seeds/testing; use each selected checkpoint's
+  saved alpha. No source behavior, dependencies or run artifacts change.
+
+### 2026-10-14 · Implementation · Separate ViT construction decisions
+- **Context:** Approved behavior-preserving maintenance of ViT construction.
+- **Observation:** Private `_make_ffn` and `_make_soft_router` methods replace
+  nested conditional expressions with explicit branches. The constructor
+  retains validation and block assembly; MoEFFN still owns discrete router
+  creation.
+- **Evidence / reasoning:** Each helper handles one construction decision and
+  receives explicit keyword-only settings. Creating the FFN inside the block
+  comprehension retains fresh components per layer and the original
+  initialization order. The FFN builder is a class method because it calls
+  the router helper through `cls`; the router builder is static because it
+  only needs its explicit arguments. Neither needs instance state.
+- **Consequence:** Construction is easier to follow without new configuration
+  containers, instance settings or public interfaces. Existing tests are
+  reused unchanged; seeded before/after snapshots check checkpoint keys and
+  initial tensors for dense, top-1, top-2, fixed-soft and learned-soft models.
+
+### 2026-10-14 · Architecture · One fixed-K router and assignment layout
+- **Context:** Approved unnumbered maintenance removing the top-1 wrapper.
+- **Observation:** Top1Router only fixed K=1 and squeezed indices/gates.
+  TopKRouter now owns every fixed-K case, retaining `(B,L,K)` even for K=1.
+  Discrete dispatch and load-balancing inputs use the same rank-3 layout;
+  the latter explicitly rejects rank-2 indices.
+- **Evidence / reasoning:** The router already used max for top-1 and stable
+  sorting for larger K. Keeping the max path with keepdim preserves routing
+  and gradients without sorting or squeeze/unsqueeze adapters. Dispatch
+  already flattened both layouts into the same assignment engine.
+  The pre-change targeted baseline passed; the added uninstrumented rank-2
+  rejection case failed with `DID NOT RAISE ValueError`.
+- **Consequence:** This intentionally removes the old Python class and rank-2
+  loss input compatibility, not checkpoint parameters or model outputs.
+  SoftTopKRouter remains separate because its variable counts, LapSum gates
+  and differentiable budgets are different contracts. The earlier top-k
+  decision's top-1 shape compatibility is superseded, not its routing math.

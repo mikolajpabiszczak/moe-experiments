@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import Literal, override
 
+import torch
 from jaxtyping import Float
 from lightning.pytorch import LightningModule
 from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
@@ -8,12 +9,15 @@ from torch import Tensor
 from torch.optim import AdamW
 from torchmetrics.classification import MulticlassAccuracy
 
-from moe_experiments.metrics.routing import RoutingMetrics
+from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.loss import classification_loss
-from moe_experiments.training.schedule import build_lr_scheduler
+from moe_experiments.training.schedule import (
+    build_lr_scheduler,
+    cosine_temperature,
+)
 
 
 class ClassificationModule(LightningModule):
@@ -22,6 +26,8 @@ class ClassificationModule(LightningModule):
     Lightning computes and resets the logged, stage-specific accuracy objects
     at epoch boundaries. Loss uses batch-size-weighted tensor logging.
     MoE diagnostics use token-weighted means or sums for rejection counts.
+    Soft temperature advances per optimizer update and is checkpointed at
+    validation; dense/top-k state dictionaries contain no temperature key.
 
     Args:
         model: Explicitly constructed ViT returning raw classification logits.
@@ -35,11 +41,22 @@ class ClassificationModule(LightningModule):
         min_lr: Finite nonnegative final learning rate, no greater than lr.
         label_smoothing: Validated uniform-mixture weight in [0, 1], used
             during training only. Validation and test use zero.
+        alpha_start: Positive soft temperature endpoint from configuration,
+            or None for dense/top-k models.
+        alpha_end: Positive soft temperature endpoint from configuration,
+            or None for dense/top-k models.
         aux_loss_weight: Finite nonnegative auxiliary weight from validated
             configuration. Positive values add the weighted mean MoE loss
             during training only; zero keeps classification-only training
-            while still computing routing diagnostics.
+            while still computing routing diagnostics. Soft models require
+            zero because no soft balancing loss is defined.
+
+    Raises:
+        ValueError: If temperature settings do not match the model's routing
+            mode or soft training requests an auxiliary loss.
     """
+
+    soft_alpha: Tensor | None
 
     def __init__(
         self,
@@ -52,6 +69,8 @@ class ClassificationModule(LightningModule):
         warmup_epochs: int,
         min_lr: float,
         label_smoothing: float,
+        alpha_start: float | None,
+        alpha_end: float | None,
         aux_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
@@ -64,6 +83,22 @@ class ClassificationModule(LightningModule):
         self._min_lr = min_lr
         self._label_smoothing = label_smoothing
         self._aux_loss_weight = aux_loss_weight
+        self._alpha_start = alpha_start
+        self._alpha_end = alpha_end
+        if model.k_target is not None:
+            if alpha_start is None or alpha_end is None:
+                raise ValueError("Soft models require both alpha endpoints")
+            if aux_loss_weight != 0.0:
+                raise ValueError("soft_moe requires aux_loss_weight=0.0")
+        elif alpha_start is not None or alpha_end is not None:
+            raise ValueError("Alpha endpoints require a soft model")
+        self._total_steps: int = 0
+        self.register_buffer(
+            name="soft_alpha",
+            tensor=torch.tensor(data=alpha_start)
+            if alpha_start is not None
+            else None,
+        )
         # Class inference preserves valid one-class models.
         self.train_accuracy = MulticlassAccuracy(average="micro", top_k=1)
         self.val_accuracy = MulticlassAccuracy(average="micro", top_k=1)
@@ -98,6 +133,7 @@ class ClassificationModule(LightningModule):
         updates_per_epoch = (
             training_batches + accumulation - 1
         ) // accumulation
+        self._total_steps = total_steps
         optimizer = AdamW(
             params=self.model.parameters(),
             lr=self._lr,
@@ -121,6 +157,33 @@ class ClassificationModule(LightningModule):
         }
 
     @override
+    def on_train_batch_start(
+        self, batch: Sequence[Tensor], batch_idx: int
+    ) -> None:
+        """Set soft temperature for the upcoming optimizer update.
+
+        Args:
+            batch: Training images and labels, unused by the temperature clock.
+            batch_idx: Minibatch index, unused because accumulation shares
+                alpha.
+
+        Raises:
+            ValueError: If the attached fit lacks a positive update count.
+        """
+        if self.soft_alpha is not None:
+            assert self._alpha_start is not None
+            assert self._alpha_end is not None
+            # global_step stays fixed throughout an accumulation group.
+            self.soft_alpha.fill_(
+                value=cosine_temperature(
+                    alpha_start=self._alpha_start,
+                    alpha_end=self._alpha_end,
+                    step=self.global_step,
+                    total_steps=self._total_steps,
+                )
+            )
+
+    @override
     def forward(self, x: Float[Tensor, "B C IH IW"]) -> Float[Tensor, "B N"]:
         """Return the wrapped model's raw classification logits.
 
@@ -132,8 +195,13 @@ class ClassificationModule(LightningModule):
             Raw logits shaped (B, N), where N is the model's class count.
 
         Raises:
-            ValueError: If channels or spatial dimensions do not match the ViT.
+            ValueError: If channels or spatial dimensions do not match the ViT
+                or soft temperature is invalid.
         """
+        if self.soft_alpha is not None:
+            return self.model.forward_with_soft_routing(
+                x=x, alpha=self.soft_alpha
+            )
         return self.model(x=x)
 
     def _log_routing_metrics(
@@ -158,17 +226,69 @@ class ClassificationModule(LightningModule):
                 counts[f"capacity_overflow_expert_{expert}"] = (
                     metrics.capacity_overflow[expert]  # scalar
                 )
-            for values, reduction in ((means, "mean"), (counts, "sum")):
-                for name, value in values.items():
-                    self.log(
-                        name=f"{stage}_moe_layer_{layer}_{name}",
-                        # Lightning reductions require floating-point counts.
-                        value=value.to(dtype=metrics.router_entropy.dtype),
-                        on_step=False,
-                        on_epoch=True,
-                        reduce_fx=reduction,
-                        batch_size=metrics.token_count,
-                    )
+            self._log_layer_values(
+                stage=stage,
+                layer=layer,
+                means=means,
+                counts=counts,
+                token_count=metrics.token_count,
+                dtype=metrics.router_entropy.dtype,
+            )
+
+    def log_soft_routing_metrics(
+        self,
+        *,
+        stage: Literal["train", "val", "test"],
+        layer_metrics: dict[int, SoftRoutingMetrics],
+    ) -> None:
+        """Log supplied soft diagnostics within a Lightning step or hook.
+
+        Args:
+            stage: Independent training, validation or test metric namespace.
+            layer_metrics: Detached diagnostics keyed by original block index.
+                Means are token-weighted; rejection counts are summed.
+        """
+        for layer, metrics in layer_metrics.items():
+            means = {
+                "mean_active_experts": metrics.mean_active_experts,
+                "k": metrics.k,
+                "router_entropy": metrics.router_entropy,
+            }
+            counts = {"tokens_dropped": metrics.tokens_dropped}
+            for expert in range(metrics.capacity_overflow.numel()):
+                counts[f"capacity_overflow_expert_{expert}"] = (
+                    metrics.capacity_overflow[expert]
+                )
+            self._log_layer_values(
+                stage=stage,
+                layer=layer,
+                means=means,
+                counts=counts,
+                token_count=metrics.token_count,
+                dtype=metrics.router_entropy.dtype,
+            )
+
+    def _log_layer_values(
+        self,
+        *,
+        stage: Literal["train", "val", "test"],
+        layer: int,
+        means: dict[str, Tensor],
+        counts: dict[str, Tensor],
+        token_count: int,
+        dtype: torch.dtype,
+    ) -> None:
+        for values, reduction in ((means, "mean"), (counts, "sum")):
+            for name, value in values.items():
+                self.log(
+                    name=f"{stage}_moe_layer_{layer}_{name}",
+                    # Lightning reductions require floating-point counts.
+                    value=value.to(dtype=dtype),
+                    on_step=False,
+                    on_epoch=True,
+                    reduce_fx=reduction,
+                    batch_size=token_count,
+                )
 
     def _step(
         self,
@@ -179,7 +299,14 @@ class ClassificationModule(LightningModule):
     ) -> Float[Tensor, ""]:
         images, targets = batch
         auxiliary: Tensor | None = None
-        if any(
+        if self.soft_alpha is not None:
+            logits, soft_metrics = self.model.forward_with_soft_metrics(
+                x=images, alpha=self.soft_alpha
+            )
+            self.log_soft_routing_metrics(
+                stage=stage, layer_metrics=soft_metrics
+            )
+        elif any(
             isinstance(block, TransformerBlock)
             and isinstance(block.ffn, MoEFFN)
             for block in self.model.blocks

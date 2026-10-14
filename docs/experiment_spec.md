@@ -6,11 +6,12 @@ history belongs in [OBSERVATIONS.md](../OBSERVATIONS.md), scheduling/status in
 the [implementation plan](implementation_plan.md), and development rules in
 [AGENTS.md](../AGENTS.md). Unresolved choices require approval, not guesses.
 
-Configuration, dense/top-k MoE ViTs, data preparation, Task orchestration,
+Configuration, dense/top-k/soft MoE ViTs, data preparation, Task orchestration,
 training, routing diagnostics, MLflow tracking, best-validation checkpoints
 and once-only final evaluation are implemented. AutoAugment, label smoothing
-and both six-variant recipe families are available. Full comparison runs and
-additional compute measurements are not automated or claimed complete.
+and both six-variant recipe families are available, alongside a three-recipe
+soft AA comparison family. Full comparison runs and additional compute
+measurements are not automated or claimed complete.
 
 ## Goal and comparison
 
@@ -66,10 +67,11 @@ approved defaults, never recipe names or environment overrides.
 
 ### Recipes and parameter budgets
 
-Both families contain six standalone seed-1 recipes with MPS/float32,
-200 epochs and all batches. Within a family, only `name`/`model.moe` differ.
+The original and discrete AA families contain six standalone seed-1 recipes
+each with MPS/float32, 200 epochs and all batches. Within a family, only
+`name`/`model.moe` differ.
 Shared defaults above apply except the explicit recipe device.
-All MoE recipes use capacity factor 1.25 and auxiliary weight 0.01.
+All discrete MoE recipes use capacity factor 1.25 and auxiliary weight 0.01.
 
 | Original / AutoAugment recipe | Experts / top-k / width | Total FFN linear weights | Total / active weight ratios | Model parameters |
 | --- | --- | ---: | --- | ---: |
@@ -108,6 +110,63 @@ standard-normal CLS/positions, no explicit clipping, mixed precision and
 epoch-indexed scheduling. Its patch=8 means eight patches per side, not
 eight-pixel patches. Its reported 66.54% uses all 50000 training images and
 official-test validation; our held-out protocol and budget remain different.
+
+### SoftMoE comparison family
+
+Three standalone AA recipes share the existing AA family's seed, backbone,
+data, augmentation, smoothing, optimizer, LR schedule and runtime settings:
+seed 1, width 192, six blocks, three heads, expert width 768, batch 128,
+200 epochs, split seed 42, MPS/float32 and all batches. They change only
+name/model.moe relative to the dense AA baseline. Soft run names are the
+filename variant followed by `_autoaugment_smoothing`.
+
+| Recipe | Continuous mean budget / allocation | FFN linear weights | Stored FFN weight ratio | Model parameters |
+| --- | --- | ---: | ---: | ---: |
+| [softmoe4_k1-aa](../configs/softmoe4_k1-aa.yaml) | 1.0 / fixed | 7,077,888 | 4 | 8,041,276 |
+| [softmoe4_k1p25-aa](../configs/softmoe4_k1p25-aa.yaml) | 1.25 / fixed | 7,077,888 | 4 | 8,041,276 |
+| [softmoe4_k1p25_learn_k-aa](../configs/softmoe4_k1p25_learn_k-aa.yaml) | 1.25 / learned | 7,077,888 | 4 | 8,041,282 |
+
+All use four experts, routing_mode=soft_moe, the unused top_k=1 placeholder,
+capacity_factor=1.25, aux_loss_weight=0.0, alpha_start=1.0, alpha_end=0.1,
+tau=1.0 and hard_threshold_coeff=1.25. The optimizer-update cosine schedule
+sharpens the positive-temperature relaxation. These are exploratory starting
+settings, not tuned optima, accuracy promises or a paper reproduction.
+The hard cap limits requests/token; capacity_factor instead limits retained
+assignments/expert. Fixed recipes permit one or two requested
+experts/token; capacity can still drop every assignment for a token.
+
+The k=1.25 fixed/learned pair differs only in name and learn_k, isolating
+layer-allocation learning at equal continuous mean budget and shared settings.
+The k=1 recipe is a separate lower-budget reference. For four experts and six
+participating layers, learned targets require 1 <= k_target < 1.5; target one
+cannot redistribute allocation. Six scalar eta parameters explain the learned
+model's six extra parameters. FFN weight ratios exclude biases/routers/eta;
+the model counts include all registered parameters.
+
+Continuous k is gate mass, not an active FFN linear-weight or FLOPs ratio.
+For a batch with T tokens/layer, let A_l be the number of retained assignments
+in layer l. With M layers and equal expert/dense FFN widths, the active FFN
+linear-weight ratio to dense is `sum_l(A_l)/(M*T)`. More generally multiply
+by `expert_hidden_dim/ffn_hidden_dim`. Before capacity the request ratio uses
+the mean of the logged per-layer mean_active_experts instead.
+At batch level, `A_l = T*mean_active_experts_l - sum_e(capacity_overflow_l,e)`.
+Epoch ratios must aggregate assignment/token totals, not average unequal
+batches equally. Continuous budgets, requested/retained counts, dropping,
+stored parameters and whole-model compute are distinct; identical k does not
+guarantee identical realized compute. Current diagnostics do not log token
+totals or automate retained-ratio, FLOPs, throughput or memory measurements.
+
+Use validation only to explore/freeze shared soft routing settings and select
+each run's best checkpoint. Final comparisons use seeds 1, 2, 3, keeping the
+split and shared settings unchanged. Existing dense/discrete AA recipes remain
+reference models, but soft training is classification-only while discrete MoE
+uses auxiliary weight 0.01; disclose this difference rather than claiming a
+routing-only ablation. No auxiliary-disabled discrete control is shipped here.
+After settings are frozen, the owner evaluates each selected checkpoint once
+on the official test set, using its saved validation alpha, not necessarily
+the terminal 0.1. Report test-accuracy mean/std and preserve selected epoch,
+configuration/provenance and routing diagnostics. Do not tune on test results;
+recipe availability does not authorize agent-launched comparison runs.
 
 ## Dense model
 
@@ -164,8 +223,9 @@ FFNs contain 1,769,472 linear weights and 5,760 biases.
 [TopKRouter](../src/moe_experiments/models/router.py) applies a default-initialized
 biased projection and softmax to normalized `(B,L,D)` tokens. Select K distinct
 experts by descending probability, lower index on ties. Return probabilities
-`(B,L,E)`, int64 indices and raw gates `(B,L,K)`; `Top1Router` uses `(B,L)`
-indices/gates. Width mismatches fail. Routers add no noise, capacity, loss or state.
+`(B,L,E)`, int64 indices and raw gates `(B,L,K)`, including `(B,L,1)` for
+top-1 routing. Width mismatches fail. Fixed-K routers add no noise, capacity,
+loss or state.
 [ExpertBank](../src/moe_experiments/models/experts.py) holds independent
 DenseFFNs, with explicit expert width/shared dropout and no seed reset/bank forward.
 
@@ -189,10 +249,229 @@ Task gradients use retained gates/expert outputs, not discrete selection;
 fully dropped tokens have no FFN task gradient. Identical experts without
 dropping produce `sum_selected(p)*DenseFFN(x)`; only K=E guarantees equivalence.
 
+### Continuous soft top-k operator
+
+The standalone `models/soft_top_k.py` interface is
+`soft_top_k(*, logits: Tensor[T,E], k: Tensor[], alpha: Tensor[]) -> Tensor[T,E]`.
+It selects larger logits using the Laplace CDF:
+`p[t,e] = F_Laplace((logits[t,e] - b[t]) / alpha)`, with each row summing
+to the shared, possibly fractional budget `k`. Smaller `alpha` sharpens gates.
+The root uses sorted cumulative log-sum-exp, interval lookup and a closed-form
+quadratic, not iterative optimization or post-hoc normalization.
+
+Inputs must be finite, nonempty float32/float64 tensors on the same device
+and with the same dtype; `k` and `alpha` are scalars, `0 < k < E` and
+`alpha > 0`. Invalid inputs raise `ValueError`. Output preserves shape,
+device, dtype and expert order, with gates in [0,1] up to numerical precision.
+Analytical first-order gradients cover logits, k and alpha; higher-order
+differentiation is unsupported. Inputs and retained graphs are not mutated.
+
+This is a continuous relaxation, not a sparse router. Hard gate truncation
+is described separately below; fixed-K routing retains its separate softmax
+algorithm, configuration and model outputs.
+CPU float64 gradcheck and CPU/MPS float32 numerical checks establish local
+verification. MPS does not support float64; CUDA checks require a CUDA host
+and must not be claimed executed on this machine.
+
+### Soft top-k router and temperature helper
+
+S10.2 adds `SoftTopKRouter(*, d_model: int, num_experts: int, tau: float,
+hard_threshold_coeff: float)`. Its `forward(x: Tensor[B,L,D], *,
+k: Tensor[], alpha: Tensor[])` returns continuous and sparse gates, both
+`(B,L,E)` in original expert order. A biased default linear projection consumes
+already-normalized tokens; there is no extra normalization, noise or softmax.
+Reshaping flattens B*L for the standalone operator, preserving noncontiguous
+input support and native float32/float64. Tensor k and alpha remain differentiable;
+the operator's existing validation applies. Width mismatch raises ValueError.
+Finite nonnegative tau and finite positive hard_threshold_coeff are validated
+settings preconditions; scalar settings validation belongs to S10.5 config.
+
+The routing layouts differ because soft routing selects a variable number
+of experts per token:
+
+| Layout | Fixed top-k routing | Soft top-k routing |
+| --- | --- | --- |
+| Selected expert count | Fixed K per token | Variable K_t per token, bounded by c |
+| Full scores | Softmax probabilities `(B,L,E)`, sum to 1 | Continuous LapSum gates `(B,L,E)`, sum to k |
+| Selected assignments | Expert indices and raw gates `(B,L,K)` | Sparse gates `(B,L,E)` in original expert order; zero means unselected |
+| Return tuple | `(probabilities, indices, gates)` | `(continuous_gates, sparse_gates)` |
+
+Fixed-K routing retains the K axis even when K=1. Soft routing avoids padding
+variable-length index lists: sparse gates encode selection and weights
+together. Neither router renormalizes selected gates.
+`SoftTopKRouter` is not a drop-in replacement for the current fixed-K
+`MoEFFN` dispatch; extracting variable nonzero assignments and wiring dispatch
+are supported by the supplied-gates entry point described below.
+
+### Variable-expert dispatch
+
+`MoEFFN.forward_with_gates(x, *, gates, k)` consumes already-normalized
+tokens `(B,L,D)` and sparse raw gates `(B,L,E)` from `SoftTopKRouter`.
+It bypasses the discrete router; production lifecycle integration remains
+future work. Inputs are nonempty float32/float64 tensors with matching
+dtype/device. Gates must be finite and nonnegative; zero means unselected.
+The scalar tensor budget is finite and satisfies `0 < k < E`.
+Invalid tensor contracts raise `ValueError` before expert execution.
+
+Nonzero requests become flat token/expert/weight arrays, without padded
+maximum-K shapes. Capacity is `ceil(k*T/E*capacity_factor)`, using detached
+k only for the discrete capacity calculation. Each expert retains highest
+raw gates, with earliest flattened token positions winning ties, then executes
+once on its retained tokens. Weighted outputs accumulate in original token
+order; no renormalization, rerouting or residual is added. Zero-request and
+fully rejected tokens produce zero output; an entirely zero gate tensor
+still permits backward with zero task gradients.
+
+Retained gates preserve upstream derivatives through logits, k and alpha;
+discrete masks/capacity do not. Masked logits can retain LapSum-coupled
+gradients. Existing discrete forwards use the same dispatch engine but keep
+all explicitly selected requests, including numerically zero weights.
+Their auxiliary loss, metrics, execution order and checkpoint keys remain
+unchanged. This entry point returns only tokens, not soft loss or metrics.
+
+The discrete cap is `c = min(E, ceil(k * hard_threshold_coeff))`, using detached
+k only for this cap. Stable descending sorting breaks ties by lower expert
+index. With descending scores p_(j), the threshold is
+`clamp(tau*k/E, min=p_(c), max=p_(1))`. Keep only scores >= threshold among
+the first c positions, ensuring `1 <= K_t <= c` even on ties. Do not
+renormalize: sparse mass can differ from k. Gradients flow through retained
+continuous gates, not the discrete mask/cap; LapSum coupling can still give
+masked logits gradients. Training and evaluation use identical settings.
+
+`cosine_temperature(*, alpha_start: float, alpha_end: float, step: int,
+total_steps: int) -> float` is pure and stateless. Finite positive endpoints
+are validated settings preconditions. Negative step or nonpositive total_steps
+raises ValueError. For N>1 use progress=step/(N-1) and
+`alpha_end + (alpha_start-alpha_end)*(1+cos(pi*progress))/2`; step>=N-1
+returns alpha_end. Thus first/last updates use start/end; N=1 uses end,
+and equal endpoints remain constant. It does not own a training clock.
+
+The [paper, sections 4–5](https://arxiv.org/html/2606.17952v1) describes
+threshold truncation, input-dependent counts, bounds on active experts and
+cosine temperature annealing. Those descriptions are distinct from executable
+details in the [pinned implementation](https://github.com/dlcuda/SoftMoE/blob/a7853394d5f1161440c0907856e22f8c27d58277/patches/megatron-softmoe.patch):
+`compute_soft_topk` uses >=threshold without a strict tie cap, an unclamped
+ceil cap passed to torch.topk, and forced float32 scores before output casting.
+Our deliberate differences are stable strict tie handling, cap saturation at E
+and S10.1 native float32/float64. Its `SoftTopKAlphaScheduler` is stateful,
+multi-point cosine with current_iter/total_iters; ours is a stateless
+single-segment helper with explicit first/last-update endpoints. These are
+implementation differences, not claims of flaws in the paper.
+
+### Layer-wise soft expert budget (S10.4 contract)
+
+Soft models opt in with ViT constructor settings `k_target`,
+`tau`, `hard_threshold_coeff` and `learn_k`. Soft routers register one scalar
+`eta`, initialized to zero, only when learning allocation is enabled.
+For M participating layers, ViT stacks these parameters without detaching and
+computes `k_l = 1 + M*(k_target-1)*softmax(eta)_l`.
+Learned targets require `1 <= k_target < 1+(E-1)/M`; fixed targets retain
+`0 < k_target < E`. Computed budgets must be finite and strictly below E.
+Invalid combinations or budgets raise ValueError without clamping.
+
+`ViT.layer_expert_budgets()` returns differentiable budgets shaped `(M,)`;
+fixed mode registers no allocation parameters. Target one and a single
+participating layer cannot redistribute budget and have zero eta gradients.
+Conservation describes continuous gate mass, not actual expert counts or
+FLOPs after thresholding and dropping.
+
+`forward_with_soft_routing(x, *, alpha)` returns logits from ViT.
+TransformerBlock and MoEFFN expose the same explicit path with an additional
+scalar tensor `k`; each layer passes the same budget to its router and
+supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
+reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
+Dense/discrete models retain their interfaces, initialization and checkpoint
+keys. Soft recipes and production lifecycle follow their explicit contracts
+in this specification.
+
+### Soft routing diagnostics (S10.6 contract)
+
+`forward_with_soft_metrics(x, *, k, alpha)` on MoEFFN and TransformerBlock
+returns tokens and a frozen `SoftRoutingMetrics`. ViT exposes
+`forward_with_soft_metrics(x, *, alpha)`, returning logits and diagnostics
+keyed by zero-based block index. Metrics and ordinary soft forwards share
+router, capacity dispatch and backbone execution; there is no second routing
+pass or cached diagnostic state. Diagnostic tensors are detached and remain
+on the input device; logits and task gradients are unchanged.
+
+| Field | Definition | Epoch aggregation |
+| --- | --- | --- |
+| `mean_active_experts` | Mean positive sparse gates/token after thresholding, before capacity | Token-weighted mean |
+| `k` | Continuous layer budget used by this forward | Token-weighted mean |
+| `router_entropy` | Mean natural-log entropy of full continuous gates normalized across experts, before thresholding/capacity; zero terms contribute zero | Token-weighted mean |
+| `tokens_dropped` | Int64 tokens retaining no assignment | Sum |
+| `capacity_overflow` | Int64 rejected assignments per expert `(E,)` | Sum |
+| `token_count`, `capacity` | Python ints T=B*L (including CLS) and actual per-expert capacity | Not logged |
+
+Continuous budgets, observed active counts and retained counts are distinct.
+Soft diagnostics contain no auxiliary loss. Layer-wise epoch `k` means
+describe allocation, not epoch-end snapshots or FLOPs.
+
+`ClassificationModule.log_soft_routing_metrics(*, stage, layer_metrics)`
+is an explicit adapter called inside an attached Lightning step/hook.
+Lightning owns token-weighted reduction, sums and independent stage/epoch
+reset. Names follow `{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}`
+for overflow vectors. Values persist as SQLite-backed MLflow metric histories;
+no duplicate JSON diagnostic artifact is produced.
+Production soft classification steps use this adapter and the real soft
+metrics forward automatically, without a second routing pass.
+
+### Soft routing configuration (S10.5 contract)
+
+The flat `model.moe` configuration retains all existing defaults and adds
+`routing_mode: Literal["top_k", "soft_moe"] = "top_k"` and strict
+`learn_k: bool = False`. The nullable float fields `k_target`, `alpha_start`,
+`alpha_end`, `tau` and `hard_threshold_coeff` default to None; soft mode
+requires all five explicitly. Alpha endpoints and hard_threshold_coeff are
+positive finite values; tau is finite and nonnegative. Fixed budgets require
+`0 < k_target < num_experts`. Learned budgets additionally require
+`1 <= k_target < 1+(num_experts-1)/num_layers`, with every block participating.
+Equal alpha endpoints are constant; unequal endpoints use the existing
+stateless cosine semantics, including increasing endpoints. Configuration
+owns no clock, total_steps or scientific defaults.
+
+Top-k mode rejects non-null soft-only fields and learn_k=True. Soft mode
+requires the legacy top_k=1 compatibility placeholder, which is unused for
+soft routing; capacity uses k rather than top_k.
+
+Production builders supply the soft budget, allocation and threshold settings
+explicitly rather than constructing a top-k substitute. Soft production
+training/evaluation require `aux_loss_weight=0.0`: a positive value raises
+ValueError before training side effects or evaluation checkpoint retrieval
+and test reservation. The configuration still permits positive weights for
+programmatic diagnostics; no soft auxiliary loss is defined.
+
+### Soft production lifecycle (S10.7a contract)
+
+ClassificationModule takes required keyword-only `alpha_start` and `alpha_end`
+settings. Both are None for dense/top-k models and explicit positive endpoints
+for soft models. Soft training uses classification cross-entropy with configured
+training-only smoothing, without a balancing loss or fabricated auxiliary metric.
+AdamW includes all soft router/expert parameters and learned allocation scalars.
+
+Temperature uses the existing stateless cosine helper with zero-based upcoming
+optimizer-update index and the Trainer's finite estimated update count.
+Accumulated microbatches share alpha; capped batches and incomplete accumulation
+groups count exactly as in the LR schedule. First/last updates use start/end;
+one update uses end. Validation uses the last completed update's temperature
+without advancing or resetting the clock. Ordinary soft module forwards and
+test steps use the stored temperature.
+
+Only soft modules persist a scalar temperature buffer in their state dict.
+Best-validation checkpoints save the temperature used for that validation
+alongside the selected weights and allocation parameters. Final evaluation
+strictly restores this state, including when the best epoch precedes completion;
+it does not substitute alpha_end or restore an optimizer to recover the clock.
+Missing, nonfinite or nonpositive selected temperature state fails explicitly
+before inference and test reservation. Existing dense/top-k checkpoint keys
+and once-only evaluation, tracking and selection rules remain unchanged.
+
 ### Load-balancing loss and forward interfaces
 
-[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) uses all
-pre-capacity tokens/assignments, including overflow:
+[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) takes
+probabilities `(B,L,E)` and int64 indices `(B,L,K)`, including K=1.
+Rank-2 indices are unsupported. It uses all pre-capacity tokens/assignments,
+including overflow:
 
 ```text
 f_i = requested assignments to expert i / (K*T)
@@ -302,9 +581,9 @@ validation/test use zero. Omitted legacy AutoAugment/smoothing fields resolve
 to false/zero. Both entry points supply required implementation settings;
 smoothing adds no state-dict keys.
 
-MoE training minimizes `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`,
+Top-k MoE training minimizes `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`,
 weighted once in the module. Zero-weight MoE still collects diagnostics.
-Dense training and all validation/test objectives are classification-only.
+Dense/soft training and all validation/test objectives are classification-only.
 Log epoch-only `{train,val,test}_{loss,accuracy}`, `train_classification_loss`,
 and unweighted `train_aux_loss` when MoE auxiliary training is enabled.
 Losses are sample-weighted; micro/top-1 accuracy is a `[0,1]` fraction using
@@ -561,10 +840,13 @@ recipe with explicit parameter selection rather than a new name alone.
 ### Comparison runs and measurements
 
 - Keep the shared baseline optimizer, schedule and budget, with fixed
-  `aux_loss_weight=0.01` for all MoE variants. Exploration may use one seed;
+  `aux_loss_weight=0.01` for top-k MoE variants and explicit zero for soft
+  variants without a defined balancing loss. Disclose this objective difference;
+  it is not a routing-only ablation. Exploration may use one seed;
   final comparisons use seeds 1, 2, 3 and report test-accuracy mean/std.
-- Launch dense, moe2, moe4, moe8, moe4_matched and moe4_top2 as described in the
-  [launch guide](../README.md#launching-all-six-comparison-variants).
+- Launch the original/discrete families and the three soft AA variants as
+  described in the [launch guide](../README.md#launching-all-six-comparison-variants)
+  and [soft recipe guide](../README.md#softmoe-comparison-variants).
   Tracked recipes provide seed 1. Prepare standalone seed-2/seed-3 copies manually,
   changing only the top-level run seed and optionally descriptive name; preserve
   split seed 42 and other settings. Any owner-selected device change applies

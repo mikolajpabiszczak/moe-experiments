@@ -4,6 +4,48 @@ from pydantic import ValidationError
 from moe_experiments.config.model import ModelConfig
 
 
+@pytest.mark.parametrize(
+    argnames=("experts", "layers", "target", "learn", "valid"),
+    argvalues=[
+        (4, 6, 1.0, True, True),
+        (4, 6, 1.49, True, True),
+        (4, 6, 1.5, True, False),
+        (4, 6, 0.99, True, False),
+        (4, 1, 3.9, True, True),
+        (4, 1, 4.0, True, False),
+        (1, 6, 1.0, True, False),
+        (1, 6, 0.5, False, True),
+        (4, 6, 3.9, False, True),
+    ],
+)
+def test_soft_model_budget_bounds(
+    experts: int, layers: int, target: float, learn: bool, valid: bool
+) -> None:
+    values = {
+        "num_layers": layers,
+        "moe": {
+            "num_experts": experts,
+            "expert_hidden_dim": 16,
+            "routing_mode": "soft_moe",
+            "k_target": target,
+            "alpha_start": 1.0,
+            "alpha_end": 1.0,
+            "tau": 0.0,
+            "hard_threshold_coeff": 1.0,
+            "learn_k": learn,
+        },
+    }
+    if valid:
+        config = ModelConfig.model_validate(obj=values)
+        assert config.moe is not None
+        assert config.moe.k_target == target
+    else:
+        with pytest.raises(
+            expected_exception=ValidationError, match="k_target"
+        ):
+            ModelConfig.model_validate(obj=values)
+
+
 def test_model_defaults_match_specification() -> None:
     assert ModelConfig().model_dump() == {
         "image_size": 32,

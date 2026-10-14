@@ -35,6 +35,8 @@ def module(device: torch.device) -> ClassificationModule:
         )
         return ClassificationModule(
             label_smoothing=0.0,
+            alpha_start=None,
+            alpha_end=None,
             model=model,
             lr=0.03,
             weight_decay=0.05,
@@ -79,6 +81,7 @@ def make_trainer(
     callbacks: list[Callback] | None = None,
     logger: Logger | bool = False,
     log_every_n_steps: int | None = None,
+    limit_train_batches: int | None = None,
 ) -> Trainer:
     with device_advisories(device=device):
         trainer = Trainer(
@@ -93,6 +96,7 @@ def make_trainer(
             num_sanity_val_steps=0,
             logger=logger,
             log_every_n_steps=log_every_n_steps,
+            limit_train_batches=limit_train_batches,
             enable_checkpointing=False,
             enable_progress_bar=False,
             enable_model_summary=False,

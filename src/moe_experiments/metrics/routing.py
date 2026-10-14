@@ -8,6 +8,31 @@ _EXPERT_SHAPE: Final[str] = "E"
 
 
 @dataclass(frozen=True)
+class SoftRoutingMetrics:
+    """Describe soft routing with detached, device-local tensors.
+
+    Args:
+        mean_active_experts: Scalar mean positive sparse gates per token,
+            after thresholding but before capacity filtering.
+        k: Scalar continuous layer budget for this forward.
+        router_entropy: Scalar mean natural-log entropy of full continuous
+            gates normalized across experts, before thresholding or capacity.
+        tokens_dropped: Scalar int64 tokens with no retained assignment.
+        capacity_overflow: Int64 rejected-assignment counts shaped (E,).
+        token_count: Total routed tokens B * L, including CLS and overflow.
+        capacity: Maximum accepted assignments per expert for this forward.
+    """
+
+    mean_active_experts: Float[Tensor, ""]
+    k: Float[Tensor, ""]
+    router_entropy: Float[Tensor, ""]
+    tokens_dropped: Int[Tensor, ""]
+    capacity_overflow: Int[Tensor, _EXPERT_SHAPE]
+    token_count: int
+    capacity: int
+
+
+@dataclass(frozen=True)
 class RoutingMetrics:
     """Describe one MoE layer's routing with detached, device-local tensors.
 

@@ -3,7 +3,7 @@ from typing import override
 from jaxtyping import Float
 from torch import Tensor, nn
 
-from moe_experiments.metrics.routing import RoutingMetrics
+from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.attention import MultiHeadSelfAttention
 from moe_experiments.models.moe import MoEFFN
 
@@ -123,7 +123,7 @@ class TransformerBlock(nn.Module):
                 f"Expected embedding width {self.d_model}, got {x.shape[-1]}"
             )
 
-        x = x + self.attention(x=self.norm1(input=x))
+        x = self._attention_residual(x=x)
         normalized = self.norm2(input=x)
         if with_metrics and isinstance(self.ffn, MoEFFN):
             transformed, auxiliary, metrics = self.ffn.forward_with_metrics(
@@ -136,3 +136,81 @@ class TransformerBlock(nn.Module):
             )
             return x + transformed, auxiliary, None
         return x + self.ffn(x=normalized), None, None
+
+    def forward_with_soft_routing(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+    ) -> Float[Tensor, "B L D"]:
+        """Apply pre-norm residual updates with explicit soft routing.
+
+        Args:
+            x: Tokens shaped (B, L, D).
+            k: Scalar layer budget matching token dtype and device.
+            alpha: Positive scalar temperature matching token dtype/device.
+
+        Returns:
+            Residual-updated tokens shaped (B, L, D).
+
+        Raises:
+            ValueError: If width is wrong, the FFN is not soft, or routing
+                inputs violate the FFN tensor contract.
+        """
+        output, _ = self._forward_soft(
+            x=x, k=k, alpha=alpha, with_metrics=False
+        )
+        return output
+
+    def forward_with_soft_metrics(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+    ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics]:
+        """Return soft residual updates and detached FFN diagnostics.
+
+        Args:
+            x: Tokens shaped (B, L, D).
+            k: Scalar layer budget matching token dtype/device.
+            alpha: Positive scalar temperature matching token dtype/device.
+
+        Returns:
+            Residual-updated tokens shaped (B, L, D) and soft routing metrics.
+
+        Raises:
+            ValueError: If width, FFN kind or routing inputs are invalid.
+        """
+        output, metrics = self._forward_soft(
+            x=x, k=k, alpha=alpha, with_metrics=True
+        )
+        assert metrics is not None
+        return output, metrics
+
+    def _forward_soft(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+        with_metrics: bool,
+    ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics | None]:
+        if x.shape[-1] != self.d_model or not isinstance(self.ffn, MoEFFN):
+            raise ValueError("Soft routing requires matching MoE tokens")
+        x = self._attention_residual(x=x)
+        normalized = self.norm2(input=x)
+        if with_metrics:
+            transformed, metrics = self.ffn.forward_with_soft_metrics(
+                x=normalized, k=k, alpha=alpha
+            )
+            return x + transformed, metrics
+        return x + self.ffn.forward_with_soft_routing(
+            x=normalized, k=k, alpha=alpha
+        ), None
+
+    def _attention_residual(
+        self, *, x: Float[Tensor, "B L D"]
+    ) -> Float[Tensor, "B L D"]:
+        return x + self.attention(x=self.norm1(input=x))

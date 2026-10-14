@@ -4,7 +4,50 @@ from torch import Tensor, nn
 
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
+
+
+def test_soft_metrics_preserve_attention_and_ffn_execution(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=4)
+    block = TransformerBlock(
+        d_model=4,
+        num_heads=2,
+        dropout=0.5,
+        attention_dropout=0.5,
+        ffn=MoEFFN(
+            d_model=4,
+            num_experts=3,
+            expert_hidden_dim=7,
+            dropout=0.5,
+            capacity_factor=0.5,
+            soft_router=SoftTopKRouter(
+                d_model=4, num_experts=3, tau=0.0, hard_threshold_coeff=2.0
+            ),
+        ),
+    ).to(device=device)
+    x = torch.randn(size=(1, 4, 4), device=device)
+    k = torch.tensor(data=1.2, device=device)
+    alpha = torch.tensor(data=0.9, device=device)
+    calls: list[None] = []
+    handle = block.attention.register_forward_hook(
+        hook=lambda *_: calls.append(None)
+    )
+    torch.manual_seed(seed=19)
+    actual, metrics = block.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    handle.remove()
+    assert len(calls) == 1
+    actual_next = torch.rand(size=(4,), device=device)
+    torch.manual_seed(seed=19)
+    expected = block.forward_with_soft_routing(x=x, k=k, alpha=alpha)
+    expected_next = torch.rand(size=(4,), device=device)
+    assert actual.shape == x.shape
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=actual_next, expected=expected_next)
+    assert metrics.token_count == 4
+    assert metrics.capacity == 1
 
 
 def reference_normalization(x: Tensor, norm: nn.LayerNorm) -> Tensor:

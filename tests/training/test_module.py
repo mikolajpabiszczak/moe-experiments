@@ -1,16 +1,20 @@
 import math
+from collections.abc import Sequence
+from copy import deepcopy
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 
 import pytest
 import torch
+from torch import Tensor
 from torchmetrics.classification import MulticlassAccuracy
 
+from moe_experiments.metrics.routing import SoftRoutingMetrics
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
-from tests.models.test_vit import make_small_moe_vit
+from tests.models.test_vit import make_small_moe_vit, make_soft_vit
 from tests.training.conftest import (
     loader_advisory,
     make_loader,
@@ -25,6 +29,136 @@ def expected_loss(*, labels: list[int]) -> float:
     return log_partition - sum(
         [2.0, 0.0, -1.0][label] for label in labels
     ) / len(labels)
+
+
+@pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
+def test_soft_steps_use_classification_loss_and_preserve_gradients(
+    device: torch.device, stage: str
+) -> None:
+    model = make_soft_vit(device=device)
+    reference = deepcopy(x=model)
+    module = ClassificationModule(
+        model=model,
+        lr=0.03,
+        weight_decay=0.0,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=0,
+        min_lr=0.03,
+        label_smoothing=0.1,
+        alpha_start=0.9,
+        alpha_end=0.2,
+        aux_loss_weight=0.0,
+    ).to(device=device)
+    images = torch.randn(size=(3, 3, 4, 4), device=device)
+    targets = torch.tensor(data=[0, 1, 2], device=device)
+    logits = reference.forward_with_soft_routing(
+        x=images, alpha=images.new_tensor(data=0.9)
+    )
+    assert logits.shape == (3, 5)
+    epsilon = 0.1 if stage == "train" else 0.0
+    q = torch.full_like(input=logits, fill_value=epsilon / 5.0)
+    q[torch.arange(end=3, device=device), targets] += 1.0 - epsilon
+    expected = -(q * logits.log_softmax(dim=-1)).sum(dim=-1).mean()
+    step = {
+        "train": module.training_step,
+        "val": module.validation_step,
+        "test": module.test_step,
+    }[stage]
+    # Regression: automatic steps previously selected the discrete forward.
+    with unattached_logging():
+        actual = step(batch=[images, targets], batch_idx=0)
+    assert actual.shape == ()
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=module(x=images), expected=logits)
+    actual.backward()
+    expected.backward()
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is not None
+        torch.testing.assert_close(
+            actual=parameter.grad,
+            expected=reference.get_parameter(target=name).grad,
+        )
+    for fragment in (".router.proj.", ".router.eta", ".experts."):
+        assert any(
+            parameter.grad is not None
+            and torch.count_nonzero(input=parameter.grad).item() > 0
+            for name, parameter in model.named_parameters()
+            if fragment in name
+        )
+
+
+def test_soft_logging_weights_tokens_and_resets(
+    module: ClassificationModule, tmp_path: Path
+) -> None:
+    class DiagnosticModule(ClassificationModule):
+        offset: float = 0.0
+
+        @override
+        def validation_step(
+            self, batch: Sequence[Tensor], batch_idx: int
+        ) -> Tensor:
+            count = batch[0].shape[0]
+            value = float(batch_idx + 1) + self.offset
+            self.log_soft_routing_metrics(
+                stage="val",
+                layer_metrics={
+                    2: SoftRoutingMetrics(
+                        mean_active_experts=torch.tensor(data=value),
+                        k=torch.tensor(data=value + 0.25),
+                        router_entropy=torch.tensor(data=value / 2),
+                        tokens_dropped=torch.tensor(data=batch_idx),
+                        capacity_overflow=torch.tensor(
+                            data=[batch_idx, batch_idx + 1]
+                        ),
+                        token_count=count,
+                        capacity=1,
+                    )
+                },
+            )
+            return torch.tensor(data=0.0)
+
+    diagnostics = DiagnosticModule(
+        model=module.model.cpu(),
+        lr=0.03,
+        weight_decay=0.0,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=0,
+        min_lr=0.03,
+        label_smoothing=0.0,
+        alpha_start=None,
+        alpha_end=None,
+    )
+    trainer = make_trainer(
+        device=torch.device(device="cpu"), tmp_path=tmp_path
+    )
+    loader = make_loader(
+        device=torch.device(device="cpu"), labels=[0, 1, 2, 0, 1]
+    )
+    # Regression: equal batch weighting and stale reductions corrupt epochs.
+    for offset in (0.0, 3.0):
+        diagnostics.offset = offset
+        with loader_advisory(stage="val"):
+            trainer.validate(
+                model=diagnostics, dataloaders=loader, verbose=False
+            )
+        expected = {
+            "mean_active_experts": 1.4 + offset,
+            "k": 1.65 + offset,
+            "router_entropy": 0.7 + offset / 2,
+            "tokens_dropped": 1.0,
+            "capacity_overflow_expert_0": 1.0,
+            "capacity_overflow_expert_1": 3.0,
+        }
+        assert set(trainer.callback_metrics) == {
+            f"val_moe_layer_2_{name}" for name in expected
+        }
+        for name, value in expected.items():
+            torch.testing.assert_close(
+                actual=trainer.callback_metrics[f"val_moe_layer_2_{name}"],
+                expected=torch.tensor(data=value),
+            )
 
 
 @pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])
@@ -43,6 +177,8 @@ def test_dense_smoothing_stage_loss_accuracy_and_gradient(
         warmup_epochs=1,
         min_lr=0.003,
         label_smoothing=epsilon,
+        alpha_start=None,
+        alpha_end=None,
     ).to(device=device)
     set_constant_logits(module=smoothed, device=device)
     images = torch.randn(size=(3, 3, 4, 4), device=device)
@@ -105,6 +241,8 @@ def make_balanced_loss_module(
     with device:
         return ClassificationModule(
             label_smoothing=label_smoothing,
+            alpha_start=None,
+            alpha_end=None,
             model=model,
             lr=lr,
             weight_decay=0.05,
@@ -304,6 +442,8 @@ def test_one_class_model_retains_supported_accuracy(
         )
         module = ClassificationModule(
             label_smoothing=0.0,
+            alpha_start=None,
+            alpha_end=None,
             model=model,
             lr=0.03,
             weight_decay=0.05,

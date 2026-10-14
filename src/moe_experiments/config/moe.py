@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -38,7 +40,8 @@ class MoEConfig(BaseModel):
         description=(
             "Number of experts selected per token; an integer between "
             "one and num_experts, inclusive. Selected outputs use raw "
-            "softmax gates without renormalization."
+            "softmax gates without renormalization. In soft_moe mode only "
+            "the unused compatibility placeholder 1 is accepted."
         ),
     )
     capacity_factor: float = Field(
@@ -46,7 +49,9 @@ class MoEConfig(BaseModel):
         gt=0.0,
         description=(
             "Positive finite multiplier for per-expert assignment capacity. "
-            "Capacity is ceil(top_k * T / num_experts * capacity_factor), "
+            "Capacity is ceil(budget * T / num_experts * capacity_factor), "
+            "where budget is top_k for discrete routing or the layer's "
+            "continuous k for soft routing, "
             "where T is the "
             "batch's total token count. Applied in training and evaluation. "
             "Overloaded experts retain the highest selected probabilities, "
@@ -60,21 +65,101 @@ class MoEConfig(BaseModel):
         default=0.01,
         ge=0.0,
         description=(
-            "Finite nonnegative weight of the MoE load-balancing loss "
-            "in the training objective; zero disables its contribution."
+            "Finite nonnegative weight of the top-k MoE load-balancing loss "
+            "in the training objective; zero disables its contribution. "
+            "Soft production training/evaluation require explicit zero; "
+            "no soft balancing loss is defined."
+        ),
+    )
+    routing_mode: Literal["top_k", "soft_moe"] = Field(
+        default="top_k",
+        description=(
+            "Routing contract; top_k uses discrete selection, soft_moe uses "
+            "continuous LapSum gates and dynamic thresholding."
+        ),
+    )
+    k_target: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Required finite soft mean expert budget in (0, num_experts); "
+            "learned allocation additionally requires "
+            "1 <= k_target < 1+(E-1)/num_layers across all blocks."
+        ),
+    )
+    alpha_start: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Required positive finite starting soft temperature; equal "
+            "endpoints are constant, otherwise use the stateless cosine "
+            "schedule."
+        ),
+    )
+    alpha_end: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Required positive finite final soft temperature; increasing "
+            "and decreasing cosine schedules are allowed. "
+            "No clock is stored here."
+        ),
+    )
+    tau: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "Required finite nonnegative soft threshold scale in tau*k/E."
+        ),
+    )
+    hard_threshold_coeff: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Required positive finite soft cap multiplier: "
+            "min(E, ceil(k*hard_threshold_coeff))."
+        ),
+    )
+    learn_k: bool = Field(
+        default=False,
+        description=(
+            "Learn conserved layer-wise soft budgets across every "
+            "Transformer block; false uses fixed k_target. "
+            "Only valid in soft_moe mode."
         ),
     )
 
     @model_validator(mode="after")
     def validate_top_k(self) -> MoEConfig:
-        """Require enough experts for the requested routing selection.
+        """Validate mode-specific routing settings.
 
         Returns:
             This configuration after checking the expert selection count.
 
         Raises:
-            ValueError: If top_k exceeds num_experts.
+            ValueError: If routing settings conflict or a budget is invalid.
         """
+        soft_fields = (
+            "k_target",
+            "alpha_start",
+            "alpha_end",
+            "tau",
+            "hard_threshold_coeff",
+        )
+        if self.routing_mode == "soft_moe":
+            for field in soft_fields:
+                if getattr(self, field) is None:
+                    raise ValueError(f"{field} is required for soft_moe")
+            if self.top_k != 1:
+                raise ValueError("soft_moe requires unused top_k=1")
+            if self.k_target is not None and self.k_target >= self.num_experts:
+                raise ValueError("k_target must be below num_experts")
+        else:
+            for field in soft_fields:
+                if getattr(self, field) is not None:
+                    raise ValueError(f"{field} requires soft_moe")
+            if self.learn_k:
+                raise ValueError("learn_k requires soft_moe")
         if self.top_k > self.num_experts:
             raise ValueError(
                 "top_k must not exceed num_experts "

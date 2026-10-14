@@ -22,7 +22,7 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import create_split, save_split
 from moe_experiments.models.vit import ViT
-from moe_experiments.training.entrypoint import app
+from moe_experiments.training.entrypoint import app, train
 from moe_experiments.training.module import ClassificationModule
 from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
@@ -38,6 +38,48 @@ from tests.training.test_tracking import (
 )
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
+
+
+def test_soft_auxiliary_training_rejected_before_side_effects(
+    tmp_path: Path,
+) -> None:
+    # Regression: unsupported soft balancing must not be silently ignored.
+    recipe = tmp_path / "soft.yaml"
+    recipe.write_text(
+        data=yaml.safe_dump(
+            data={
+                "name": "soft",
+                "seed": 1,
+                "model": {
+                    "moe": {
+                        "num_experts": 4,
+                        "expert_hidden_dim": 16,
+                        "routing_mode": "soft_moe",
+                        "k_target": 1.0,
+                        "alpha_start": 1.0,
+                        "alpha_end": 2.0,
+                        "tau": 0.0,
+                        "hard_threshold_coeff": 1.0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        expected_exception=ValueError, match=r"soft_moe.*aux_loss_weight"
+    ):
+        train(
+            config=recipe,
+            root=tmp_path / "missing-data",
+            split=tmp_path / "missing-split.json",
+            checkpoint=tmp_path / "checkpoints" / "best.ckpt",
+            tracking_database=tmp_path / "tracking" / "runs.db",
+            artifact_root=tmp_path / "artifacts",
+            experiment_name="soft",
+            repository=_ROOT,
+        )
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["soft.yaml"]
 
 
 @dataclass
@@ -363,6 +405,8 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     restored = ClassificationModule.load_from_checkpoint(
         checkpoint_path=checkpoint,
         model=make_model(device=device),
+        alpha_start=None,
+        alpha_end=None,
         lr=0.0003,
         weight_decay=0.05,
         betas=(0.9, 0.999),
@@ -424,14 +468,18 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     torch.testing.assert_close(actual=actual, expected=expected)
 
 
+@pytest.mark.parametrize(
+    argnames="soft", argvalues=[False, True], ids=["top2", "soft-learned"]
+)
 def test_real_moe_cli_trains_logs_and_reloads(
     arguments: list[str],
     dataset_boundary: DatasetBoundary,
     device: torch.device,
     tmp_path: Path,
     epoch_states: list[list[EpochState]],
+    soft: bool,
 ) -> None:
-    top_k = 2
+    top_k = 1 if soft else 2
     config_path = tmp_path / "recipe.yaml"
     values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
     values["model"]["moe"] = {
@@ -439,8 +487,19 @@ def test_real_moe_cli_trains_logs_and_reloads(
         "expert_hidden_dim": 7,
         "top_k": top_k,
         "capacity_factor": 0.75,
-        "aux_loss_weight": 0.01,
+        "aux_loss_weight": 0.0 if soft else 0.01,
     }
+    if soft:
+        values["model"]["num_layers"] = 2
+        values["model"]["moe"].update(
+            routing_mode="soft_moe",
+            k_target=1.25,
+            alpha_start=4.0,
+            alpha_end=1.0,
+            tau=0.75,
+            hard_threshold_coeff=2.0,
+            learn_k=True,
+        )
     config_path.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
     observed: list[ClassificationModule] = []
     initial: dict[str, torch.Tensor] = {}
@@ -488,6 +547,15 @@ def test_real_moe_cli_trains_logs_and_reloads(
         for name, value in final.items()
         if ".experts." in name
     )
+    if soft:
+        assert any(
+            not torch.equal(input=value, other=initial[name])
+            for name, value in final.items()
+            if name.endswith(".router.eta")
+        )
+        assert observed[0].model.layer_expert_budgets().sum().item() == (
+            pytest.approx(expected=2.5)
+        )
     with device:
         model = ViT(
             image_size=32,
@@ -495,7 +563,7 @@ def test_real_moe_cli_trains_logs_and_reloads(
             in_channels=3,
             num_classes=100,
             d_model=8,
-            num_layers=1,
+            num_layers=2 if soft else 1,
             num_heads=2,
             ffn_hidden_dim=16,
             dropout=0.0,
@@ -505,10 +573,16 @@ def test_real_moe_cli_trains_logs_and_reloads(
             expert_hidden_dim=7,
             capacity_factor=0.75,
             top_k=top_k,
+            k_target=1.25 if soft else None,
+            learn_k=soft,
+            tau=0.75 if soft else None,
+            hard_threshold_coeff=2.0 if soft else None,
         )
     restored = ClassificationModule.load_from_checkpoint(
         checkpoint_path=checkpoint,
         model=model,
+        alpha_start=4.0 if soft else None,
+        alpha_end=1.0 if soft else None,
         lr=0.0003,
         weight_decay=0.05,
         betas=(0.9, 0.999),
@@ -534,6 +608,11 @@ def test_real_moe_cli_trains_logs_and_reloads(
         selected_epoch(client=client, run_id=run.info.run_id)
     ]
     assert_selected_state(checkpoint=checkpoint, expected=best)
+    if soft:
+        assert restored.soft_alpha is not None
+        assert restored.soft_alpha.item() == pytest.approx(
+            expected=3.25 if best.epoch == 0 else 1.0
+        )
     observed[0].load_state_dict(state_dict=best.model)
     observed[0].eval()
     restored.to(device=device).eval()
@@ -554,12 +633,38 @@ def test_real_moe_cli_trains_logs_and_reloads(
     downloaded = client.download_artifacts(
         run_id=run.info.run_id, path="config/resolved.json"
     )
-    assert (
-        json.loads(s=Path(downloaded).read_text(encoding="utf-8"))["model"][
-            "moe"
-        ]
-        == values["model"]["moe"]
+    saved_moe = json.loads(s=Path(downloaded).read_text(encoding="utf-8"))[
+        "model"
+    ]["moe"]
+    assert saved_moe == (
+        values["model"]["moe"]
+        if soft
+        else {
+            **values["model"]["moe"],
+            "routing_mode": "top_k",
+            "k_target": None,
+            "alpha_start": None,
+            "alpha_end": None,
+            "tau": None,
+            "hard_threshold_coeff": None,
+            "learn_k": False,
+        }
     )
+    if soft:
+        assert not any("aux_loss" in name for name in run.data.metrics)
+        for layer in range(2):
+            assert {
+                f"{stage}_moe_layer_{layer}_{metric}"
+                for stage in ("train", "val")
+                for metric in (
+                    "mean_active_experts",
+                    "k",
+                    "router_entropy",
+                    "tokens_dropped",
+                    "capacity_overflow_expert_0",
+                )
+            } <= run.data.metrics.keys()
+        return
     assert {"train_classification_loss", "train_aux_loss"} <= (
         run.data.metrics.keys()
     )
@@ -724,6 +829,16 @@ def test_seed_67_replays_training_with_warning_only_determinism(
         downloaded = client.download_artifacts(
             run_id=run.info.run_id, path="config/resolved.json"
         )
+        if top_k is not None:
+            values["model"]["moe"].update(
+                routing_mode="top_k",
+                k_target=None,
+                alpha_start=None,
+                alpha_end=None,
+                tau=None,
+                hard_threshold_coeff=None,
+                learn_k=False,
+            )
         assert (
             json.loads(s=Path(downloaded).read_text(encoding="utf-8"))
             == values
@@ -892,6 +1007,8 @@ def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
     restored = ClassificationModule.load_from_checkpoint(
         checkpoint_path=downloaded,
         model=model,
+        alpha_start=None,
+        alpha_end=None,
         lr=0.0003,
         weight_decay=0.05,
         betas=(0.9, 0.999),
