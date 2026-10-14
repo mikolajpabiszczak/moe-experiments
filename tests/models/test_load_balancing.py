@@ -9,7 +9,7 @@ from torch import Tensor
 
 from moe_experiments.models.load_balancing import load_balancing_loss
 from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import Top1Router, TopKRouter
+from moe_experiments.models.router import TopKRouter
 
 
 def set_router_weights(router: TopKRouter, device: torch.device) -> None:
@@ -56,7 +56,9 @@ def test_matches_hand_calculated_loss(
     probability_tensor = torch.tensor(data=[probabilities], device=device)
     loss = load_balancing_loss(
         router_probabilities=probability_tensor,
-        expert_indices=torch.tensor(data=[indices], device=device),
+        expert_indices=torch.tensor(data=[indices], device=device).unsqueeze(
+            dim=-1
+        ),
     )
 
     assert loss.shape == ()
@@ -71,7 +73,7 @@ def test_token_duplication_and_permutation_preserve_loss(
     device: torch.device,
 ) -> None:
     torch.manual_seed(seed=0)
-    router = Top1Router(d_model=2, num_experts=3).to(device=device)
+    router = TopKRouter(d_model=2, num_experts=3, top_k=1).to(device=device)
     probabilities, indices, _ = router(x=imbalanced_tokens(device=device))
     expected = load_balancing_loss(
         router_probabilities=probabilities, expert_indices=indices
@@ -100,7 +102,7 @@ def test_router_gradients_match_analytical_derivative(
     device: torch.device,
 ) -> None:
     torch.manual_seed(seed=0)
-    router = Top1Router(d_model=2, num_experts=3).to(device=device)
+    router = TopKRouter(d_model=2, num_experts=3, top_k=1).to(device=device)
     set_router_weights(router=router, device=device)
     x = imbalanced_tokens(device=device).requires_grad_()
     probabilities, indices, _ = router(x=x)
@@ -195,7 +197,7 @@ def test_balanced_assignments_have_zero_router_gradient(
     device: torch.device,
 ) -> None:
     torch.manual_seed(seed=0)
-    router = Top1Router(d_model=3, num_experts=3).to(device=device)
+    router = TopKRouter(d_model=3, num_experts=3, top_k=1).to(device=device)
     with torch.no_grad():
         router.proj.weight.copy_(other=torch.eye(n=3, device=device))
         router.proj.bias.zero_()
@@ -219,7 +221,7 @@ def test_balanced_assignments_have_zero_router_gradient(
 
 def test_single_expert_has_zero_router_gradient(device: torch.device) -> None:
     torch.manual_seed(seed=0)
-    router = Top1Router(d_model=2, num_experts=1).to(device=device)
+    router = TopKRouter(d_model=2, num_experts=1, top_k=1).to(device=device)
     x = imbalanced_tokens(device=device).requires_grad_()
     probabilities, indices, _ = router(x=x)
 
@@ -245,7 +247,9 @@ def test_empty_inputs_raise(
     device: torch.device, shape: tuple[int, int, int]
 ) -> None:
     probabilities = torch.empty(size=shape, device=device)
-    indices = torch.zeros(size=shape[:2], dtype=torch.int64, device=device)
+    indices = torch.zeros(
+        size=(*shape[:2], 1), dtype=torch.int64, device=device
+    )
 
     with pytest.raises(expected_exception=ValueError, match="nonempty"):
         load_balancing_loss(
@@ -257,6 +261,7 @@ def test_production_rejects_unsupported_ranks_and_token_shapes(
     device: torch.device,
 ) -> None:
     # Prefix-only validation accepted extra axes and returned plausible losses.
+    # The unified fixed-K contract also rejects rank-2 top-1 indices.
     # A subprocess avoids pytest's annotation hook masking the production bug.
     result = subprocess.run(
         args=[
@@ -278,11 +283,12 @@ def test_production_rejects_unsupported_ranks_and_token_shapes(
                 cases = [
                     ((1, 2, 3), (), "rank"),
                     ((1, 2, 3), (1,), "rank"),
+                    ((1, 2, 3), (1, 2), "rank"),
                     ((1, 2, 3), (1, 2, 2, 2), "rank"),
-                    ((), (1, 2), "rank"),
-                    ((1, 2), (1, 2), "rank"),
-                    ((1, 2, 2, 3), (1, 2), "rank"),
-                    ((1, 2, 3), (1, 1), "matching token shapes"),
+                    ((), (1, 2, 1), "rank"),
+                    ((1, 2), (1, 2, 1), "rank"),
+                    ((1, 2, 2, 3), (1, 2, 1), "rank"),
+                    ((1, 2, 3), (1, 1, 1), "matching token shapes"),
                 ]
                 for probability_shape, index_shape, message in cases:
                     probabilities = torch.full(
@@ -315,7 +321,7 @@ def test_invalid_expert_indices_raise(
 ) -> None:
     probabilities = torch.full(size=(1, 1, 3), fill_value=1 / 3, device=device)
     indices = torch.full(
-        size=(1, 1), fill_value=index, dtype=torch.int64, device=device
+        size=(1, 1, 1), fill_value=index, dtype=torch.int64, device=device
     )
 
     with pytest.raises(expected_exception=RuntimeError):

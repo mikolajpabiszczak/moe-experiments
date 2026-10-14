@@ -2161,3 +2161,21 @@ for recipe provenance and baseline-count wording only.
   containers, instance settings or public interfaces. Existing tests are
   reused unchanged; seeded before/after snapshots check checkpoint keys and
   initial tensors for dense, top-1, top-2, fixed-soft and learned-soft models.
+
+### 2026-10-14 · Architecture · One fixed-K router and assignment layout
+- **Context:** Approved unnumbered maintenance removing the top-1 wrapper.
+- **Observation:** Top1Router only fixed K=1 and squeezed indices/gates.
+  TopKRouter now owns every fixed-K case, retaining `(B,L,K)` even for K=1.
+  Discrete dispatch and load-balancing inputs use the same rank-3 layout;
+  the latter explicitly rejects rank-2 indices.
+- **Evidence / reasoning:** The router already used max for top-1 and stable
+  sorting for larger K. Keeping the max path with keepdim preserves routing
+  and gradients without sorting or squeeze/unsqueeze adapters. Dispatch
+  already flattened both layouts into the same assignment engine.
+  The pre-change targeted baseline passed; the added uninstrumented rank-2
+  rejection case failed with `DID NOT RAISE ValueError`.
+- **Consequence:** This intentionally removes the old Python class and rank-2
+  loss input compatibility, not checkpoint parameters or model outputs.
+  SoftTopKRouter remains separate because its variable counts, LapSum gates
+  and differentiable budgets are different contracts. The earlier top-k
+  decision's top-1 shape compatibility is superseded, not its routing math.

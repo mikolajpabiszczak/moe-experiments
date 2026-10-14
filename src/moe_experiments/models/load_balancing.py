@@ -6,7 +6,7 @@ from torch.nn import functional as F
 def load_balancing_loss(
     *,
     router_probabilities: Float[Tensor, "B L E"],
-    expert_indices: Int[Tensor, "B L"] | Int[Tensor, "B L K"],
+    expert_indices: Int[Tensor, "B L K"],
 ) -> Float[Tensor, ""]:
     """Measure requested-load imbalance before capacity filtering.
 
@@ -14,9 +14,9 @@ def load_balancing_loss(
         router_probabilities: Full softmax probabilities shaped (B, L, E),
             where B is batch size, L is token count and E is expert count.
             Include all tokens, even those dropped by capacity handling.
-        expert_indices: Corresponding int64 top-1 indices shaped (B, L)
-            or top-k indices shaped (B, L, K), with values in [0, E),
-            before capacity filtering.
+        expert_indices: Corresponding int64 indices shaped (B, L, K),
+            including K=1 for top-1, with values in [0, E), before
+            capacity filtering.
 
     Returns:
         Scalar E * sum_i(f_i * P_i), where f_i is the requested-assignment
@@ -26,15 +26,14 @@ def load_balancing_loss(
         No auxiliary weight or cross-layer aggregation is applied.
 
     Raises:
-        ValueError: If probabilities are not rank 3, indices are not rank 2
-            or 3, inputs are empty, or token shapes do not match.
+        ValueError: If probabilities or indices are not rank 3, inputs are
+            empty, or token shapes do not match.
         RuntimeError: If indices are outside [0, E), or PyTorch rejects
             dtypes or devices.
     """
-    if router_probabilities.ndim != 3 or expert_indices.ndim not in (2, 3):
+    if router_probabilities.ndim != 3 or expert_indices.ndim != 3:
         raise ValueError(
-            "Expected rank-3 router probabilities and rank-2 or rank-3 "
-            "expert indices"
+            "Expected rank-3 router probabilities and expert indices"
         )
     if (
         router_probabilities.numel() == 0
@@ -52,7 +51,7 @@ def load_balancing_loss(
     # PyTorch names this input at runtime but tensor in its type stub.
     assignments = F.one_hot(
         expert_indices, num_classes=num_experts
-    )  # (B, L, E) or (B, L, K, E)
+    )  # (B, L, K, E)
     assignments = assignments.reshape(shape=(-1, num_experts))  # (K*T, E)
     fractions = assignments.to(dtype=router_probabilities.dtype).mean(
         dim=0

@@ -4,8 +4,7 @@ import pytest
 import torch
 from torch import Tensor
 
-from moe_experiments.models import router as router_module
-from moe_experiments.models.router import SoftTopKRouter, Top1Router
+from moe_experiments.models.router import SoftTopKRouter, TopKRouter
 
 
 def soft_router(*, tau: float, coeff: float) -> SoftTopKRouter:
@@ -203,9 +202,9 @@ def test_soft_router_layout_and_modes() -> None:
         layer(x=x[:, :, :3], k=k, alpha=alpha)
 
 
-def example_router(device: torch.device) -> Top1Router:
+def example_router(device: torch.device) -> TopKRouter:
     torch.manual_seed(seed=0)
-    layer = Top1Router(d_model=2, num_experts=3).to(device=device)
+    layer = TopKRouter(d_model=2, num_experts=3, top_k=1).to(device=device)
     with torch.no_grad():
         layer.proj.weight.copy_(
             other=torch.tensor(
@@ -243,9 +242,7 @@ def test_topk_router_hand_calculated_selection_and_gradients(
     device: torch.device, top_k: int
 ) -> None:
     torch.manual_seed(seed=0)
-    layer = router_module.TopKRouter(d_model=2, num_experts=3, top_k=top_k).to(
-        device=device
-    )
+    layer = TopKRouter(d_model=2, num_experts=3, top_k=top_k).to(device=device)
     layer.proj.load_state_dict(
         state_dict=example_router(device=device).proj.state_dict()
     )
@@ -301,9 +298,7 @@ def test_topk_router_ties_and_noncontiguous_inputs(
     device: torch.device, top_k: int
 ) -> None:
     torch.manual_seed(seed=0)
-    layer = router_module.TopKRouter(d_model=3, num_experts=4, top_k=top_k).to(
-        device=device
-    )
+    layer = TopKRouter(d_model=3, num_experts=4, top_k=top_k).to(device=device)
     with torch.no_grad():
         layer.proj.weight.zero_()
         layer.proj.bias.zero_()
@@ -324,37 +319,9 @@ def test_topk_router_ties_and_noncontiguous_inputs(
 
 
 def test_topk_router_rejects_wrong_width(device: torch.device) -> None:
-    layer = router_module.TopKRouter(d_model=3, num_experts=4, top_k=2).to(
-        device=device
-    )
+    layer = TopKRouter(d_model=3, num_experts=4, top_k=2).to(device=device)
     with pytest.raises(expected_exception=ValueError, match="embedding width"):
         layer(x=torch.zeros(size=(1, 2, 4), device=device))
-
-
-def test_matches_hand_calculated_probabilities_and_selection(
-    device: torch.device,
-) -> None:
-    layer = example_router(device=device)
-    probabilities, indices, gates = layer(x=example_tokens(device=device))
-
-    assert probabilities.shape == (1, 3, 3)
-    assert indices.shape == gates.shape == (1, 3)
-    assert indices.dtype == torch.int64
-    assert probabilities.requires_grad
-    assert gates.requires_grad
-    # Exponentiated logits are (4, 1, 2), (1, 3, 2) and (1, 1, 2).
-    torch.testing.assert_close(
-        actual=probabilities, expected=example_probabilities(device=device)
-    )
-    torch.testing.assert_close(
-        actual=indices,
-        expected=torch.tensor(data=[[0, 1, 2]], device=device),
-    )
-    torch.testing.assert_close(
-        actual=gates,
-        expected=torch.tensor(data=[[4 / 7, 3 / 6, 2 / 4]], device=device),
-    )
-    assert not indices.requires_grad
 
 
 def test_top1_partial_ties_select_lowest_expert_index(
@@ -372,7 +339,7 @@ def test_top1_partial_ties_select_lowest_expert_index(
     torch.testing.assert_close(
         actual=indices,
         expected=torch.full(
-            size=(2, 3), fill_value=1, dtype=torch.int64, device=device
+            size=(2, 3, 1), fill_value=1, dtype=torch.int64, device=device
         ),
     )
 
@@ -423,10 +390,11 @@ def test_single_expert_has_unit_gates_and_zero_gate_gradients(
     device: torch.device,
 ) -> None:
     torch.manual_seed(seed=0)
-    layer = Top1Router(d_model=2, num_experts=1).to(device=device)
+    layer = TopKRouter(d_model=2, num_experts=1, top_k=1).to(device=device)
     x = example_tokens(device=device).requires_grad_()
 
     probabilities, indices, gates = layer(x=x)
+    assert probabilities.shape == indices.shape == gates.shape == (1, 3, 1)
     gates.sum().backward()
 
     torch.testing.assert_close(

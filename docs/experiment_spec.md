@@ -223,8 +223,9 @@ FFNs contain 1,769,472 linear weights and 5,760 biases.
 [TopKRouter](../src/moe_experiments/models/router.py) applies a default-initialized
 biased projection and softmax to normalized `(B,L,D)` tokens. Select K distinct
 experts by descending probability, lower index on ties. Return probabilities
-`(B,L,E)`, int64 indices and raw gates `(B,L,K)`; `Top1Router` uses `(B,L)`
-indices/gates. Width mismatches fail. Routers add no noise, capacity, loss or state.
+`(B,L,E)`, int64 indices and raw gates `(B,L,K)`, including `(B,L,1)` for
+top-1 routing. Width mismatches fail. Fixed-K routers add no noise, capacity,
+loss or state.
 [ExpertBank](../src/moe_experiments/models/experts.py) holds independent
 DenseFFNs, with explicit expert width/shared dropout and no seed reset/bank forward.
 
@@ -265,9 +266,9 @@ device, dtype and expert order, with gates in [0,1] up to numerical precision.
 Analytical first-order gradients cover logits, k and alpha; higher-order
 differentiation is unsupported. Inputs and retained graphs are not mutated.
 
-This is a continuous relaxation, not a sparse router. S10.2 adds hard gate
-truncation separately below; existing discrete routers, configurations and
-models are unchanged.
+This is a continuous relaxation, not a sparse router. Hard gate truncation
+is described separately below; fixed-K routing retains its separate softmax
+algorithm, configuration and model outputs.
 CPU float64 gradcheck and CPU/MPS float32 numerical checks establish local
 verification. MPS does not support float64; CUDA checks require a CUDA host
 and must not be claimed executed on this machine.
@@ -295,9 +296,9 @@ of experts per token:
 | Selected assignments | Expert indices and raw gates `(B,L,K)` | Sparse gates `(B,L,E)` in original expert order; zero means unselected |
 | Return tuple | `(probabilities, indices, gates)` | `(continuous_gates, sparse_gates)` |
 
-`Top1Router` squeezes its selected indices/gates to `(B,L)`. Soft routing
-avoids padding variable-length index lists: sparse gates encode selection
-and weights together. Neither router renormalizes selected gates.
+Fixed-K routing retains the K axis even when K=1. Soft routing avoids padding
+variable-length index lists: sparse gates encode selection and weights
+together. Neither router renormalizes selected gates.
 `SoftTopKRouter` is not a drop-in replacement for the current fixed-K
 `MoEFFN` dispatch; extracting variable nonzero assignments and wiring dispatch
 are supported by the supplied-gates entry point described below.
@@ -467,8 +468,10 @@ and once-only evaluation, tracking and selection rules remain unchanged.
 
 ### Load-balancing loss and forward interfaces
 
-[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) uses all
-pre-capacity tokens/assignments, including overflow:
+[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) takes
+probabilities `(B,L,E)` and int64 indices `(B,L,K)`, including K=1.
+Rank-2 indices are unsupported. It uses all pre-capacity tokens/assignments,
+including overflow:
 
 ```text
 f_i = requested assignments to expert i / (K*T)

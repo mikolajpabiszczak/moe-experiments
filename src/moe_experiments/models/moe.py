@@ -8,11 +8,7 @@ from torch import Tensor, nn
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.experts import ExpertBank
 from moe_experiments.models.load_balancing import load_balancing_loss
-from moe_experiments.models.router import (
-    SoftTopKRouter,
-    Top1Router,
-    TopKRouter,
-)
+from moe_experiments.models.router import SoftTopKRouter, TopKRouter
 
 _EXPERT_SHAPE: Final[str] = "E"
 _ASSIGNMENT_SHAPE: Final[str] = "A"
@@ -65,12 +61,8 @@ class MoEFFN(nn.Module):
         self.router = (
             soft_router
             if soft_router is not None
-            else (
-                Top1Router(d_model=d_model, num_experts=num_experts)
-                if top_k == 1
-                else TopKRouter(
-                    d_model=d_model, num_experts=num_experts, top_k=top_k
-                )
+            else TopKRouter(
+                d_model=d_model, num_experts=num_experts, top_k=top_k
             )
         )
         self.experts = ExpertBank(
@@ -289,8 +281,8 @@ class MoEFFN(nn.Module):
         self,
         *,
         x: Float[Tensor, "B L D"],
-        expert_indices: Int[Tensor, "B L"] | Int[Tensor, "B L K"],
-        gates: Float[Tensor, "B L"] | Float[Tensor, "B L K"],
+        expert_indices: Int[Tensor, "B L K"],
+        gates: Float[Tensor, "B L K"],
         with_metrics: bool,
     ) -> tuple[
         Float[Tensor, "B L D"],
