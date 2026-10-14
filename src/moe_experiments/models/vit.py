@@ -5,7 +5,7 @@ import torch
 from jaxtyping import Float
 from torch import Tensor, nn
 
-from moe_experiments.metrics.routing import RoutingMetrics
+from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.embedding import ViTEmbedding
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe import MoEFFN
@@ -346,11 +346,50 @@ class ViT(nn.Module):
         Raises:
             ValueError: If model composition, budgets or inputs are invalid.
         """
+        logits, _ = self._forward_soft(x=x, alpha=alpha, with_metrics=False)
+        return logits
+
+    def forward_with_soft_metrics(
+        self,
+        x: Float[Tensor, "B C IH IW"],
+        *,
+        alpha: Float[Tensor, ""],
+    ) -> tuple[Float[Tensor, "B N"], dict[int, SoftRoutingMetrics]]:
+        """Return soft logits and detached metrics by original block index.
+
+        Args:
+            x: Images shaped (B, C, IH, IW), matching embedding settings.
+            alpha: Positive scalar temperature matching model dtype/device.
+
+        Returns:
+            Logits shaped (B, N) and per-block diagnostics from one forward,
+            without an auxiliary loss.
+
+        Raises:
+            ValueError: If model composition, budgets or inputs are invalid.
+        """
+        return self._forward_soft(x=x, alpha=alpha, with_metrics=True)
+
+    def _forward_soft(
+        self,
+        *,
+        x: Float[Tensor, "B C IH IW"],
+        alpha: Float[Tensor, ""],
+        with_metrics: bool,
+    ) -> tuple[Float[Tensor, "B N"], dict[int, SoftRoutingMetrics]]:
         budgets = self.layer_expert_budgets()  # (M,)
         tokens = self.embedding(x=x)  # (B, L, D)
+        layer_metrics: dict[int, SoftRoutingMetrics] = {}
         for index, block in enumerate(self.blocks):
             assert isinstance(block, TransformerBlock)
-            tokens = block.forward_with_soft_routing(
-                x=tokens, k=budgets[index], alpha=alpha
-            )
-        return self.head(input=self.norm(input=tokens)[:, 0, :])  # (B, N)
+            if with_metrics:
+                tokens, metrics = block.forward_with_soft_metrics(
+                    x=tokens, k=budgets[index], alpha=alpha
+                )
+                layer_metrics[index] = metrics
+            else:
+                tokens = block.forward_with_soft_routing(
+                    x=tokens, k=budgets[index], alpha=alpha
+                )
+        logits = self.head(input=self.norm(input=tokens)[:, 0, :])  # (B, N)
+        return logits, layer_metrics

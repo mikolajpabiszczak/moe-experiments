@@ -2065,3 +2065,21 @@ for recipe provenance and baseline-count wording only.
   training or evaluation. Soft forwards, clock ownership, losses, metrics and
   recipes remain deferred. No model math or public CLI signatures changed;
   no dependency changes, downloads or full experiments were performed.
+
+### 2026-10-14 · Implementation · Soft diagnostics distinguish budgets and requests
+- **Context:** S10.6, approved explicit metrics/logging scope.
+- **Observation:** Continuous k, positive thresholded gates/token and retained
+  assignments are different quantities. Router entropy normalizes full
+  continuous gates across experts before thresholding and capacity.
+  Overflow counts rejected assignments; dropped counts tokens with none
+  retained. Per-layer k logging is a token-weighted epoch mean, not a final
+  allocation snapshot.
+- **Evidence / reasoning:** Hand-calculated routing and independent capacity
+  references protect metric definitions. The staged model test failed with
+  entropy zero versus 0.9652048; the staged logger emitted no required keys.
+  Unequal-batch reduction/reset and a real temporary SQLite round-trip
+  verify weighted means, summed counts and persisted epoch/stage histories.
+- **Consequence:** Soft metrics have a separate detached result without a
+  fabricated auxiliary loss. Explicit alpha and the logging adapter permit
+  diagnostics without choosing production temperature-clock/loss policies.
+  Production soft guards stay intact; no recipes or dependencies change.

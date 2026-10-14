@@ -1,11 +1,14 @@
 import math
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 
 import pytest
 import torch
+from torch import Tensor
 from torchmetrics.classification import MulticlassAccuracy
 
+from moe_experiments.metrics.routing import SoftRoutingMetrics
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
@@ -25,6 +28,77 @@ def expected_loss(*, labels: list[int]) -> float:
     return log_partition - sum(
         [2.0, 0.0, -1.0][label] for label in labels
     ) / len(labels)
+
+
+def test_soft_logging_weights_tokens_and_resets(
+    module: ClassificationModule, tmp_path: Path
+) -> None:
+    class DiagnosticModule(ClassificationModule):
+        offset: float = 0.0
+
+        @override
+        def validation_step(
+            self, batch: Sequence[Tensor], batch_idx: int
+        ) -> Tensor:
+            count = batch[0].shape[0]
+            value = float(batch_idx + 1) + self.offset
+            self.log_soft_routing_metrics(
+                stage="val",
+                layer_metrics={
+                    2: SoftRoutingMetrics(
+                        mean_active_experts=torch.tensor(data=value),
+                        k=torch.tensor(data=value + 0.25),
+                        router_entropy=torch.tensor(data=value / 2),
+                        tokens_dropped=torch.tensor(data=batch_idx),
+                        capacity_overflow=torch.tensor(
+                            data=[batch_idx, batch_idx + 1]
+                        ),
+                        token_count=count,
+                        capacity=1,
+                    )
+                },
+            )
+            return torch.tensor(data=0.0)
+
+    diagnostics = DiagnosticModule(
+        model=module.model.cpu(),
+        lr=0.03,
+        weight_decay=0.0,
+        betas=(0.9, 0.999),
+        eps=1e-8,
+        warmup_epochs=0,
+        min_lr=0.03,
+        label_smoothing=0.0,
+    )
+    trainer = make_trainer(
+        device=torch.device(device="cpu"), tmp_path=tmp_path
+    )
+    loader = make_loader(
+        device=torch.device(device="cpu"), labels=[0, 1, 2, 0, 1]
+    )
+    # Regression: equal batch weighting and stale reductions corrupt epochs.
+    for offset in (0.0, 3.0):
+        diagnostics.offset = offset
+        with loader_advisory(stage="val"):
+            trainer.validate(
+                model=diagnostics, dataloaders=loader, verbose=False
+            )
+        expected = {
+            "mean_active_experts": 1.4 + offset,
+            "k": 1.65 + offset,
+            "router_entropy": 0.7 + offset / 2,
+            "tokens_dropped": 1.0,
+            "capacity_overflow_expert_0": 1.0,
+            "capacity_overflow_expert_1": 3.0,
+        }
+        assert set(trainer.callback_metrics) == {
+            f"val_moe_layer_2_{name}" for name in expected
+        }
+        for name, value in expected.items():
+            torch.testing.assert_close(
+                actual=trainer.callback_metrics[f"val_moe_layer_2_{name}"],
+                expected=torch.tensor(data=value),
+            )
 
 
 @pytest.mark.parametrize(argnames="stage", argvalues=["train", "val", "test"])

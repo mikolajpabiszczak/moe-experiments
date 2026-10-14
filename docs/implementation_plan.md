@@ -589,11 +589,20 @@ failing tests, and surgical implementation following the project standards.
     top-k defaults and reject production soft training/evaluation explicitly
     until lifecycle integration is implemented.
   - Strict validation, JSON schema descriptions, and YAML round-trip tests.
-- [ ] **S10.6** SoftMoE metrics collection and MLflow logging.
+- [x] **S10.6** SoftMoE metrics collection and MLflow logging.
   - Track SoftMoE diagnostics per layer and epoch: mean active experts per token
     $\bar{K}_l = \frac{1}{T}\sum_t \sum_e \mathbb{I}(p_{t,e} > 0)$, distribution
     of learned $k_l$ across layers, router entropy, overflow count, and tokens dropped.
   - Log to SQLite-backed MLflow run artifacts with unit tests for metric reduction.
+  - Approved diagnostics-only boundary: explicit soft metric forwards and a
+    Lightning logging adapter, with production soft guards retained. Alpha
+    clock and soft-loss policy require separate lifecycle approval.
+    Active counts are pre-capacity sparse requests; entropy normalizes full
+    continuous gates; per-layer k is a token-weighted epoch mean.
+    Diagnostics use SQLite metric histories, not duplicate JSON artifacts.
+  - Verified: 135 related CPU regressions, four selected native MPS checks,
+    Ruff lint/format, ty and whitespace checks passed. CUDA unexecuted.
+    Review approved; no commit or experiment run.
 - [ ] **S10.7** Controlled comparison recipes and evaluation.
   - Define benchmark recipes (e.g. `softmoe4_k1-aa.yaml`, `softmoe4_learn_k-aa.yaml`)
     matching backbone, optimization, data, and seed settings of the approved S8.6

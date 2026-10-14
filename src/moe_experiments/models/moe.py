@@ -5,7 +5,7 @@ import torch
 from jaxtyping import Float, Int
 from torch import Tensor, nn
 
-from moe_experiments.metrics.routing import RoutingMetrics
+from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.experts import ExpertBank
 from moe_experiments.models.load_balancing import load_balancing_loss
 from moe_experiments.models.router import (
@@ -211,10 +211,79 @@ class MoEFFN(nn.Module):
             ValueError: If this FFN is discrete or tensor contracts
                 are invalid.
         """
+        output, _ = self._forward_soft(
+            x=x, k=k, alpha=alpha, with_metrics=False
+        )
+        return output
+
+    def forward_with_soft_metrics(
+        self,
+        x: Float[Tensor, "B L D"],
+        *,
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+    ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics]:
+        """Return soft-routed tokens and detached routing diagnostics.
+
+        Args:
+            x: Normalized tokens shaped (B, L, D).
+            k: Scalar budget in (0, E), matching token dtype/device.
+            alpha: Positive scalar temperature matching token dtype/device.
+
+        Returns:
+            Tokens shaped (B, L, D) and metrics from the same routing and
+            dispatch execution, without an auxiliary loss.
+
+        Raises:
+            ValueError: If the FFN is discrete or routing inputs are invalid.
+        """
+        output, metrics = self._forward_soft(
+            x=x, k=k, alpha=alpha, with_metrics=True
+        )
+        assert metrics is not None
+        return output, metrics
+
+    def _forward_soft(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        k: Float[Tensor, ""],
+        alpha: Float[Tensor, ""],
+        with_metrics: bool,
+    ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics | None]:
         if not isinstance(self.router, SoftTopKRouter):
             raise ValueError("Soft routing requires a soft router")
-        _, gates = self.router(x=x, k=k, alpha=alpha)
-        return self.forward_with_gates(x=x, gates=gates, k=k)
+        continuous, gates = self.router(x=x, k=k, alpha=alpha)
+        output, capacity, overflow, dropped = self._forward_gates(
+            x=x, gates=gates, k=k, with_metrics=with_metrics
+        )
+        if not with_metrics:
+            return output, None
+        assert overflow is not None
+        assert dropped is not None
+        probabilities = continuous.detach()
+        probabilities = probabilities / probabilities.sum(
+            dim=-1, keepdim=True
+        )  # (B, L, E), normalized before thresholding or capacity
+        # A zero gate contributes zero without evaluating log(0).
+        log_probabilities = torch.where(
+            condition=probabilities > 0, input=probabilities, other=1.0
+        ).log()
+        metrics = SoftRoutingMetrics(
+            mean_active_experts=(gates.detach() > 0)
+            .to(dtype=x.dtype)
+            .sum(dim=-1)
+            .mean(),
+            k=k.detach().clone(),
+            router_entropy=-(probabilities * log_probabilities)
+            .sum(dim=-1)
+            .mean(),
+            tokens_dropped=dropped,
+            capacity_overflow=overflow,
+            token_count=x.shape[0] * x.shape[1],
+            capacity=capacity,
+        )
+        return output, metrics
 
     def _dispatch(
         self,
@@ -274,6 +343,24 @@ class MoEFFN(nn.Module):
         Raises:
             ValueError: If shapes, values, dtypes or devices are incompatible.
         """
+        output, _, _, _ = self._forward_gates(
+            x=x, gates=gates, k=k, with_metrics=False
+        )
+        return output
+
+    def _forward_gates(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        gates: Float[Tensor, "B L E"],
+        k: Float[Tensor, ""],
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"],
+        int,
+        Int[Tensor, _EXPERT_SHAPE] | None,
+        Int[Tensor, ""] | None,
+    ]:
         if (
             x.ndim != 3
             or x.numel() == 0
@@ -301,7 +388,7 @@ class MoEFFN(nn.Module):
             raise ValueError("Gates or budget contain invalid values")
         flat_gates = gates.reshape(shape=(-1, len(self.experts)))  # (T, E)
         positions, indices = (flat_gates != 0).nonzero(as_tuple=True)
-        output, _, _, _ = self._dispatch_assignments(
+        return self._dispatch_assignments(
             x=x,
             token_indices=positions,
             expert_indices=indices,
@@ -312,9 +399,8 @@ class MoEFFN(nn.Module):
                 / len(self.experts)
                 * self.capacity_factor
             ),
-            with_metrics=False,
+            with_metrics=with_metrics,
         )
-        return output
 
     def _dispatch_assignments(
         self,

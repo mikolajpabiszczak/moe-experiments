@@ -137,8 +137,15 @@ def test_soft_routing_reference_gradients_and_reload(
             layer=block.ffn, x=normalized, gates=gates, capacity=capacity
         )
     expected = reference.head(input=reference.norm(input=tokens)[:, 0])
-    actual = model.forward_with_soft_routing(x=images, alpha=alpha)
+    actual, metrics = model.forward_with_soft_metrics(x=images, alpha=alpha)
     assert actual.shape == (2, 5)
+    assert set(metrics) == {0, 1, 2}
+    for index, capacity in enumerate((2, 2, 3)):
+        assert metrics[index].capacity == capacity
+        assert metrics[index].token_count == 10
+        torch.testing.assert_close(
+            actual=metrics[index].k, expected=budgets[index].detach()
+        )
     torch.testing.assert_close(actual=actual, expected=expected)
     actual.square().sum().backward()
     expected.square().sum().backward()

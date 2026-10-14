@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import Literal, override
 
+import torch
 from jaxtyping import Float
 from lightning.pytorch import LightningModule
 from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
@@ -8,7 +9,7 @@ from torch import Tensor
 from torch.optim import AdamW
 from torchmetrics.classification import MulticlassAccuracy
 
-from moe_experiments.metrics.routing import RoutingMetrics
+from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
@@ -158,17 +159,69 @@ class ClassificationModule(LightningModule):
                 counts[f"capacity_overflow_expert_{expert}"] = (
                     metrics.capacity_overflow[expert]  # scalar
                 )
-            for values, reduction in ((means, "mean"), (counts, "sum")):
-                for name, value in values.items():
-                    self.log(
-                        name=f"{stage}_moe_layer_{layer}_{name}",
-                        # Lightning reductions require floating-point counts.
-                        value=value.to(dtype=metrics.router_entropy.dtype),
-                        on_step=False,
-                        on_epoch=True,
-                        reduce_fx=reduction,
-                        batch_size=metrics.token_count,
-                    )
+            self._log_layer_values(
+                stage=stage,
+                layer=layer,
+                means=means,
+                counts=counts,
+                token_count=metrics.token_count,
+                dtype=metrics.router_entropy.dtype,
+            )
+
+    def log_soft_routing_metrics(
+        self,
+        *,
+        stage: Literal["train", "val", "test"],
+        layer_metrics: dict[int, SoftRoutingMetrics],
+    ) -> None:
+        """Log supplied soft diagnostics within a Lightning step or hook.
+
+        Args:
+            stage: Independent training, validation or test metric namespace.
+            layer_metrics: Detached diagnostics keyed by original block index.
+                Means are token-weighted; rejection counts are summed.
+        """
+        for layer, metrics in layer_metrics.items():
+            means = {
+                "mean_active_experts": metrics.mean_active_experts,
+                "k": metrics.k,
+                "router_entropy": metrics.router_entropy,
+            }
+            counts = {"tokens_dropped": metrics.tokens_dropped}
+            for expert in range(metrics.capacity_overflow.numel()):
+                counts[f"capacity_overflow_expert_{expert}"] = (
+                    metrics.capacity_overflow[expert]
+                )
+            self._log_layer_values(
+                stage=stage,
+                layer=layer,
+                means=means,
+                counts=counts,
+                token_count=metrics.token_count,
+                dtype=metrics.router_entropy.dtype,
+            )
+
+    def _log_layer_values(
+        self,
+        *,
+        stage: Literal["train", "val", "test"],
+        layer: int,
+        means: dict[str, Tensor],
+        counts: dict[str, Tensor],
+        token_count: int,
+        dtype: torch.dtype,
+    ) -> None:
+        for values, reduction in ((means, "mean"), (counts, "sum")):
+            for name, value in values.items():
+                self.log(
+                    name=f"{stage}_moe_layer_{layer}_{name}",
+                    # Lightning reductions require floating-point counts.
+                    value=value.to(dtype=dtype),
+                    on_step=False,
+                    on_epoch=True,
+                    reduce_fx=reduction,
+                    batch_size=token_count,
+                )
 
     def _step(
         self,

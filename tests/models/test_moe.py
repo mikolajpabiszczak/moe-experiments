@@ -12,6 +12,144 @@ from moe_experiments.models.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 
 
+def test_soft_metrics_continuous_entropy_and_capacity(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=17)
+    router = SoftTopKRouter(
+        d_model=4, num_experts=3, tau=0.5, hard_threshold_coeff=1.0
+    )
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=0.5,
+        soft_router=router,
+    ).to(device=device)
+    # Controlled real projection produces continuous gates summing to k=1.
+    continuous = torch.tensor(
+        data=[
+            [
+                [0.6, 0.3, 0.1],
+                [0.2, 0.7, 0.1],
+                [0.4, 0.35, 0.25],
+                [0.4, 0.35, 0.25],
+            ]
+        ],
+        device=device,
+    )
+    with torch.no_grad():
+        router.proj.bias.zero_()
+        router.proj.weight.copy_(
+            other=torch.where(
+                condition=continuous[0] > 0.5,
+                input=-(2 * (1 - continuous[0])).log(),
+                other=(continuous[0] * 2).log(),
+            ).transpose(dim0=0, dim1=1)
+        )
+    x = torch.eye(n=4, device=device).unsqueeze(dim=0).requires_grad_()
+    k = torch.tensor(data=1.0, device=device, requires_grad=True)
+    alpha = torch.tensor(data=1.0, device=device, requires_grad=True)
+    sparse = torch.zeros_like(input=continuous)
+    sparse[0, 0, 0], sparse[0, 1, 1] = 0.6, 0.7
+    sparse[0, 2:, 0] = 0.4
+    expected = sparse_reference(layer=layer, x=x, gates=sparse, capacity=1)
+    output, metrics = layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    assert output.shape == x.shape
+    torch.testing.assert_close(actual=output, expected=expected)
+    # Regression: sparse/retained gates erase entropy carried by other experts.
+    torch.testing.assert_close(
+        actual=metrics.router_entropy,
+        expected=-(continuous * continuous.log()).sum(dim=-1).mean(),
+    )
+    assert metrics.capacity == 1
+    assert metrics.token_count == 4
+    assert metrics.tokens_dropped.item() == 2
+    assert metrics.capacity_overflow.tolist() == [2, 0, 0]
+    assert metrics.mean_active_experts.item() == 1.0
+    assert metrics.k.item() == 1.0
+    for value in (
+        metrics.mean_active_experts,
+        metrics.k,
+        metrics.router_entropy,
+        metrics.tokens_dropped,
+        metrics.capacity_overflow,
+    ):
+        assert not value.requires_grad
+        assert value.device == x.device
+    assert metrics.tokens_dropped.dtype == torch.int64
+    assert metrics.capacity_overflow.dtype == torch.int64
+    # Entropy uses normalized full gates even when their mass is not one.
+    with torch.no_grad():
+        k.fill_(value=1.5)
+    full, sparse_gates = router(x=x[:, :2], k=k, alpha=alpha)
+    _, current = layer.forward_with_soft_metrics(x=x[:, :2], k=k, alpha=alpha)
+    probabilities = full / full.sum(dim=-1, keepdim=True)
+    torch.testing.assert_close(
+        actual=current.router_entropy,
+        expected=-(probabilities * probabilities.log()).sum(dim=-1).mean(),
+    )
+    torch.testing.assert_close(
+        actual=current.mean_active_experts,
+        expected=(sparse_gates > 0).float().sum(dim=-1).mean(),
+    )
+    assert current.token_count == 2
+    assert current.k.item() == 1.5
+    assert metrics.token_count == 4
+    assert metrics.k.item() == 1.0
+
+
+def test_soft_metrics_preserve_dropout_and_task_gradients(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=7)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.5,
+        capacity_factor=0.7,
+        soft_router=SoftTopKRouter(
+            d_model=4, num_experts=3, tau=0.0, hard_threshold_coeff=2.0
+        ),
+    ).to(device=device)
+    reference = deepcopy(x=layer)
+    x = torch.randn(size=(1, 4, 4), device=device, requires_grad=True)
+    k = torch.tensor(data=1.2, device=device, requires_grad=True)
+    alpha = torch.tensor(data=0.9, device=device, requires_grad=True)
+    rx, rk, ra = [
+        value.detach().clone().requires_grad_() for value in (x, k, alpha)
+    ]
+    calls: list[None] = []
+    handle = layer.router.register_forward_hook(
+        hook=lambda *_: calls.append(None)
+    )
+    torch.manual_seed(seed=24)
+    actual, _ = layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    handle.remove()
+    assert len(calls) == 1
+    actual_next = torch.rand(size=(4,), device=device)
+    torch.manual_seed(seed=24)
+    expected = reference.forward_with_soft_routing(x=rx, k=rk, alpha=ra)
+    expected_next = torch.rand(size=(4,), device=device)
+    assert actual.shape == x.shape
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(actual=actual_next, expected=expected_next)
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    for value, other in zip(
+        (x, k, alpha, *layer.parameters()),
+        (rx, rk, ra, *reference.parameters()),
+        strict=True,
+    ):
+        if other.grad is None:
+            assert value.grad is None
+        else:
+            assert value.grad is not None
+            torch.testing.assert_close(actual=value.grad, expected=other.grad)
+
+
 def sparse_reference(
     *, layer: MoEFFN, x: Tensor, gates: Tensor, capacity: int
 ) -> Tensor:

@@ -321,7 +321,39 @@ scalar tensor `k`; each layer passes the same budget to its router and
 supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
 reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
 Dense/discrete models retain their interfaces, initialization and checkpoint
-keys. Soft loss, metrics, recipes and production lifecycle remain deferred.
+keys. Soft loss, recipes and production lifecycle remain deferred.
+
+### Soft routing diagnostics (S10.6 contract)
+
+`forward_with_soft_metrics(x, *, k, alpha)` on MoEFFN and TransformerBlock
+returns tokens and a frozen `SoftRoutingMetrics`. ViT exposes
+`forward_with_soft_metrics(x, *, alpha)`, returning logits and diagnostics
+keyed by zero-based block index. Metrics and ordinary soft forwards share
+router, capacity dispatch and backbone execution; there is no second routing
+pass or cached diagnostic state. Diagnostic tensors are detached and remain
+on the input device; logits and task gradients are unchanged.
+
+| Field | Definition | Epoch aggregation |
+| --- | --- | --- |
+| `mean_active_experts` | Mean positive sparse gates/token after thresholding, before capacity | Token-weighted mean |
+| `k` | Continuous layer budget used by this forward | Token-weighted mean |
+| `router_entropy` | Mean natural-log entropy of full continuous gates normalized across experts, before thresholding/capacity; zero terms contribute zero | Token-weighted mean |
+| `tokens_dropped` | Int64 tokens retaining no assignment | Sum |
+| `capacity_overflow` | Int64 rejected assignments per expert `(E,)` | Sum |
+| `token_count`, `capacity` | Python ints T=B*L (including CLS) and actual per-expert capacity | Not logged |
+
+Continuous budgets, observed active counts and retained counts are distinct.
+Soft diagnostics contain no auxiliary loss. Layer-wise epoch `k` means
+describe allocation, not epoch-end snapshots or FLOPs.
+
+`ClassificationModule.log_soft_routing_metrics(*, stage, layer_metrics)`
+is an explicit adapter called inside an attached Lightning step/hook.
+Lightning owns token-weighted reduction, sums and independent stage/epoch
+reset. Names follow `{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}`
+for overflow vectors. Values persist as SQLite-backed MLflow metric histories;
+no duplicate JSON diagnostic artifact is produced.
+Automatic classification steps and production soft guards remain unchanged:
+this interface does not establish a temperature clock or soft-loss policy.
 
 ### Soft routing configuration (S10.5 contract)
 
@@ -345,8 +377,7 @@ Production train and evaluation commands explicitly reject soft_moe rather
 than silently constructing top-k models. Training rejects immediately after
 loading configuration, before side effects. Evaluation rejects after loading
 the source resolved configuration, before retrieving checkpoints, inference,
-or reserving test evaluation. Production soft forwarding, scheduling, loss,
-metrics and recipes remain deferred.
+or reserving test evaluation. Production soft forwarding, scheduling, loss and recipes remain deferred.
 
 ### Load-balancing loss and forward interfaces
 
