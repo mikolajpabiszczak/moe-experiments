@@ -2358,6 +2358,50 @@ for recipe provenance and baseline-count wording only.
   with Typer's standard exit status 2, never starting work; `--help` exits 0.
   No dependencies, recipes, numerical behavior or artifact conventions change.
 
+### 2026-10-16 · Implementation · Preliminary MPS performance review
+- **Context:** Read-only review at `0a73b6f`, followed by documentation-only
+  recording in [Phase 11](docs/implementation_plan.md#phase-11-performance-investigation-and-optimization).
+  The worktree had an untracked docker-compose.yaml; tracked code was unchanged.
+  No MLflow run, dataset access, checkpoint evaluation or optimizer update.
+- **Observation:** Preliminary MPS float32 FFN forward/backward medians were
+  5.48 ms for dense; 9.90 ms for four-expert top-1 without auxiliary loss or
+  diagnostics; 11.09 ms with auxiliary loss; and 15.50 ms with auxiliary loss
+  and diagnostics. Four-expert top-2 with auxiliary loss/diagnostics took
+  25.96 ms. Soft four-expert k=1.25 took 17.81 ms without diagnostics and
+  25.65 ms with diagnostics. These exclude attention, data loading, optimizer
+  updates, Lightning logging and MLflow; they are not full-training throughput
+  or measured optimization gains.
+- **Evidence / reasoning:** The existing environment reported Python 3.14.3,
+  torch 2.14.1 and available MPS, with CUDA unavailable. Synthetic inputs used
+  seed 67, shape (128, 65, 192), hidden width 768, dropout 0, capacity factor
+  1.25 and warning-only deterministic algorithms. Soft routing used tau=1.0,
+  hard_threshold_coeff=1.25, alpha=1.0 and differentiable scalar k=1.25.
+  Each path used two warmups and three timed repetitions, synchronizing MPS
+  before and after forward/backward and clearing gradients between repetitions.
+  The objective was mean squared FFN output, plus 0.01 times the auxiliary
+  loss where enabled; no parameters were updated.
+  Separate operator counting on six-layer metric forwards with synthetic
+  (2, 3, 32, 32) images observed six scalar reads, 24 nonzero extractions and
+  24 index_add calls for discrete four-expert routing. Learned soft k=1.25
+  observed 74 scalar reads, 30 nonzero extractions and 24 index_add calls.
+  Counts describe those forwards, not timing attribution or supported contracts.
+  Code inspection found duplicated routing-statistic reductions, repeated
+  scalar validation/capacity reads and per-expert out-of-place accumulation.
+  At production batch dimensions, each float32 token-output buffer is about
+  6.1 MiB. All shipped recipes select zero workers, but data-wait/AutoAugment
+  time was not measured. MPS nondeterministic indexing warnings remained visible.
+- **Consequence:** Investigate shared diagnostic computation, fewer scalar
+  synchronizations, dispatch allocation/scanning and loader concurrency as
+  separate measured candidates. Preserve public validation, including the
+  existing MPS invalid-index safeguard, and differentiable budget paths.
+  Repeat with representative routing states, temperatures and end-to-end
+  workloads before prioritizing or claiming gains. Small sequential timing
+  samples without a load/thermal study do not establish robust speedup ratios.
+  Equal-width top-1 routing has roughly dense expert FFN arithmetic before
+  dropping; top-2 roughly doubles it, so sparse parameter selection alone is
+  not evidence of faster execution. Phase 11 authorizes no implementation,
+  recipe changes or comparison runs.
+
 ### 2026-10-17 · Implementation · Main-agent stages with independent review
 - **Context:** Approved documentation-only revision of the agent workflow.
 - **Observation:** The main agent now writes tests and implementation in
