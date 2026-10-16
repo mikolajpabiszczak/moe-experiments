@@ -2333,3 +2333,27 @@ for recipe provenance and baseline-count wording only.
   These remain instruction-level safeguards, not tool-enforced restrictions.
   For this documentation correction only, the owner explicitly authorized
   edits on `main`; that exception does not apply to future implementation.
+
+### 2026-10-16 · Implementation · Central package CLI, separate Task orchestration
+- **Context:** Approved unnumbered CLI maintenance on `refactor/central-cli`:
+  contract `cb21dbf`, test migration `0c0fd58`, implementation `52ab178`.
+- **Observation:** One Typer application exposes `data download`, `data verify`,
+  `data split`, `train` and `evaluate` through `moe-experiments` and
+  `python -m moe_experiments`. It registers existing command functions directly;
+  implementation modules no longer own standalone CLIs. Task calls the package
+  interface while retaining defaults, dependencies and freshness checks.
+- **Evidence / reasoning:** The existing affected CLI/Task baseline passes
+  before migration (99 tests). A separate test-only stage migrates existing
+  behavioral assertions and adds entry-point, help and parser no-work checks.
+  The separate implementation stage passes all 116 affected tests, including
+  real synthetic-data training/checkpoint/MLflow integration, read-only
+  evaluation output resolution and once-only reservation guards. Implementation
+  signatures and bodies are unchanged; Ruff lint/format, ty and whitespace
+  checks pass. Red is waived for behavior-preserving maintenance; intermediate
+  missing-entry-point failures are not treated as behavioral red evidence.
+- **Consequence:** Callers no longer depend on implementation-module paths.
+  Direct commands still require explicit paths/settings and do not inherit
+  Task's preparation dependencies or defaults. Task tracks CLI composition in
+  data-stage freshness inputs. Root invocation without arguments shows help
+  with Typer's standard exit status 2, never starting work; `--help` exits 0.
+  No dependencies, recipes, numerical behavior or artifact conventions change.
