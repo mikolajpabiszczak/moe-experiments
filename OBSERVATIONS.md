@@ -2292,3 +2292,25 @@ for recipe provenance and baseline-count wording only.
   tensor-value reads or gradient changes. Finiteness remains caller-specific:
   dispatch checks gates and budget, while soft top-k checks logits, budget and
   temperature. Python settings validation stays separate.
+
+### 2026-10-16 · Implementation · Auditable agent stages on phase branches
+- **Context:** Approved documentation-only maintenance of the agent workflow.
+- **Observation:** Plan approval authorizes separate stage commits on a
+  Conventional Commit-style phase branch. A test-only subagent establishes red;
+  a separate implementation subagent establishes green without editing tests.
+  The parent owns Git operations and documentation. Review approval still gates
+  step completion and now authorizes an ordinary push of the reviewed branch.
+  Only the user opens and merges MRs; several approved steps may share one MR.
+- **Evidence / reasoning:** Separate test and implementation commits make
+  changes to acceptance criteria visible. Approved test corrections remain
+  separate commits, with verification evidence and rationale in commit bodies.
+  This replaces the former user-only commit policy and one-commit-per-step
+  rule without removing Plan or Review gates. The existing type-check hook can
+  block tests for nonexistent APIs, so a minimal interface scaffold needs
+  separate approval and a separate commit rather than a hook bypass.
+- **Consequence:** New phases start from verified, fetched remote `main`;
+  continuations keep their phase branch. Agents do not rewrite history, touch
+  unrelated work, open MRs or merge them. The user squash-merges, leaving the
+  intermediate audit trail in the MR rather than `main`. Role restrictions
+  guide subagents but are not filesystem isolation; the parent inspects stage
+  diffs. Documentation-only work skips red and does not require subagents.

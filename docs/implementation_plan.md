@@ -1,11 +1,13 @@
 # Implementation plan
 
 Ordered list of implementation steps. Every step follows the step protocol in
-[AGENTS.md](../AGENTS.md): Plan gate → Implement → Verify → Review gate → the
-user commits. One step = one concept = one commit.
+[AGENTS.md](../AGENTS.md): Plan gate → separately committed implementation
+stages → Verify → Review gate → finalize and push. One step = one concept,
+recorded in separate stage commits; an implementation phase may contain several
+steps on one branch and in one user-managed MR.
 
 Status: `[ ]` not yet complete · `[x]` done (marked only after verification
-passes and the user approves the review, before the user commits).
+passes and the user approves the review, then committed as completion bookkeeping).
 Steps labelled skipped or deferred remain unchecked; neither status means done.
 
 Open decisions are listed under the step where they will be raised at the Plan

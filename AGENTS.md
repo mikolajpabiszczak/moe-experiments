@@ -53,8 +53,12 @@ they answer (use your question tool if one is available).
    source per test family, which existing tests can be reused, and any
    expensive fixtures or dependency substitutes.
 
-   Ask the user to approve. Make no file changes before approval.
+   Specify the phase branch, stage ownership and any reason to skip red.
+   Ask for approval before edits; approval authorizes scoped stage commits,
+   not acceptance of the completed step.
 2. **Implement.** Change only what was approved (see "Change discipline").
+   Follow "Git and MR workflow" and "Red/green stages"; commit each stage
+   separately before starting the next.
 3. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
    output.
 4. **Review (gate).** Present the review summary (see "Review summary") and ask
@@ -62,12 +66,14 @@ they answer (use your question tool if one is available).
    ask again. Mark a numbered step as done in `docs/implementation_plan.md`
    only after verification passes and the user approves the review; this
    status update is part of the step.
-5. **Commit (user only).** Follow the git restrictions in "Never do". Suggest
-   a commit message, then wait until the user confirms the commit before
-   starting the next step's Plan gate.
+5. **Finalize and push.** After Review approval, commit any approved completion
+   bookkeeping separately, then push the reviewed phase branch. Do not include
+   unreviewed changes. Report the commits and push result before starting the
+   next step's Plan gate.
 
-**One step = one concept = one commit.** If a step turns out bigger than
-planned, stop, propose a split and go back to the Plan gate.
+**One step = one concept, with separate stage commits.** Several approved steps
+may share one phase branch and MR. If a step grows beyond its plan, stop,
+propose a split and return to the Plan gate.
 
 **Also stop and ask when:** verification fails for reasons outside the step's
 scope; the design document is ambiguous or seems wrong; a new dependency, a
@@ -75,6 +81,71 @@ dataset download or a run longer than a smoke test would be needed.
 
 Later approved specification revisions supersede earlier proposals.
 The plan and observations log never override the specification.
+
+## Git and MR workflow
+
+All changes reach `main` through a user-opened, user-squash-merged MR (a pull
+request on GitHub). Only the parent mutates Git, using the operations below.
+
+- **Preflight:** inspect branch, worktree and index. Preserve unrelated changes
+  and untracked files. Stop on overlapping changes, uncertain branch ownership,
+  someone else's staged work, or switching that would disturb existing work.
+- **New phase, after Plan approval:** fetch the configured remote; safely switch
+  to local `main` and fast-forward it to remote `main`. Verify equality before
+  creating `<type>/<short-kebab-case-description>` using a Conventional Commit
+  type, such as `feat/router-capacity` or `perf/expert-dispatch`. Stop on fetch
+  failure, an ambiguous remote, unpublished local `main` commits or divergence.
+- **Continuation:** verify and reuse the approved phase branch, not a fresh
+  branch per step. If integration with remote changes is needed, stop and ask
+  the user to handle it; do not restart from `main` or integrate automatically.
+- **Stage and commit:** stage explicit in-scope paths only, never `git add .`
+  or `git add -A`. Inspect each staged diff for ownership, scope and unintended
+  changes. Keep hooks enabled; inspect hook edits and rerun relevant checks
+  before restaging. If hooks cannot pass within the stage, stop and ask.
+- **Audit:** use meaningful `type(scope): summary` commit subjects. Bodies record
+  step, stage, change rationale, verification commands and outcomes: intended
+  failing assertion and observed failure for red, passing checks for green,
+  and reasons plus user approval for test corrections. The reviewed branch tip
+  must pass required checks even though intermediate commits may be red.
+- **Push after Review approval:** push only the reviewed phase branch to the
+  verified remote, explicitly setting its upstream on first push. Stop and
+  report a rejection; never force-push or push `main`, all branches, tags or
+  deletions.
+- **Forbidden:** committing on `main`, opening/merging MRs, amending/rebasing/
+  squashing commits, resetting/restoring work, stashing, deleting branches,
+  changing tags or automatic version/commit tools such as `cz bump`. The only
+  allowed merge is the new-phase fast-forward of local `main`.
+
+## Red/green stages
+
+The parent owns approval, documentation, verification and commits. Use separate,
+sequential test and implementation subagents; neither may delegate further.
+Give both the approved contract, interfaces, acceptance criteria and editable
+paths. If unavailable, stop and ask. Roles are not filesystem isolation: the
+parent must check each stage's diff and evidence before committing.
+
+1. **Red, test-only subagent:** edit only approved tests/fixtures, not
+   implementation, contracts or tool configuration. Run focused tests against
+   pre-implementation code to demonstrate the intended behavioral failure, not
+   an import/setup failure. Commit this test stage before green.
+2. **Green, implementation subagent:** implement without editing tests, fixtures,
+   expected values, test configuration or contracts, or weakening checks. Run
+   focused tests, then required step checks; commit separately before Review.
+3. **Test correction:** stop for user approval of the evidence and proposed
+   correction. First checkpoint any implementation changes separately, recording
+   incomplete/failing verification honestly. Only the test subagent edits the
+   tests, in a separate commit; further implementation returns to the
+   implementation subagent in another commit. Rerun checks and repeat Review.
+
+If a missing API blocks meaningful red tests or passing hooks, seek approval for
+a minimal interface scaffold: the implementation subagent creates it in a
+separate commit before red, without implementing the behavior under test.
+
+Skip red only with a reason in the approved plan. Behavior-preserving maintenance
+uses existing tests before/after; docs-only work needs no artificial tests or
+subagents. Approved test-only maintenance uses the test subagent without an
+invented failure or green stage. The parent commits documentation/bookkeeping
+separately, including approved contracts before implementation. No empty commits.
 
 ## Change discipline
 
@@ -97,11 +168,7 @@ The test: every changed line must trace back to the approved mini-plan.
 
 ## Never do
 
-- Run git commands that change repository state (`add`, `commit`, `push`,
-  `pull`, `merge`, `rebase`, `reset`, `restore`, `checkout`, `switch`, `stash`,
-  `tag`, creating or deleting branches), or tools that commit or tag (e.g.
-  `cz bump`). Read-only commands such as `git status`, `git diff` and
-  `git log` are fine.
+- Mutate Git outside "Git and MR workflow".
 - Edit `uv.lock` by hand or install packages with `pip`. Use `uv` (see
   "Dependencies").
 - Add datasets, model checkpoints, MLflow run data or other large binary files
@@ -346,7 +413,8 @@ are listed in [the specification](docs/experiment_spec.md#verification-requireme
 ### Changes and verification
 
 - For behavior changes and bug fixes, write a focused regression test and
-  demonstrate the relevant failure before implementing. An import or setup
+  demonstrate the relevant failure before implementing, using the separate
+  subagents and commits in "Red/green stages". An import or setup
   failure alone does not prove that a test detects the intended bug.
   Bug regressions include a short comment explaining the bug.
 - Behavior-preserving maintenance uses relevant existing tests before and
@@ -435,9 +503,10 @@ At the Review gate, present these parts in this order, then ask for approval:
 6. **Noticed, not changed:** unrelated problems found along the way.
 7. **OBSERVATIONS.md:** entries added in this step, if any (see "Observations
    log").
-8. **Commit message:** a suggestion in Conventional Commits format,
-   `type(scope): summary` (e.g. `feat(models): add dense FFN`), as checked by
-   commitizen.
+8. **Commit audit:** branch name, stage commit hashes and Conventional Commit
+   subjects in order, including any scaffold, incomplete checkpoint or test
+   correction. Explain any omitted red stage. Suggest the message for any
+   post-approval bookkeeping commit; report the push result after approval.
 
 ## Observations log
 
