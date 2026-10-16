@@ -25,7 +25,8 @@ def test_default_lists_available_targets(tmp_path: Path) -> None:
     assert "data:download:" in output
     assert "data:verify:" in output
     assert "train:" in output
-    assert "moe_experiments.training.entrypoint" not in output
+    assert "uv run moe-experiments" not in output
+    assert not list(tmp_path.iterdir())
 
 
 def test_check_runs_nonmutating_quality_commands(tmp_path: Path) -> None:

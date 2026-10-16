@@ -20,6 +20,7 @@ from torchvision.datasets import FakeData
 from torchvision.transforms import functional as F
 from typer.testing import CliRunner
 
+from moe_experiments.cli import app
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.router import SoftTopKRouter
@@ -149,7 +150,7 @@ def test_output_resolution_precedence_and_missing_original(
     del arguments[position : position + 2]
     arguments[arguments.index("--repository") + 1] = str(object=repository)
     resolved = CliRunner().invoke(
-        app=evaluation.app, args=[*arguments, "--resolve-output"]
+        app=app, args=["evaluate", *arguments, "--resolve-output"]
     )
     assert resolved.exit_code == 0, resolved.output
     assert resolved.stdout.strip() == str(object=original.parent / "test.json")
@@ -198,7 +199,7 @@ def test_outside_inferred_output_fails_without_reservation(
     arguments[arguments.index("--repository") + 1] = str(
         object=tmp_path / "moved repository"
     )
-    result = CliRunner().invoke(app=evaluation.app, args=arguments)
+    result = CliRunner().invoke(app=app, args=["evaluate", *arguments])
     assert result.exit_code != 0
     assert isinstance(result.exception, ValueError)
     assert "explicit" in str(object=result.exception)
@@ -212,7 +213,6 @@ def test_inferred_dangling_symlink_fails_without_reservation(
     source: SourceRun,
 ) -> None:
     # Regression: canonicalization hid an existing dangling output symlink.
-    evaluation = import_module(name="moe_experiments.training.evaluate")
     repository = source.checkpoint.parent.parent
     models = repository / "models"
     models.mkdir()
@@ -239,7 +239,7 @@ def test_inferred_dangling_symlink_fails_without_reservation(
     position = arguments.index("--output")
     del arguments[position : position + 2]
     arguments[arguments.index("--repository") + 1] = str(object=repository)
-    result = CliRunner().invoke(app=evaluation.app, args=arguments)
+    result = CliRunner().invoke(app=app, args=["evaluate", *arguments])
     assert isinstance(result.exception, FileExistsError)
     assert destination.is_symlink()
     assert not target.exists()
@@ -520,7 +520,6 @@ def make_source(
 
 
 def invoke(*, source: SourceRun, device: torch.device) -> None:
-    app = import_module(name="moe_experiments.training.evaluate").app
     previous = torch.are_deterministic_algorithms_enabled()
     warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
     benchmark = torch.backends.cudnn.benchmark
@@ -531,7 +530,9 @@ def invoke(*, source: SourceRun, device: torch.device) -> None:
             ),
             loader_advisory(stage="test"),
         ):
-            result = CliRunner().invoke(app=app, args=source.arguments)
+            result = CliRunner().invoke(
+                app=app, args=["evaluate", *source.arguments]
+            )
         if result.exception is not None:
             raise result.exception
         assert result.exit_code == 0, result.output

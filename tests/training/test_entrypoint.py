@@ -18,11 +18,12 @@ from torch.nn import functional as F
 from torchvision.transforms import v2
 from typer.testing import CliRunner
 
+from moe_experiments.cli import app
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import create_split, save_split
 from moe_experiments.models.vit import ViT
-from moe_experiments.training.entrypoint import app, train
+from moe_experiments.training.entrypoint import train
 from moe_experiments.training.module import ClassificationModule
 from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
@@ -298,7 +299,7 @@ def invoke(
             ),
             loader_advisory(stage="train"),
         ):
-            result = CliRunner().invoke(app=app, args=arguments)
+            result = CliRunner().invoke(app=app, args=["train", *arguments])
     finally:
         torch.use_deterministic_algorithms(
             mode=previous_determinism, warn_only=previous_warn_only
@@ -1068,7 +1069,7 @@ def test_cli_rejects_inputs_before_tracking(
         config_path.write_text(
             data=yaml.safe_dump(data=values), encoding="utf-8"
         )
-    result = CliRunner().invoke(app=app, args=arguments)
+    result = CliRunner().invoke(app=app, args=["train", *arguments])
     assert result.exit_code != 0
     assert isinstance(result.exception, exception)
     if failure == "invalid_top_k":

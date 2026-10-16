@@ -11,8 +11,6 @@ from torchvision.datasets.utils import (
 
 from moe_experiments.config.loader import load_config
 
-app: typer.Typer = typer.Typer()
-
 
 def _invalid_files(*, root: Path) -> list[Path]:
     folder = root / CIFAR100.base_folder
@@ -73,7 +71,6 @@ def download_cifar100(*, root: Path) -> None:
     verify_cifar100(root=root)
 
 
-@app.command(name="download")
 def download_dataset(
     *,
     config: Annotated[Path, typer.Option(help="Experiment YAML recipe.")],
@@ -99,7 +96,6 @@ def download_dataset(
     download_cifar100(root=root)
 
 
-@app.command(name="verify")
 def verify_dataset(
     *,
     config: Annotated[Path, typer.Option(help="Experiment YAML recipe.")],
@@ -122,7 +118,3 @@ def verify_dataset(
     """
     load_config(path=config)
     verify_cifar100(root=root)
-
-
-if __name__ == "__main__":
-    app()

@@ -204,9 +204,9 @@ def test_cli_writes_partition_from_explicit_recipe(tmp_path: Path) -> None:
         args=[
             "uv",
             "run",
-            "python",
-            "-m",
-            "moe_experiments.data.split",
+            "moe-experiments",
+            "data",
+            "split",
             "--config",
             str(recipe),
             "--output",

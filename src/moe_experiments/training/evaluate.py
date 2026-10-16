@@ -29,8 +29,6 @@ from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import JsonValue, build_mlflow_logger
 
-app: typer.Typer = typer.Typer()
-
 
 class _TestSamples(Callback):
     def __init__(self) -> None:
@@ -221,7 +219,6 @@ def resolve_output(
     return destination
 
 
-@app.command()
 def evaluate(
     *,
     tracking_database: Annotated[
@@ -531,7 +528,3 @@ def evaluate(
         evaluation_id,
         run_id,
     )
-
-
-if __name__ == "__main__":
-    app()

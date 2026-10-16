@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+import yaml
+
 ROOT: Path = Path(__file__).resolve().parents[2]
 TASKFILE: Path = ROOT / "Taskfile.yml"
 
@@ -8,6 +10,10 @@ TASKFILE: Path = ROOT / "Taskfile.yml"
 def test_download_task_declares_explicit_paths_and_integrity_check(
     tmp_path: Path,
 ) -> None:
+    definition = yaml.safe_load(stream=TASKFILE.read_text(encoding="utf-8"))
+    download = definition["tasks"]["data:download"]
+    assert "src/moe_experiments/cli.py" in download["sources"]
+    assert "uv run moe-experiments data verify" in download["status"][0]
     config = tmp_path / "recipe with spaces.yaml"
     config.write_text(data="name: smoke\nseed: 1\n", encoding="utf-8")
     root = tmp_path / "dataset root"
@@ -29,7 +35,7 @@ def test_download_task_declares_explicit_paths_and_integrity_check(
 
     assert result.returncode == 0, result.stderr
     output = result.stdout + result.stderr
-    assert "moe_experiments.data.download download" in output
+    assert "uv run moe-experiments data download" in output
     assert f'--config "{config}"' in output
     assert f'--root "{root}"' in output
     assert not root.exists()

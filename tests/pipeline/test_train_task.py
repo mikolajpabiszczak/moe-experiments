@@ -99,11 +99,12 @@ def test_train_task_declares_inputs_output_and_safe_dependencies(
     )
     assert result.returncode == 0, result.stderr
     output = result.stdout + result.stderr
-    assert "moe_experiments.training.entrypoint" in output
+    assert "uv run moe-experiments train" in output
     assert f'--config "{config}"' in output
     assert f'--checkpoint "{tmp_path / "final.ckpt"}"' in output
-    assert "download download" not in output
-    assert "download verify" in output
+    assert "uv run moe-experiments data download" not in output
+    assert "uv run moe-experiments data verify" in output
+    assert "uv run moe-experiments data split" in output
 
 
 def test_train_task_missing_dataset_fails_without_checkpoint(

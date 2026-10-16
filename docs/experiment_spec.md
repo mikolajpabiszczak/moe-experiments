@@ -569,6 +569,35 @@ Independent run-seeded loader generators advance; workers use Lightning rank-0
 seeding. Main-process augmentation needs caller seeding; DataModule does not
 reset global RNGs or automatically download/split/evaluate.
 
+## Package command-line interface
+
+`moe-experiments` is the package's Typer console entry point.
+`python -m moe_experiments` invokes the same application. The root application
+registers existing command functions directly; implementation modules are not
+standalone CLIs and do not register their own applications.
+
+| Command | Purpose |
+| --- | --- |
+| `moe-experiments data download` | Validate the recipe and prepare its dataset. |
+| `moe-experiments data verify` | Validate the recipe and verify prepared data without downloading. |
+| `moe-experiments data split` | Write train/validation indices from the recipe. |
+| `moe-experiments train` | Fit using prepared data, an existing split and explicit outputs/tracking paths. |
+| `moe-experiments evaluate` | Evaluate a successful run's selected checkpoint, or resolve its output read-only with `--resolve-output`. |
+
+Root invocation without arguments displays help and never starts work.
+Root/subapp/command `--help` displays the corresponding interface; invalid
+commands and missing required options fail without starting an experiment.
+Existing command options and required arguments remain unchanged. Numerical
+settings come only from YAML; direct CLI paths resolve from the caller's working
+directory, without Task defaults or implicit preparation dependencies.
+
+Task invokes this package interface and retains orchestration, defaults,
+dependency edges and freshness checks. Development commands and `tracking:ui`
+remain Task targets, not package subcommands. In particular, direct `train`
+does not download, verify as a separate stage or generate a split; its existing
+prepared-data validation remains required. Evaluation output resolution writes
+only the destination path to stdout, without reservation or inference.
+
 ## Dense training
 
 [ClassificationModule](../src/moe_experiments/training/module.py) wraps an
@@ -616,7 +645,8 @@ base rates/config before optimizer/scheduler state; CLI resume is unsupported.
 
 ### Execution and reproducibility
 
-The [training CLI](../src/moe_experiments/training/entrypoint.py) requires config,
+The `moe-experiments train`
+[command](../src/moe_experiments/training/entrypoint.py) requires config,
 root, split, checkpoint, tracking database/artifact root, experiment and repository.
 Validate settings, prepared data/split, device and output before tracking;
 seed before model initialization/iteration. Use configured precision/budget/
@@ -675,7 +705,8 @@ weights. Retrieve by run ID/path; failed-run artifacts do not prove success.
 
 ### Final test evaluation
 
-The [evaluation CLI](../src/moe_experiments/training/evaluate.py) requires tracking
+The `moe-experiments evaluate`
+[command](../src/moe_experiments/training/evaluate.py) requires tracking
 database, run ID, checkpoint artifact, root and repository. Output precedence:
 `--output` > `--dir` + `test.json` > `test.json` beside the original callback
 `best_model_path`. Infer from the selected artifact, not recipe/download location.
@@ -709,7 +740,8 @@ bytes/status/metrics. Agents test synthetic inputs, not official test data.
 
 ### Pipeline and local artifacts
 
-[Taskfile.yml](../Taskfile.yml) uses explicit dependencies and checksum
+[Taskfile.yml](../Taskfile.yml) invokes `moe-experiments` commands rather than
+implementation modules. It uses explicit dependencies and checksum
 `sources`/`generates` over recipe/code/toolchain inputs. Edges establish
 ordering; dependencies may run concurrently. Freshness is not provenance.
 

@@ -152,6 +152,9 @@ def test_evaluate_task_declares_explicit_inputs_and_no_unsafe_dependencies(
         stream=(_ROOT / "Taskfile.yml").read_text(encoding="utf-8")
     )
     evaluate = definition["tasks"]["evaluate"]
+    resolver = evaluate["vars"]["OUTPUT"]["sh"]
+    assert "uv run moe-experiments evaluate" in resolver
+    assert "--resolve-output" in resolver
     assert evaluate["method"] == "checksum"
     assert evaluate["generates"] == ["{{.OUTPUT}}"]
     assert not evaluate.get("deps")
@@ -191,12 +194,17 @@ def test_evaluate_task_declares_explicit_inputs_and_no_unsafe_dependencies(
     )
     assert result.returncode == 0, result.stderr
     output = result.stdout + result.stderr
-    assert "moe_experiments.training.evaluate" in output
+    assert "uv run moe-experiments evaluate" in output
     assert re.search(pattern=r"evaluate:[0-9a-f]{64}", string=output)
     assert '--checkpoint-artifact "best model/best model.ckpt"' in output
     assert f'--output "{tmp_path / "test results.json"}"' in output
     assert f'--root "{tmp_path / "data files"}"' in output
-    for forbidden in ("training.entrypoint", "data.split", "data.download"):
+    for forbidden in (
+        "uv run moe-experiments train",
+        "uv run moe-experiments data split",
+        "uv run moe-experiments data download",
+        "uv run python -m moe_experiments",
+    ):
         assert forbidden not in output
 
 

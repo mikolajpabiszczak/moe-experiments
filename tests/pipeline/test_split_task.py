@@ -2,6 +2,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import yaml
+
 ROOT: Path = Path(__file__).resolve().parents[2]
 
 
@@ -84,6 +86,13 @@ def test_split_task_requires_explicit_paths(tmp_path: Path) -> None:
 
 
 def test_split_task_uses_shared_split_with_overrides(tmp_path: Path) -> None:
+    definition = yaml.safe_load(
+        stream=(ROOT / "Taskfile.yml").read_text(encoding="utf-8")
+    )
+    assert (
+        "src/moe_experiments/cli.py"
+        in definition["tasks"]["data:split"]["sources"]
+    )
     config = tmp_path / "recipe with spaces.yaml"
     config.write_text(data="name: smoke\nseed: 1\n", encoding="utf-8")
     for arguments, expected in (
@@ -107,7 +116,9 @@ def test_split_task_uses_shared_split_with_overrides(tmp_path: Path) -> None:
             check=False,
         )
         assert result.returncode == 0, result.stderr
-        assert f'--output "{expected}"' in result.stdout + result.stderr
+        output = result.stdout + result.stderr
+        assert "uv run moe-experiments data split" in output
+        assert f'--output "{expected}"' in output
 
 
 def test_split_task_propagates_invalid_config(tmp_path: Path) -> None:
