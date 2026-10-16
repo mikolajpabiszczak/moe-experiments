@@ -30,6 +30,22 @@ pre-commit install
 Python 3.14; uv manages project dependencies. Hooks check quality, secrets and
 Conventional Commits.
 
+## Package CLI
+
+The package provides one CLI, also used by Task:
+
+```bash
+uv run moe-experiments --help
+uv run moe-experiments data --help
+uv run moe-experiments train --help
+uv run moe-experiments evaluate --help
+```
+
+`uv run python -m moe_experiments` runs the same application. The former
+implementation-module CLIs are no longer supported. Direct commands take
+explicit inputs; Task retains the defaults and preparation dependencies used
+below. See the [CLI contract](docs/experiment_spec.md#package-command-line-interface).
+
 ## Prepare data
 
 Run the download yourself when ready; verification/splitting are offline:
