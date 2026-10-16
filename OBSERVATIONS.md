@@ -2314,3 +2314,22 @@ for recipe provenance and baseline-count wording only.
   intermediate audit trail in the MR rather than `main`. Role restrictions
   guide subagents but are not filesystem isolation; the parent inspects stage
   diffs. Documentation-only work skips red and does not require subagents.
+
+### 2026-10-16 · Implementation · Explicit workflow checkpoints before edits
+- **Context:** Approved instruction correction after the central CLI
+  implementation bypassed the branch and subagent workflow.
+- **Observation:** The available implementation transcript recorded direct
+  parent edits to implementation and tests after requesting the workflow
+  section of AGENTS.md. At inspection, the checkout was on `main` with
+  uncommitted implementation changes and no stage commits after the policy
+  update, `46109e4`.
+- **Evidence / reasoning:** The transcript and Git state establish the missed
+  steps, not why the agent ignored them. The numbered protocol's generic
+  "Implement" step referred elsewhere for prerequisites. Replacing it with
+  explicit branch, red and green checkpoints makes those prerequisites and
+  their required evidence visible in the execution order.
+- **Consequence:** Missing checkpoint evidence blocks progress; bypassed stages
+  require an approved recovery plan, not a fabricated test-first history.
+  These remain instruction-level safeguards, not tool-enforced restrictions.
+  For this documentation correction only, the owner explicitly authorized
+  edits on `main`; that exception does not apply to future implementation.

@@ -56,17 +56,29 @@ they answer (use your question tool if one is available).
    Specify the phase branch, stage ownership and any reason to skip red.
    Ask for approval before edits; approval authorizes scoped stage commits,
    not acceptance of the completed step.
-2. **Implement.** Change only what was approved (see "Change discipline").
-   Follow "Git and MR workflow" and "Red/green stages"; commit each stage
-   separately before starting the next.
-3. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
+2. **Branch ready (before any edit).** Complete "Git and MR workflow" setup.
+   Report the phase branch, remote and base commit: for a new phase, verify
+   local `main` equals fetched remote `main`; for a continuation, confirm branch
+   ownership. Do not edit on `main` or proceed without this evidence.
+3. **Red complete or waived (before implementation).** Follow "Red/green
+   stages": delegate tests to the test-only subagent, verify the intended
+   failure, then commit. Report the subagent identifier, failing assertion,
+   command/result and red commit hash, or the approved reason to skip red.
+   Do not start green without this record. Separately approved interface
+   scaffolding follows the exception in "Red/green stages".
+4. **Green (implementation subagent only).** Launch the separate implementation
+   subagent with the approved contract and red-stage record. The parent must
+   not implement production changes itself. Verify and commit this stage
+   separately; report the subagent identifier, checks and commit hash.
+   Documentation-only and test-only steps omit green, with the reason recorded.
+5. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
    output.
-4. **Review (gate).** Present the review summary (see "Review summary") and ask
+6. **Review (gate).** Present the review summary (see "Review summary") and ask
    the user to approve. If they request changes, apply them, verify again and
    ask again. Mark a numbered step as done in `docs/implementation_plan.md`
    only after verification passes and the user approves the review; this
    status update is part of the step.
-5. **Finalize and push.** After Review approval, commit any approved completion
+7. **Finalize and push.** After Review approval, commit any approved completion
    bookkeeping separately, then push the reviewed phase branch. Do not include
    unreviewed changes. Report the commits and push result before starting the
    next step's Plan gate.
@@ -78,6 +90,11 @@ propose a split and return to the Plan gate.
 **Also stop and ask when:** verification fails for reasons outside the step's
 scope; the design document is ambiguous or seems wrong; a new dependency, a
 dataset download or a run longer than a smoke test would be needed.
+
+**Workflow violation:** if edits or implementation have already bypassed these
+checkpoints, stop, preserve the work and report the missing evidence. Ask for a
+recovery plan; do not silently continue or manufacture retrospective red-stage
+evidence or commits.
 
 Later approved specification revisions supersede earlier proposals.
 The plan and observations log never override the specification.
