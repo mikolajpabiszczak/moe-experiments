@@ -37,6 +37,7 @@ tasks:
     sources:
       - '{{.CONFIG}}'
       - src/moe_experiments/config/**/*.py
+      - src/moe_experiments/cli.py
       - src/moe_experiments/data/download.py
       - pyproject.toml
       - uv.lock
@@ -48,11 +49,11 @@ tasks:
       - '{{.ROOT}}/cifar-100-python/meta'
     status:
       - >-
-        uv run python -m moe_experiments.data.download verify
+        uv run moe-experiments data verify
         --config "{{.CONFIG}}" --root "{{.ROOT}}"
     cmds:
       - >-
-        uv run python -m moe_experiments.data.download download
+        uv run moe-experiments data download
         --config "{{.CONFIG}}" --root "{{.ROOT}}"
 
   data:split:
@@ -68,6 +69,7 @@ tasks:
     sources:
       - '{{.CONFIG}}'
       - src/moe_experiments/config/**/*.py
+      - src/moe_experiments/cli.py
       - src/moe_experiments/data/**/*.py
       - pyproject.toml
       - uv.lock
@@ -77,7 +79,7 @@ tasks:
       - '{{.OUTPUT}}'
     cmds:
       - >-
-        uv run python -m moe_experiments.data.split
+        uv run moe-experiments data split
         --config "{{.CONFIG}}" --output "{{.OUTPUT}}"
 
   data:verify:
@@ -89,7 +91,7 @@ tasks:
         msg: CONFIG must point to an existing experiment YAML file
     cmds:
       - >-
-        uv run python -m moe_experiments.data.download verify
+        uv run moe-experiments data verify
         --config "{{.CONFIG}}" --root "{{.ROOT}}"
 
   train:
@@ -132,7 +134,7 @@ tasks:
       - '{{.CHECKPOINT}}'
     cmds:
       - >-
-        uv run python -m moe_experiments.training.entrypoint
+        uv run moe-experiments train
         --config "{{.CONFIG}}" --root "{{.ROOT}}" --split "{{.SPLIT}}"
         --checkpoint "{{.CHECKPOINT}}"
         --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
@@ -146,7 +148,7 @@ tasks:
         sh: >-
           {{if .OUTPUT}}printf '%s\n' "{{.OUTPUT}}"
           {{else if .RUN_ID}}
-          uv run python -m moe_experiments.training.evaluate
+          uv run moe-experiments evaluate
           --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
           --run-id "{{.RUN_ID}}" --checkpoint-artifact "{{.CHECKPOINT_ARTIFACT}}"
           --root "{{.ROOT}}" --repository "{{.TASKFILE_DIR}}"
@@ -173,7 +175,7 @@ tasks:
       - '{{.OUTPUT}}'
     cmds:
       - >-
-        uv run python -m moe_experiments.training.evaluate
+        uv run moe-experiments evaluate
         --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
         --run-id "{{.RUN_ID}}"
         --checkpoint-artifact "{{.CHECKPOINT_ARTIFACT}}"

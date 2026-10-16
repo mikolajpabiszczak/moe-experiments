@@ -10,8 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from moe_experiments.config.loader import load_config
 
-app: typer.Typer = typer.Typer()
-
 
 class DataSplit(BaseModel):
     """Store a complete, disjoint partition of CIFAR-100 training indices.
@@ -138,7 +136,6 @@ def load_split(*, path: Path) -> DataSplit:
     )
 
 
-@app.command()
 def write_split(
     *,
     config: Annotated[Path, typer.Option(help="Experiment YAML recipe.")],
@@ -173,7 +170,3 @@ def write_split(
         len(split.val_indices),
         split.split_seed,
     )
-
-
-if __name__ == "__main__":
-    app()

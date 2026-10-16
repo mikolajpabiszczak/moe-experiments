@@ -16,10 +16,7 @@ from moe_experiments.training.tracking import (
     build_mlflow_logger,
 )
 
-app: typer.Typer = typer.Typer()
 
-
-@app.command()
 def train(
     *,
     config: Annotated[Path, typer.Option(help="Experiment YAML recipe.")],
@@ -207,7 +204,3 @@ def train(
         checkpoint,
         tracking_logger.run_id,
     )
-
-
-if __name__ == "__main__":
-    app()
