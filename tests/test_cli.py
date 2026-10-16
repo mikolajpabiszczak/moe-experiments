@@ -25,7 +25,10 @@ def test_entry_points_show_central_command_tree(
     )
 
     assert result.returncode == 0, result.stderr
-    assert all(name in result.stdout for name in ("data", "train", "evaluate"))
+    assert all(
+        name in result.stdout
+        for name in ("data", "train", "evaluate", "benchmark")
+    )
 
 
 def test_data_subapp_lists_data_commands(
@@ -52,7 +55,10 @@ def test_root_help_does_not_start_work(
 
     assert result.exit_code in ((0,) if arguments else (0, 2)), result.output
     assert "Usage:" in result.output
-    assert all(name in result.output for name in ("data", "train", "evaluate"))
+    assert all(
+        name in result.output
+        for name in ("data", "train", "evaluate", "benchmark")
+    )
     assert not list(tmp_path.iterdir())
 
 
@@ -64,6 +70,7 @@ def test_root_help_does_not_start_work(
         (["data", "split"], "--output"),
         (["train"], "--checkpoint"),
         (["evaluate"], "--resolve-output"),
+        (["benchmark"], "--output"),
     ],
 )
 def test_command_help_does_not_require_inputs(
@@ -91,6 +98,15 @@ def test_command_help_does_not_require_inputs(
         ["data", "split"],
         ["train"],
         ["evaluate"],
+        ["benchmark"],
+        ["benchmark", "--config", "benchmark.yaml"],
+        [
+            "benchmark",
+            "--config",
+            "benchmark.yaml",
+            "--output",
+            "report.json",
+        ],
     ],
 )
 def test_invalid_commands_and_missing_options_do_not_start_work(
