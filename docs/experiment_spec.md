@@ -583,6 +583,7 @@ standalone CLIs and do not register their own applications.
 | `moe-experiments data split` | Write train/validation indices from the recipe. |
 | `moe-experiments train` | Fit using prepared data, an existing split and explicit outputs/tracking paths. |
 | `moe-experiments evaluate` | Evaluate a successful run's selected checkpoint, or resolve its output read-only with `--resolve-output`. |
+| `moe-experiments benchmark` | Measure isolated real components with synthetic resident inputs and write a new local JSON report. |
 
 Root invocation without arguments displays help and never starts work.
 Root/subapp/command `--help` displays the corresponding interface; invalid
@@ -597,6 +598,87 @@ remain Task targets, not package subcommands. In particular, direct `train`
 does not download, verify as a separate stage or generate a split; its existing
 prepared-data validation remains required. Evaluation output resolution writes
 only the destination path to stdout, without reservation or inference.
+
+## Component benchmarks (S11.1 contract)
+
+The approved S11.1 interface is
+`benchmark_components(*, config: Path, output: Path, repository: Path) -> None`,
+registered as `moe-experiments benchmark`. Implementation and verification are
+pending. No Trainer, data loading, optimizer updates, MLflow, checkpoint I/O,
+full ViT forward or official-test evaluation is part of this command.
+Existing model behavior and experiment recipes remain unchanged.
+
+`load_benchmark_config(*, path: Path) -> BenchmarkConfig` uses the existing
+strict YAML rules: reject duplicate keys, merge inheritance, unknown fields,
+invalid scalar types and non-mapping roots. Benchmark YAML specifies:
+
+- `device`: explicit `cpu` or `mps`, with no fallback; CUDA is not implemented.
+- `seed`: integer in [0, 4294967295]; the shipped baseline uses 67.
+- `warmup`: positive integer, initially 5.
+- `repetitions`: integer at least 2, initially 20.
+- `cases`: nonempty list with unique `name`, experiment `recipe` path,
+  `component` (`dense_ffn`, `router`, `soft_top_k`, `moe_ffn`, `dispatch`,
+  `budgets`), unique nonempty `modes` (`forward`, `forward_backward`),
+  `diagnostics` (`none`, `aux`, `metrics`, default `none`),
+  `scenario` (`balanced`, `overloaded`, default `balanced`) and
+  `temperature` (`start`, `end`, default `start`).
+
+Recipe paths resolve relative to the benchmark YAML. Recipes supply batch size,
+patch-derived token count including CLS, widths, expert/routing/capacity
+settings and soft temperature endpoints. Device and benchmark seed come only
+from benchmark YAML. Dense cases require dense recipes; routers/MoE cases
+require compatible MoE recipes; soft operators/budgets require soft recipes.
+Dispatch consumes supplied sparse gates through `forward_with_gates` and uses
+the recipe's k_target for soft or top_k for discrete recipes. Only dispatch
+accepts the overloaded scenario. Only MoE FFNs accept diagnostics; soft FFNs
+reject `aux`. End temperature requires soft routing. Fixed allocation has no
+backward case. Validate all cases/recipes before building components or timing.
+
+Use a small explicit case list, not a matrix of every option. It covers dense,
+fixed top-1/top-2, soft routing at representative temperature endpoints, fixed
+and learned allocation, diagnostics pairs and controlled balanced/overflow
+dispatch. Controlled assignments use real experts; no doubles replace measured
+mathematics. Fixed/learned budgets execute `ViT.layer_expert_budgets` only;
+learned cases include real eta parameters and their gradient path.
+
+Prepare seeded float32 contiguous inputs and components outside measurement.
+Reset the seed per case/mode so diagnostics comparisons use the same input and
+initialization; do not update parameters. Forward uses evaluation/inference
+mode; forward/backward uses training mode and a fresh graph per iteration.
+Clear parameter/input gradients before, not inside, timing. The synthetic
+objective is a nonuniform weighted mean of squared floating outputs; top-k
+auxiliary paths additionally use the recipe's auxiliary weight. This avoids
+constant total gate/budget mass as the backward objective.
+
+Warmups are excluded from results. Synchronize MPS immediately before starting
+and before stopping each wall-clock sample; CPU synchronization is a no-op.
+Report raw milliseconds, median/min/max/sample standard deviation and token
+throughput (B*L/median_seconds), except allocation where throughput is null.
+Latency includes Python dispatch and, for backward, objective construction.
+No speed threshold is a test or S11.1 acceptance criterion.
+
+Timing runs outside pytest/coverage and jaxtyping/beartype instrumentation.
+Collect CPU-visible PyTorch operator counts in a separate profiler execution
+of the same forward or forward/backward workload. These are dispatch counts,
+not MPS kernel durations. Separately synchronized memory observations record
+before execution, retained forward and retained backward tensor states;
+MPS reports `current_allocated_memory` and `driver_allocated_memory` in bytes,
+not peak usage. CPU memory measurements are null with an explicit unsupported
+reason, never zero-valued substitutes.
+
+Reports use `schema_version=1`, benchmark configuration, per-case resolved
+recipes/settings, environment/tool versions, platform, device, git commit/dirty
+state, raw/summary timings, memory observations, operator counts and dispatch
+requested/retained/overflow counts. Output paths resolve from the caller;
+`artifacts/benchmarks/` is an approved optional location, not an implicit default.
+Require a new output path and reject existing files/symlinks before execution.
+Write only after all cases succeed; invalid configuration, unavailable devices,
+Git failures and runtime/storage errors fail explicitly without a success report.
+Warnings remain visible, including known MPS nondeterministic indexing warnings.
+
+Results establish component baselines only, not full-training throughput,
+model-quality equivalence, peak memory or performance on unexecuted backends.
+Loader/logging benchmarks and optimizations remain separate Phase 11 steps.
 
 ## Dense training
 
