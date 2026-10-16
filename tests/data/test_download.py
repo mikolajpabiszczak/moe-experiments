@@ -6,8 +6,8 @@ from pydantic import ValidationError
 from torchvision.datasets import CIFAR100
 from typer.testing import CliRunner
 
+from moe_experiments.cli import app
 from moe_experiments.data.download import (
-    app,
     download_cifar100,
     verify_cifar100,
 )
@@ -168,10 +168,10 @@ def test_cli_download_and_verify_use_explicit_paths(
     )
     runner = CliRunner()
     arguments = ["--config", str(config), "--root", str(cifar_archive.root)]
-    result = runner.invoke(app=app, args=["download", *arguments])
+    result = runner.invoke(app=app, args=["data", "download", *arguments])
     assert result.exit_code == 0, result.exception
     requests = list(cifar_archive.requests)
-    result = runner.invoke(app=app, args=["verify", *arguments])
+    result = runner.invoke(app=app, args=["data", "verify", *arguments])
     assert result.exit_code == 0, result.exception
     assert cifar_archive.requests == requests
     assert len(CIFAR100(root=cifar_archive.root, train=False)) == 2
@@ -188,6 +188,7 @@ def test_cli_rejects_unsupported_dataset_before_downloading(
     result = CliRunner().invoke(
         app=app,
         args=[
+            "data",
             "download",
             "--config",
             str(config),
