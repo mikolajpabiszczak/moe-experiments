@@ -144,8 +144,27 @@ even if it later fails. New outputs/`--force` cannot repeat evaluation.
 See [output and recovery rules](docs/experiment_spec.md#final-test-evaluation).
 
 For the chosen comparison family, collect seeds 1/2/3 and report test-accuracy
-mean/std, never tune on test results. Aggregation and additional compute
-measurements are not automated.
+mean/std, never tune on test results. Comparison aggregation and whole-training
+compute measurements are not automated.
+
+## Component benchmarks
+
+Measure isolated real components with synthetic inputs, without datasets,
+training, MLflow or checkpoints:
+
+```bash
+uv run moe-experiments benchmark \
+  --config configs/benchmarks/components.yaml \
+  --output artifacts/benchmarks/baseline.json \
+  --repository .
+```
+
+The bounded baseline uses MPS and float32; it fails if MPS is unavailable.
+Use a new report path for each run. Run outside pytest/coverage instrumentation.
+The JSON records settings, provenance, latency samples, separate operator counts
+and memory snapshots (not peaks). These are component measurements, not
+whole-training speedups. See the
+[benchmark contract](docs/experiment_spec.md#component-benchmarks-s111-contract).
 
 <a id="tracking-and-artifacts"></a>
 <a id="development-checks"></a>

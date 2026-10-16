@@ -681,6 +681,21 @@ comparisons remain owner-launched.
   - Distinguish requested and retained expert work from overhead. Equal-width
     top-1 experts have roughly dense FFN arithmetic before dropping; top-2
     roughly doubles it. Expert count alone does not imply a speedup.
+  - Implemented the isolated `benchmark` CLI, strict recipe-referencing YAML,
+    separate timing/profiling/memory passes and exclusive JSON reporting.
+    The shipped MPS baseline has 18 cases and 35 forward/backward result rows.
+  - Behavioral red established invalid configuration acceptance before green;
+    scaffold failures were not counted as behavioral evidence. Frozen tests
+    and existing component references remain unchanged during implementation.
+  - Verified: 76 benchmark/configuration/CLI/loader tests, 153 existing CPU model
+    regressions, four selected native MPS regressions, Ruff lint/format and ty.
+    Two bounded MPS baseline reports each contain 700 finite timing samples;
+    summary statistics, throughput, operator counts, allocation-only execution
+    and controlled dispatch counts were checked. Memory observations are
+    snapshots, not peaks; no full pipeline, datasets or optimizer updates ran.
+  - See the [baseline evidence](../OBSERVATIONS.md#2026-10-16--implementation--isolated-component-benchmark-baselines).
+    Implementation verified; Review approval remains pending. S11.1 stays
+    unchecked until that approval; no later optimization step has started.
 - [ ] **S11.2** Investigate shared routing statistics and metric aggregation.
   - Measure duplicated assignment fractions/mean probabilities in balancing
     loss and diagnostics, per-expert reductions and per-scalar logging calls.

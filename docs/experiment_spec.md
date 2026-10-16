@@ -601,10 +601,10 @@ only the destination path to stdout, without reservation or inference.
 
 ## Component benchmarks (S11.1 contract)
 
-The approved S11.1 interface is
+The component benchmark interface is
 `benchmark_components(*, config: Path, output: Path, repository: Path) -> None`,
-registered as `moe-experiments benchmark`. Implementation and verification are
-pending. No Trainer, data loading, optimizer updates, MLflow, checkpoint I/O,
+registered as `moe-experiments benchmark`. No Trainer, data loading, optimizer
+updates, MLflow, checkpoint I/O,
 full ViT forward or official-test evaluation is part of this command.
 Existing model behavior and experiment recipes remain unchanged.
 
@@ -664,7 +664,10 @@ not MPS kernel durations. Separately synchronized memory observations record
 before execution, retained forward and retained backward tensor states;
 MPS reports `current_allocated_memory` and `driver_allocated_memory` in bytes,
 not peak usage. CPU memory measurements are null with an explicit unsupported
-reason, never zero-valued substitutes.
+reason, never zero-valued substitutes. Snapshots include resident prepared
+components and inputs; allocation cases include the constructed ViT's weights,
+although only its budget method executes. Driver allocations include caches
+and can depend on earlier cases.
 
 Reports use `schema_version=1`, benchmark configuration, per-case resolved
 recipes/settings, environment/tool versions, platform, device, git commit/dirty

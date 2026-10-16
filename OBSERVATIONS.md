@@ -2402,6 +2402,7 @@ for recipe provenance and baseline-count wording only.
   not evidence of faster execution. Phase 11 authorizes no implementation,
   recipe changes or comparison runs.
 
+<<<<<<< HEAD
 ### 2026-10-17 · Implementation · Main-agent stages with independent review
 - **Context:** Approved documentation-only revision of the agent workflow.
 - **Observation:** The main agent now writes tests and implementation in
@@ -2421,3 +2422,50 @@ for recipe provenance and baseline-count wording only.
   approval, then their own commits. Reviewers are advisory, not enforcement.
   For this documentation update only, the owner requested edits on `main`
   without commits or pushes and will handle Git operations.
+=======
+### 2026-10-16 · Implementation · Isolated component benchmark baselines
+- **Context:** S11.1 on `perf/component-benchmarks`: contract `965aff1`,
+  approved minimal interface scaffold `1de7ecd`, test-only red `2b6c463` and
+  implementation-only green `0296cbe`. This implements the later approved
+  component-only scope; it does not authorize S11.2-S11.6 optimizations.
+- **Observation:** The new package benchmark command measures resident-input
+  real components without Trainer, data, optimizer updates, checkpoint I/O or
+  MLflow runs. Eighteen explicit cases cover FFNs, routers, soft top-k,
+  supplied-gate dispatch and fixed/learned layer budgets. Each baseline has
+  35 result rows with five warmups and twenty measured iterations per row.
+  Timing, CPU-visible operator counting and synchronized MPS memory snapshots
+  are separate passes. Forward and forward/backward have distinct result rows;
+  fixed allocation has no backward workload.
+- **Evidence / reasoning:** The independent test stage produced fifteen
+  behavioral schema failures, including `warmup=0` failing to raise
+  ValidationError. Twelve scaffold failures were not red evidence. Green
+  passed 76 benchmark/configuration/CLI/loader tests, 153 existing CPU model
+  regressions, four native MPS gradient/allocation regressions and full
+  Ruff lint/format and ty checks, without changing approved tests or models.
+  Two production-dimension MPS runs used
+  `configs/benchmarks/components.yaml` with seed 67, float32, batch 128,
+  65 tokens and width 192. Both record source revision `0296cbe` and
+  dirty=true: source/tests were committed, while the README update and
+  unrelated untracked compose file remained. The gitignored local reports are
+  [baseline](artifacts/benchmarks/s11-1-0296cbe-mps.json) and
+  [repeat](artifacts/benchmarks/s11-1-0296cbe-mps-repeat.json).
+  Each report's 700 positive finite samples, case identities and summary/
+  throughput calculations were checked. Balanced dispatch requested/retained
+  16640 assignments; overloaded dispatch retained 10400 and rejected 6240.
+  Allocation profiles contained no linear operations. MPS nondeterministic
+  indexing warnings remained visible; CUDA was not executed.
+- **Consequence:** These reports are reusable component baselines, not
+  optimization results. For example, dense FFN forward/backward medians were
+  5.49/5.57 ms, top-1 FFN with diagnostics 15.18/16.51 ms, and soft FFN with
+  start-temperature diagnostics 28.03/24.76 ms across the two runs. Variability
+  and order/backend effects prevent treating a single ratio as a robust gain;
+  even top-1 auxiliary forward measured faster than plain forward in both runs.
+  Compare identical workloads before/after each approved change, including
+  realized expert work: overflow can be faster simply because it executes
+  fewer assignments. Profiler dispatch counts differ from the earlier
+  TorchDispatchMode counting method and must not be compared as identical
+  measurements. Memory is retained-state tensor/driver allocation, not peak
+  usage; caches and prepared model weights remain included. CPU memory is
+  explicitly unsupported/null. Review approval and S11.1 completion bookkeeping
+  remain pending; whole-training benefits and model quality are unmeasured.
+>>>>>>> d74da90 (docs(benchmarks): record verified S11.1 baselines)
