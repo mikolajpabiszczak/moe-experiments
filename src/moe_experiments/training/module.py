@@ -268,12 +268,13 @@ class ClassificationModule(LightningModule):
         stage: Literal["train", "val", "test"],
         layer_metrics: dict[int, SoftRoutingMetrics],
     ) -> None:
-        """Log supplied soft diagnostics within a Lightning step or hook.
+        """Accumulate supplied soft diagnostics for epoch-end logging.
 
         Args:
             stage: Independent training, validation or test metric namespace.
             layer_metrics: Detached diagnostics keyed by original block index.
-                Means are token-weighted; rejection counts are summed.
+                Means are token-weighted and rejection counts are summed
+                across steps, then logged by the stage's epoch-end hook.
         """
         for layer, metrics in layer_metrics.items():
             mean_names = ("mean_active_experts", "k", "router_entropy")
