@@ -655,9 +655,10 @@ constant total gate/budget mass as the backward objective.
 Before timing, require finite outputs/objective/gradients and a connected
 gradient in each expected path group. Require a nonzero gradient per group
 except mathematically constant paths: learned allocation with k_target=1 or
-one layer, and single-expert discrete router paths. These exceptions still
-require a present, finite gradient; unused experts need not all receive one.
-Single-expert MoE inputs and expert parameters still require nonzero gradients.
+one layer, and single-expert router or soft-operator logit/projection/
+temperature paths. These exceptions still require a present, finite gradient;
+unused experts need not all receive one. Single-expert soft budgets and MoE
+inputs and expert parameters still require nonzero gradients.
 
 Warmups are excluded from results. Synchronize MPS immediately before starting
 and before stopping each wall-clock sample; CPU synchronization is a no-op.
