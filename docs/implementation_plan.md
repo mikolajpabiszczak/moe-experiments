@@ -661,7 +661,7 @@ validation inputs, never repeated official-test evaluation. New dependencies,
 downloads and runs longer than smoke checks need separate approval; full
 comparisons remain owner-launched.
 
-- [ ] **S11.1** Establish repeatable component performance baselines.
+- [x] **S11.1** Establish repeatable component performance baselines.
   - Benchmark real dense/MoE FFNs, routers, soft top-k, dispatch through public
     component interfaces and diagnostic computation. Reuse inputs/builders
     from existing correctness tests where useful, not test-run timings or
@@ -682,8 +682,10 @@ comparisons remain owner-launched.
     top-1 experts have roughly dense FFN arithmetic before dropping; top-2
     roughly doubles it. Expert count alone does not imply a speedup.
   - Implemented the isolated `benchmark` CLI, strict recipe-referencing YAML,
-    separate timing/profiling/memory passes and exclusive JSON reporting.
-    The shipped MPS baseline has 18 cases and 35 forward/backward result rows.
+    separate timing/profiling/memory passes and exclusive JSON reporting,
+    split across `workload.py`, `verification.py`, `runner.py` and
+    `components.py`. The shipped MPS baseline has 18 cases and 35 forward/
+    backward result rows.
   - Behavioral red established invalid configuration acceptance before green;
     scaffold failures were not counted as behavioral evidence. Frozen tests
     and existing component references remain unchanged during implementation.
@@ -694,8 +696,6 @@ comparisons remain owner-launched.
     and controlled dispatch counts were checked. Memory observations are
     snapshots, not peaks; no full pipeline, datasets or optimizer updates ran.
   - See the [baseline evidence](../OBSERVATIONS.md#2026-10-16--implementation--isolated-component-benchmark-baselines).
-    Implementation verified; Review approval remains pending. S11.1 stays
-    unchecked until that approval; no later optimization step has started.
 - [ ] **S11.2** Investigate shared routing statistics and metric aggregation.
   - Measure duplicated assignment fractions/mean probabilities in balancing
     loss and diagnostics, per-expert reductions and per-scalar logging calls.
