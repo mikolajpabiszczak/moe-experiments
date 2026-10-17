@@ -174,8 +174,37 @@ def test_fractional_dispatch_counts_match_real_expert_execution(
         ("budgets", "learned", {"num_layers": 1}, {}, ("eta",)),
         ("router", "top1", {}, {"num_experts": 1}, ("input", "parameters")),
         ("moe_ffn", "top1", {}, {"num_experts": 1}, ("router",)),
+        (
+            "soft_top_k",
+            "soft",
+            {},
+            {"num_experts": 1, "k_target": 0.5},
+            ("input", "temperature"),
+        ),
+        (
+            "router",
+            "soft",
+            {},
+            {"num_experts": 1, "k_target": 0.5},
+            ("input", "parameters", "temperature"),
+        ),
+        (
+            "moe_ffn",
+            "soft",
+            {},
+            {"num_experts": 1, "k_target": 0.5},
+            ("router", "temperature"),
+        ),
     ],
-    ids=["unit-budget", "single-layer", "single-router", "single-moe"],
+    ids=[
+        "unit-budget",
+        "single-layer",
+        "single-router",
+        "single-moe",
+        "single-soft-operator",
+        "single-soft-router",
+        "single-soft-moe",
+    ],
 )
 def test_constant_gradient_paths_produce_backward_reports(
     suite: Path,
@@ -217,10 +246,13 @@ def test_constant_gradient_paths_produce_backward_reports(
         device="cpu",
         backward=True,
     )
+    assert workload.zero_gradient_groups == frozenset(zero_groups)
     result = workload.forward()
     expected_shape = (
         (recipe.model.num_layers,)
         if component == "budgets"
+        else (10, 1)
+        if component == "soft_top_k"
         else (2, 5, 1 if component == "router" else 8)
     )
     assert result[0].shape == expected_shape
@@ -231,13 +263,13 @@ def test_constant_gradient_paths_produce_backward_reports(
             torch.testing.assert_close(
                 actual=value.grad, expected=torch.zeros_like(input=value)
             )
-    if component == "moe_ffn":
-        for name in ("input", "experts"):
+    for name, values in workload.gradient_groups.items():
+        if name not in zero_groups:
             assert any(
                 value.grad is not None
                 and torch.isfinite(input=value.grad).all().item()
                 and (value.grad != 0).any().item()
-                for value in workload.gradient_groups[name]
+                for value in values
             )
 
 
@@ -255,6 +287,8 @@ def test_constant_gradient_paths_produce_backward_reports(
         ("budgets", "learned", "eta", "nonfinite"),
         ("budgets", "learned", "eta", "zero"),
         ("moe_ffn", "top1", "router", "zero"),
+        ("soft_top_k", "soft", "budget", "zero"),
+        ("soft_top_k", "soft", "temperature", "zero"),
     ],
 )
 def test_gradient_verifier_still_rejects_broken_paths(
