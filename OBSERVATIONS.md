@@ -2467,3 +2467,46 @@ for recipe provenance and baseline-count wording only.
   usage; caches and prepared model weights remain included. CPU memory is
   explicitly unsupported/null. Review approval and S11.1 completion bookkeeping
   remain pending; whole-training benefits and model quality are unmeasured.
+
+### 2026-10-17 · Error · Benchmark runtime accounting and constant gradients
+- **Context:** S11.1 MR #20 corrections on `perf/component-benchmarks`,
+  contract `439c9d6`, main-agent red `6915c4c` and green `d80341a`.
+  The interrupted test-agent handoff was cancelled without edits; red and
+  green were authored by the main agent under the updated workflow.
+- **Observation:** Controlled dispatch accounting used the recipe's Python
+  float while the real model used its float32 budget. For k_target=1.2,
+  ten tokens, four experts and capacity_factor=1, the old report retained
+  six assignments and rejected fourteen, but real experts executed eight
+  and rejected twelve. Unconditional nonzero-gradient checks also rejected
+  valid learned allocations at target one or one layer, and single-expert
+  discrete routers, including the router path within an MoE FFN.
+- **Evidence / reasoning:** Float32 represents 1.2 as 1.2000000476837158,
+  crossing the ceiling boundary from capacity three to four. Real expert
+  hooks independently establish eight executed assignments. During red
+  authoring, independent reviewer `benchmark-gradient-review` confirmed that
+  the initial probe incorrectly counted the leading singleton batch axis;
+  counting all non-feature dimensions corrected the probe without changing
+  expected eight/twelve. The reviewer also recommended normal eta and
+  router zero-gradient rejection cases, added before committing red.
+  The final red run showed the report mismatch and four legitimate-gradient
+  failures, with twenty other cases passing. Allocation's zero excess-budget
+  factor or singleton softmax, and a single-expert router's singleton
+  softmax, explain the exact zero derivatives. Green passed 95 focused
+  benchmark/configuration/loader/CLI/model-reference tests, two MPS
+  model-reference checks and full Ruff lint/format and ty checks. A separate
+  uninstrumented tiny MPS benchmark produced all five backward rows with
+  finite samples, memory observations, backward profiles and dispatch
+  counts twenty/eight/twelve. Independent implementation reviewer
+  `benchmark-fix-review` found no significant issues. Tests stayed fixed
+  during green; all stage commit hooks passed.
+- **Consequence:** Controlled gate generation/accounting consumes the same
+  float32 budget as execution. The verifier permits zero only for identified
+  constant path groups, still requiring present finite gradients. Ordinary
+  eta/router paths and single-expert MoE input/expert paths retain nonzero
+  checks. Fault-injection regressions protect missing, nonfinite and
+  unexpectedly zero gradients without replacing measured model mathematics.
+  This corrects benchmark reporting/validation, not production model behavior
+  or performance. Integer-budget baseline reports are unaffected and remain
+  unchanged. No datasets, full pipeline or long runs were used; temporary
+  MPS smoke inputs/reports were removed. Known MPS nondeterministic indexing
+  warnings remained visible; CUDA and full-training effects were not tested.
