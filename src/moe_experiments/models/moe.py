@@ -7,7 +7,10 @@ from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.experts import ExpertBank
-from moe_experiments.models.load_balancing import load_balancing_loss
+from moe_experiments.models.load_balancing import (
+    load_balancing_loss,
+    load_balancing_stats,
+)
 from moe_experiments.models.router import SoftTopKRouter, TopKRouter
 from moe_experiments.models.tensor_validation import (
     share_float_dtype_and_device,
@@ -153,7 +156,7 @@ class MoEFFN(nn.Module):
         if isinstance(self.router, SoftTopKRouter):
             raise ValueError("Soft routing metrics are not implemented")
         probabilities, indices, gates = self.router(x=x)
-        auxiliary = load_balancing_loss(
+        auxiliary, fractions, mean_probabilities = load_balancing_stats(
             router_probabilities=probabilities, expert_indices=indices
         )
         output, capacity, overflow, dropped = self._dispatch(
@@ -162,12 +165,6 @@ class MoEFFN(nn.Module):
         assert overflow is not None
         assert dropped is not None
         probabilities = probabilities.detach()
-        fractions = torch.stack(
-            tensors=[
-                (indices == index).to(dtype=probabilities.dtype).mean()
-                for index in range(len(self.experts))
-            ]
-        )  # (E,)
         # Replace only log(0)'s input: zero probabilities contribute zero.
         log_probabilities = torch.where(
             condition=probabilities > 0, input=probabilities, other=1.0
@@ -175,7 +172,7 @@ class MoEFFN(nn.Module):
         entropy = -(probabilities * log_probabilities).sum(dim=-1).mean()
         metrics = RoutingMetrics(
             expert_fraction=fractions,
-            mean_router_prob=probabilities.mean(dim=(0, 1)),  # (E,)
+            mean_router_prob=mean_probabilities,  # (E,)
             router_entropy=entropy,
             tokens_dropped=dropped,
             capacity_overflow=overflow,

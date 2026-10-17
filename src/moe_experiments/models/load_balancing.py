@@ -1,14 +1,22 @@
+from typing import Final
+
 from jaxtyping import Float, Int
 from torch import Tensor
 from torch.nn import functional as F
 
+_EXPERT_SHAPE: Final[str] = "E"
 
-def load_balancing_loss(
+
+def load_balancing_stats(
     *,
     router_probabilities: Float[Tensor, "B L E"],
     expert_indices: Int[Tensor, "B L K"],
-) -> Float[Tensor, ""]:
-    """Measure requested-load imbalance before capacity filtering.
+) -> tuple[
+    Float[Tensor, ""],
+    Float[Tensor, _EXPERT_SHAPE],
+    Float[Tensor, _EXPERT_SHAPE],
+]:
+    """Return pre-capacity balancing loss, assignment fractions and mean probs.
 
     Args:
         router_probabilities: Full softmax probabilities shaped (B, L, E),
@@ -19,11 +27,10 @@ def load_balancing_loss(
             capacity filtering.
 
     Returns:
-        Scalar E * sum_i(f_i * P_i), where f_i is the requested-assignment
-        fraction over K * B * L assignments and P_i the mean probability
-        over all B * L tokens. For top-1 indices K equals one.
-        Gradients flow through probabilities, not assignment counts.
-        No auxiliary weight or cross-layer aggregation is applied.
+        Tuple of differentiable scalar loss E * sum_i(f_i * P_i), detached
+        requested-assignment fractions f_i shaped (E,) over K * B * L
+        assignments, and detached mean router probabilities P_i shaped (E,)
+        over all B * L tokens.
 
     Raises:
         ValueError: If probabilities or indices are not rank 3, inputs are
@@ -57,4 +64,40 @@ def load_balancing_loss(
         dim=0
     )  # (E,)
     mean_probabilities = router_probabilities.mean(dim=(0, 1))  # (E,)
-    return num_experts * (fractions * mean_probabilities).sum()
+    loss = num_experts * (fractions * mean_probabilities).sum()
+    return loss, fractions.detach(), mean_probabilities.detach()
+
+
+def load_balancing_loss(
+    *,
+    router_probabilities: Float[Tensor, "B L E"],
+    expert_indices: Int[Tensor, "B L K"],
+) -> Float[Tensor, ""]:
+    """Measure requested-load imbalance before capacity filtering.
+
+    Args:
+        router_probabilities: Full softmax probabilities shaped (B, L, E),
+            where B is batch size, L is token count and E is expert count.
+            Include all tokens, even those dropped by capacity handling.
+        expert_indices: Corresponding int64 indices shaped (B, L, K),
+            including K=1 for top-1, with values in [0, E), before
+            capacity filtering.
+
+    Returns:
+        Scalar E * sum_i(f_i * P_i), where f_i is the requested-assignment
+        fraction over K * B * L assignments and P_i the mean probability
+        over all B * L tokens. For top-1 indices K equals one.
+        Gradients flow through probabilities, not assignment counts.
+        No auxiliary weight or cross-layer aggregation is applied.
+
+    Raises:
+        ValueError: If probabilities or indices are not rank 3, inputs are
+            empty, or token shapes do not match.
+        RuntimeError: If indices are outside [0, E), or PyTorch rejects
+            dtypes or devices.
+    """
+    loss, _, _ = load_balancing_stats(
+        router_probabilities=router_probabilities,
+        expert_indices=expert_indices,
+    )
+    return loss

@@ -409,8 +409,9 @@ describe allocation, not epoch-end snapshots or FLOPs.
 
 `ClassificationModule.log_soft_routing_metrics(*, stage, layer_metrics)`
 is an explicit adapter called inside an attached Lightning step/hook.
-Lightning owns token-weighted reduction, sums and independent stage/epoch
-reset. Names follow `{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}`
+The module accumulates per-stage, per-layer token-weighted means and rejection
+sums across steps and logs epoch scalars at epoch end, with independent
+stage/epoch reset. Names follow `{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}`
 for overflow vectors. Values persist as SQLite-backed MLflow metric histories;
 no duplicate JSON diagnostic artifact is produced.
 Production soft classification steps use this adapter and the real soft
@@ -468,10 +469,10 @@ and once-only evaluation, tracking and selection rules remain unchanged.
 
 ### Load-balancing loss and forward interfaces
 
-[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) takes
-probabilities `(B,L,E)` and int64 indices `(B,L,K)`, including K=1.
-Rank-2 indices are unsupported. It uses all pre-capacity tokens/assignments,
-including overflow:
+[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) and
+`load_balancing_stats` take probabilities `(B,L,E)` and int64 indices `(B,L,K)`,
+including K=1. Rank-2 indices are unsupported. They use all pre-capacity
+tokens/assignments, including overflow:
 
 ```text
 f_i = requested assignments to expert i / (K*T)
@@ -479,7 +480,11 @@ P_i = mean probability for expert i over T tokens
 aux_loss = E * sum_i(f_i * P_i)
 ```
 
-Gradients flow through probabilities, not counts. Balanced fractions give one;
+`load_balancing_stats` returns `(aux_loss, expert_fraction, mean_router_prob)`,
+sharing the single pre-capacity fraction and mean-probability reductions with
+`MoEFFN.forward_with_metrics` while returning detached `expert_fraction` and
+`mean_router_prob` vectors shaped `(E,)`. `load_balancing_loss` returns
+`aux_loss`. Gradients flow through probabilities, not counts. Balanced fractions give one;
 K=E gives constant one and zero router gradient. Empty/incompatible shapes fail.
 Invalid indices raise `RuntimeError` before one-hot encoding, synchronizing
 to avoid asynchronous MPS failure; dtype/device errors propagate.
@@ -513,8 +518,10 @@ Overflow equals dropped tokens at K=1, but can exceed them at K>1.
 Epoch auxiliary means average forward losses, not pooled-epoch recomputation.
 Train/validation/explicit test collect metrics from the same logits forward,
 even at zero auxiliary weight. Dense steps emit none.
-Lightning logs epoch scalars as `{stage}_moe_layer_{block}_{metric}`,
-with `_expert_{i}` for vectors; stages/epochs aggregate and reset independently.
+`ClassificationModule` accumulates per-stage, per-layer token-weighted means
+and rejection sums across steps and logs epoch scalars at epoch end as
+`{stage}_moe_layer_{block}_{metric}`, with `_expert_{i}` for vectors;
+stages/epochs aggregate and reset independently, adding no state-dict keys.
 
 ## Data
 

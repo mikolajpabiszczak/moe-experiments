@@ -587,3 +587,50 @@ def test_repeated_validation_resets_and_test_is_separate(
         )
     assert set(results[0]) == {"test_loss", "test_accuracy"}
     assert results[0]["test_accuracy"] == 1.0
+
+
+def test_routing_diagnostics_defer_logging_to_epoch_end(
+    device: torch.device,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = make_balanced_loss_module(device=device, weight=0.0, lr=1e-30)
+    logged_names: list[str] = []
+    original_log = ClassificationModule.log
+
+    def record_log(
+        self: ClassificationModule,
+        name: str,
+        value: Tensor | MulticlassAccuracy,
+        *,
+        on_step: bool = False,
+        on_epoch: bool = True,
+        reduce_fx: str = "mean",
+        batch_size: int | None = None,
+    ) -> None:
+        logged_names.append(name)
+        original_log(
+            self=self,
+            name=name,
+            value=value,
+            on_step=on_step,
+            on_epoch=on_epoch,
+            reduce_fx=reduce_fx,
+            batch_size=batch_size,
+        )
+
+    monkeypatch.setattr(
+        target=ClassificationModule, name="log", value=record_log
+    )
+    trainer = make_trainer(device=device, tmp_path=tmp_path)
+    loader = make_loader(device=device, labels=[0, 1, 2, 0, 1])
+
+    with loader_advisory(stage="val"):
+        trainer.validate(model=module, dataloaders=loader, verbose=False)
+
+    routing_logs = [name for name in logged_names if "_moe_layer_" in name]
+    # Regression: logging per batch invoked self.log on every validation step
+    # instead of accumulating per stage/layer and logging once at epoch end.
+    assert len(routing_logs) == 2 * (3 * 3 + 3)
+    assert len(routing_logs) == len(set(routing_logs))
+    assert "moe" not in " ".join(module.state_dict().keys())
