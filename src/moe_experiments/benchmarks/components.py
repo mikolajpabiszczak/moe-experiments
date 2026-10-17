@@ -48,6 +48,7 @@ class _Workload:
     model: nn.Module | None
     leaves: tuple[Tensor, ...]
     gradient_groups: dict[str, tuple[Tensor, ...]]
+    zero_gradient_groups: frozenset[str]
     weights: Float[Tensor, "*output"]
     dispatch: dict[str, JsonValue] | None
 
@@ -158,6 +159,7 @@ def _prepare_workload(
     module: nn.Module | None = None
     leaves: tuple[Tensor, ...] = ()
     groups: dict[str, tuple[Tensor, ...]] = {}
+    zero_groups: set[str] = set()
     dispatch: dict[str, JsonValue] | None = None
     if case.component == "budgets":
         assert moe is not None
@@ -190,6 +192,8 @@ def _prepare_workload(
                 if isinstance(router, SoftTopKRouter)
                 and router.eta is not None
             )
+            if moe.k_target == 1.0 or model.num_layers == 1:
+                zero_groups.add("eta")
 
         def forward() -> _Result:
             return vit.layer_expert_budgets(), None, None
@@ -275,6 +279,9 @@ def _prepare_workload(
                         top_k=moe.top_k,
                     )
                     module = router
+                    if moe.num_experts == 1:
+                        # Singleton softmax is constant in inputs/parameters.
+                        zero_groups.update(("input", "parameters"))
 
                     def forward() -> _Result:
                         return router(x=x)[2], None, None
@@ -297,7 +304,7 @@ def _prepare_workload(
                         batch_size=shape[0],
                         tokens_per_image=shape[1],
                         num_experts=moe.num_experts,
-                        budget=budget,
+                        budget=k.item(),
                         capacity_factor=moe.capacity_factor,
                         scenario=case.scenario,
                         device=device,
@@ -351,6 +358,8 @@ def _prepare_workload(
 
                 if case.component != "dispatch":
                     groups["router"] = tuple(ffn.router.proj.parameters())
+                    if not soft and moe.num_experts == 1:
+                        zero_groups.add("router")
     if module is not None:
         module.to(device=device, dtype=torch.float32)
         module.train(mode=backward)
@@ -370,6 +379,7 @@ def _prepare_workload(
         model=module,
         leaves=leaves,
         gradient_groups=groups,
+        zero_gradient_groups=frozenset(zero_groups),
         weights=weights,
         dispatch=dispatch,
     )
@@ -439,11 +449,15 @@ def _verify(
             ):
                 raise RuntimeError("Benchmark gradient is not finite")
         for name, values in workload.gradient_groups.items():
-            # Unused experts can have no gradient, but every relevant path
-            # must contribute a nonzero derivative to the objective.
-            if not any(
-                value.grad is not None and (value.grad != 0).any().item()
-                for value in values
+            gradients = tuple(
+                value.grad for value in values if value.grad is not None
+            )
+            if not gradients:
+                raise RuntimeError(f"Benchmark has no {name} gradient")
+            # Constant maps still need a connected, finite gradient; unused
+            # experts need not all receive one.
+            if name not in workload.zero_gradient_groups and not any(
+                (gradient != 0).any().item() for gradient in gradients
             ):
                 raise RuntimeError(f"Benchmark has no nonzero {name} gradient")
     _clear_gradients(workload=workload)
