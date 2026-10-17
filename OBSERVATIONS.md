@@ -2510,3 +2510,31 @@ for recipe provenance and baseline-count wording only.
   unchanged. No datasets, full pipeline or long runs were used; temporary
   MPS smoke inputs/reports were removed. Known MPS nondeterministic indexing
   warnings remained visible; CUDA and full-training effects were not tested.
+
+### 2026-10-17 · Error · Singleton soft-routing constant gradient paths
+- **Context:** S11.1 MR #20 follow-up review maintenance on
+  `perf/component-benchmarks`: contract `1248732`, red `2eae16b` and green
+  `56ad096`.
+- **Observation:** A valid fixed-soft recipe with `num_experts=1` and
+  `0 < k_target < 1` (such as `k_target=0.5`) has a single gate equal to its
+  budget `k`. The previous constant-gradient exemptions only covered discrete
+  `TopKRouter` paths when `num_experts == 1`, so `forward_backward` workloads
+  for `soft_top_k`, `router` and `moe_ffn` failed `_verify` on singleton-soft
+  recipes.
+- **Evidence / reasoning:** In `SoftTopK.backward`, row softmax `weights` over
+  a single expert is identically one, making `mean_gradient == grad_output`,
+  `grad_logits == 0` and `grad_alpha == 0` while `grad_k = mean_gradient.sum()`
+  is nonzero. Red `2eae16b` reproduced the three expected `RuntimeError`
+  failures on `single-soft-operator` (`input`), `single-soft-router` (`input`)
+  and `single-soft-moe` (`temperature`), with 27 other cases passing. Green
+  `56ad096` exempted `temperature` for soft `num_experts == 1` workloads,
+  `input` for `soft_top_k`, `input`/`parameters` for both discrete and soft
+  `router`, and `router` for both discrete and soft `moe_ffn`. All 71 focused
+  benchmark, config and CLI tests, Ruff lint/format and `ty check` passed with
+  committed tests unchanged.
+- **Consequence:** Singleton-soft backward benchmarks now pass preflight
+  verification while still requiring connected finite gradients on all groups
+  and nonzero gradients on the soft `budget` and MoE `input`/`experts` paths.
+  Fault-injection checks also verify that zero `budget` or multi-expert
+  `temperature` gradients are rejected. Existing four-expert baseline reports
+  and production model behavior are unaffected.
