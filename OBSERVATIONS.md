@@ -2538,3 +2538,50 @@ for recipe provenance and baseline-count wording only.
   Fault-injection checks also verify that zero `budget` or multi-expert
   `temperature` gradients are rejected. Existing four-expert baseline reports
   and production model behavior are unaffected.
+
+### 2026-10-17 · Implementation · Shared routing statistics and deferred epoch logging
+- **Context:** S11.2 on `perf/shared-routing-stats`: contract `3078c82`,
+  approved minimal interface scaffold `e006907`, test-only red `7227bae` and
+  implementation-only green `0938154`.
+- **Observation:** `MoEFFN.forward_with_metrics` previously called
+  `load_balancing_loss` (which computed one-hot `fractions` and
+  `mean_probabilities`) and then recomputed four per-expert
+  `(indices == index).to(dtype).mean()` equality scans plus a second
+  `probabilities.mean(dim=(0, 1))`. Separately, `ClassificationModule` called
+  `self.log(...)` for every routing scalar on every batch (90 calls/batch for
+  six four-expert discrete layers and 48 calls/batch for soft layers), even
+  though routing diagnostics are logged only at `on_epoch=True`. Meanwhile, the
+  ~5 ms FFN forward latency gap between `top1-ffn-aux` and `top1-ffn-metrics`
+  in the S11.1 MPS baseline comes from `accepted[positions] = True`
+  (`aten::index_put_` on a bool tensor under `deterministic="warn"` after the
+  profiler pass enables warning-only determinism), not from routing-statistic
+  reductions.
+- **Evidence / reasoning:** Red `7227bae` reproduced three behavioral failures
+  against the scaffold (`load_balancing_stats` zero-fraction placeholder,
+  `aten::eq` count 8 versus 4 in `MoEFFN.forward_with_metrics`, and 48
+  `self.log` calls across two validation batches instead of 24 once at epoch
+  end). Green `0938154` implemented `load_balancing_stats` and per-stage,
+  per-layer `_LayerRoutingAccumulator` state flushed in
+  `on_{train,validation,test}_epoch_end`. In the MPS component benchmark
+  (`configs/benchmarks/components.yaml`, seed 67, 5 warmups, 20 repetitions),
+  `top1-ffn-metrics` and `top2-ffn-metrics` forward operator counts dropped as
+  expected (`aten::mean` 8→3, `aten::eq` 8→4, `aten::stack` 1→0, `aten::to`
+  15→11, `aten::empty` 69→65 and 72→68), while single-layer FFN latency
+  remained dominated by dispatch (`top1-ffn-metrics` forward/backward medians
+  11.16/16.70 ms vs S11.1 10.26–10.29/15.18–16.51 ms; `top2-ffn-metrics`
+  16.54/27.71 ms vs S11.1 16.90–16.94/25.62–25.63 ms). In an isolated six-layer,
+  four-expert MPS logging probe (batch 128, 65 tokens, 5 warmups, 20
+  repetitions), per-batch routing diagnostic accumulation dropped from 11.06 ms
+  (90 `self.log` calls) to 0.59 ms for discrete routing, and from 5.70 ms (48
+  `self.log` calls) to 0.28 ms for soft routing, paying the `self.log`
+  registration cost (10.72 ms / 5.78 ms) only once at epoch end. All 237
+  focused CPU tests and 30 native MPS tests, plus Ruff lint/format and `ty`
+  checks, passed.
+- **Consequence:** `load_balancing_stats` and `MoEFFN.forward_with_metrics`
+  share a single pre-capacity fraction and mean-probability pass, and
+  `ClassificationModule` accumulates per-stage, per-layer routing metrics
+  without per-batch `self.log` overhead or new `state_dict` keys while
+  preserving exact token-weighted epoch means, rejection sums, callback/MLflow
+  keys and stage/epoch resets. These component and logging-probe timings do not
+  establish whole-training speedups. Replacing `accepted[positions] = True` in
+  `MoEFFN._dispatch_assignments` remains scoped to S11.4.
