@@ -9,8 +9,10 @@ import torch
 import yaml
 
 from moe_experiments.benchmarks import components
+from moe_experiments.config.benchmark import BenchmarkCase
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.loader import load_config
+from moe_experiments.models.moe import MoEFFN
 
 
 @pytest.fixture
@@ -88,6 +90,231 @@ def _write_config(
         ),
         encoding="utf-8",
     )
+
+
+def _update_recipe(
+    *,
+    path: Path,
+    model_updates: dict[str, object],
+    moe_updates: dict[str, object],
+) -> None:
+    recipe = load_config(path=path).model_dump(mode="json")
+    recipe["model"].update(model_updates)
+    recipe["model"]["moe"].update(moe_updates)
+    path.write_text(data=yaml.safe_dump(data=recipe), encoding="utf-8")
+
+
+def test_fractional_dispatch_counts_match_real_expert_execution(
+    suite: Path, tmp_path: Path
+) -> None:
+    recipe_path = suite.parent / "soft.yaml"
+    _update_recipe(
+        path=recipe_path,
+        model_updates={},
+        moe_updates={"k_target": 1.2, "capacity_factor": 1.0},
+    )
+    case = _case(
+        name="fractional",
+        component="dispatch",
+        recipe="soft",
+        scenario="overloaded",
+    )
+    torch.manual_seed(seed=67)
+    workload = components._prepare_workload(
+        case=BenchmarkCase.model_validate(obj=case),
+        recipe=load_config(path=recipe_path),
+        device="cpu",
+        backward=False,
+    )
+    assert isinstance(workload.model, MoEFFN)
+    executed: list[int] = []
+
+    def count_assignments(
+        _module: torch.nn.Module, _args: tuple[object, ...], output: object
+    ) -> None:
+        assert isinstance(output, torch.Tensor)
+        executed.append(math.prod(output.shape[:-1]))
+
+    handles = [
+        expert.register_forward_hook(hook=count_assignments)
+        for expert in workload.model.experts
+    ]
+    try:
+        with torch.inference_mode():
+            result = workload.forward()
+        assert result[0].shape == (2, 5, 8)
+    finally:
+        for handle in handles:
+            handle.remove()
+    # Float32 1.2 rounds upward: capacity is 4, not Python float's 3.
+    assert sum(executed) == 8
+    _write_config(path=suite, cases=[case])
+    output = tmp_path / "fractional.json"
+    components.benchmark_components(
+        config=suite, output=output, repository=Path.cwd()
+    )
+    report = json.loads(s=output.read_text(encoding="utf-8"))
+    assert report["results"][0]["dispatch"] == {
+        "requested": 20,
+        "retained": sum(executed),
+        "overflow": 12,
+    }
+
+
+@pytest.mark.parametrize(
+    argnames=(
+        "component",
+        "recipe_name",
+        "model_updates",
+        "moe_updates",
+        "zero_groups",
+    ),
+    argvalues=[
+        ("budgets", "learned", {}, {"k_target": 1.0}, ("eta",)),
+        ("budgets", "learned", {"num_layers": 1}, {}, ("eta",)),
+        ("router", "top1", {}, {"num_experts": 1}, ("input", "parameters")),
+        ("moe_ffn", "top1", {}, {"num_experts": 1}, ("router",)),
+    ],
+    ids=["unit-budget", "single-layer", "single-router", "single-moe"],
+)
+def test_constant_gradient_paths_produce_backward_reports(
+    suite: Path,
+    tmp_path: Path,
+    component: str,
+    recipe_name: str,
+    model_updates: dict[str, object],
+    moe_updates: dict[str, object],
+    zero_groups: tuple[str, ...],
+) -> None:
+    recipe_path = suite.parent / f"{recipe_name}.yaml"
+    _update_recipe(
+        path=recipe_path,
+        model_updates=model_updates,
+        moe_updates=moe_updates,
+    )
+    case = _case(
+        name="constant",
+        component=component,
+        recipe=recipe_name,
+        modes=["forward_backward"],
+    )
+    _write_config(path=suite, cases=[case])
+    output = tmp_path / "constant.json"
+    # Budget=1, one-layer allocation and E=1 gates have zero derivatives.
+    components.benchmark_components(
+        config=suite, output=output, repository=Path.cwd()
+    )
+    report = json.loads(s=output.read_text(encoding="utf-8"))
+    assert len(report["results"]) == 1
+    assert report["results"][0]["mode"] == "forward_backward"
+    assert len(report["results"][0]["latency_ms"]["samples"]) == 2
+
+    recipe = load_config(path=recipe_path)
+    torch.manual_seed(seed=67)
+    workload = components._prepare_workload(
+        case=BenchmarkCase.model_validate(obj=case),
+        recipe=recipe,
+        device="cpu",
+        backward=True,
+    )
+    result = workload.forward()
+    expected_shape = (
+        (recipe.model.num_layers,)
+        if component == "budgets"
+        else (2, 5, 1 if component == "router" else 8)
+    )
+    assert result[0].shape == expected_shape
+    (result[0].square() * workload.weights).mean().backward()
+    for name in zero_groups:
+        for value in workload.gradient_groups[name]:
+            assert value.grad is not None
+            torch.testing.assert_close(
+                actual=value.grad, expected=torch.zeros_like(input=value)
+            )
+    if component == "moe_ffn":
+        for name in ("input", "experts"):
+            assert any(
+                value.grad is not None
+                and torch.isfinite(input=value.grad).all().item()
+                and (value.grad != 0).any().item()
+                for value in workload.gradient_groups[name]
+            )
+
+
+@pytest.mark.parametrize(
+    argnames=("component", "recipe_name", "group_name", "damage"),
+    argvalues=[
+        ("dense_ffn", "dense", "input", "missing"),
+        ("dense_ffn", "dense", "input", "zero"),
+        ("dense_ffn", "dense", "input", "nonfinite"),
+        ("router", "top1", "input", "missing"),
+        ("router", "top1", "parameters", "nonfinite"),
+        ("router", "top1", "input", "zero"),
+        ("router", "top1", "parameters", "zero"),
+        ("budgets", "learned", "eta", "missing"),
+        ("budgets", "learned", "eta", "nonfinite"),
+        ("budgets", "learned", "eta", "zero"),
+        ("moe_ffn", "top1", "router", "zero"),
+    ],
+)
+def test_gradient_verifier_still_rejects_broken_paths(
+    suite: Path,
+    component: str,
+    recipe_name: str,
+    group_name: str,
+    damage: str,
+) -> None:
+    recipe_path = suite.parent / f"{recipe_name}.yaml"
+    if component in ("router", "budgets") and damage != "zero":
+        _update_recipe(
+            path=recipe_path,
+            model_updates={},
+            moe_updates=(
+                {"num_experts": 1}
+                if component == "router"
+                else {"k_target": 1.0}
+            ),
+        )
+    case = _case(
+        name="broken",
+        component=component,
+        recipe=recipe_name,
+        modes=["forward_backward"],
+    )
+    torch.manual_seed(seed=67)
+    workload = components._prepare_workload(
+        case=BenchmarkCase.model_validate(obj=case),
+        recipe=load_config(path=recipe_path),
+        device="cpu",
+        backward=True,
+    )
+
+    def discard_gradient(value: torch.Tensor) -> None:
+        value.grad = None
+
+    def replace_gradient(gradient: torch.Tensor) -> torch.Tensor:
+        return torch.full_like(
+            input=gradient,
+            fill_value=float("nan") if damage == "nonfinite" else 0.0,
+        )
+
+    # Fault-inject gradient observations after real autograd, not model math.
+    handles = [
+        (
+            value.register_post_accumulate_grad_hook(hook=discard_gradient)
+            if damage == "missing"
+            else value.register_hook(hook=replace_gradient)
+        )
+        for value in workload.gradient_groups[group_name]
+    ]
+    try:
+        with pytest.raises(expected_exception=RuntimeError, match="gradient"):
+            components._verify(
+                workload=workload, backward=True, aux_loss_weight=0.0
+            )
+    finally:
+        for handle in handles:
+            handle.remove()
 
 
 def test_cpu_report_runs_real_components_outside_instrumentation(
