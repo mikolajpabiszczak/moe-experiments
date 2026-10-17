@@ -8,7 +8,9 @@ import pytest
 import torch
 import yaml
 
-from moe_experiments.benchmarks import components
+from moe_experiments.benchmarks import components, runner
+from moe_experiments.benchmarks.verification import verify_workload
+from moe_experiments.benchmarks.workload import prepare_workload
 from moe_experiments.config.benchmark import BenchmarkCase
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.loader import load_config
@@ -120,7 +122,7 @@ def test_fractional_dispatch_counts_match_real_expert_execution(
         scenario="overloaded",
     )
     torch.manual_seed(seed=67)
-    workload = components._prepare_workload(
+    workload = prepare_workload(
         case=BenchmarkCase.model_validate(obj=case),
         recipe=load_config(path=recipe_path),
         device="cpu",
@@ -240,7 +242,7 @@ def test_constant_gradient_paths_produce_backward_reports(
 
     recipe = load_config(path=recipe_path)
     torch.manual_seed(seed=67)
-    workload = components._prepare_workload(
+    workload = prepare_workload(
         case=BenchmarkCase.model_validate(obj=case),
         recipe=recipe,
         device="cpu",
@@ -316,7 +318,7 @@ def test_gradient_verifier_still_rejects_broken_paths(
         modes=["forward_backward"],
     )
     torch.manual_seed(seed=67)
-    workload = components._prepare_workload(
+    workload = prepare_workload(
         case=BenchmarkCase.model_validate(obj=case),
         recipe=load_config(path=recipe_path),
         device="cpu",
@@ -343,7 +345,7 @@ def test_gradient_verifier_still_rejects_broken_paths(
     ]
     try:
         with pytest.raises(expected_exception=RuntimeError, match="gradient"):
-            components._verify(
+            verify_workload(
                 workload=workload, backward=True, aux_loss_weight=0.0
             )
     finally:
@@ -545,7 +547,7 @@ def test_preflight_fails_without_timing_or_success_report(
         path=suite, cases=cases, device="mps" if failure == "mps" else "cpu"
     )
     monkeypatch.setattr(
-        target=components,
+        target=runner,
         name="perf_counter",
         raising=False,
         value=lambda: pytest.fail(reason="Timing started before preflight"),
@@ -577,7 +579,7 @@ def test_clock_samples_exclude_warmup_and_convert_seconds_to_milliseconds(
     )
     samples = iter((1.0, 1.002, 2.0, 2.004))
     monkeypatch.setattr(
-        target=components,
+        target=runner,
         name="perf_counter",
         value=lambda: next(samples),
         raising=False,
