@@ -2402,7 +2402,6 @@ for recipe provenance and baseline-count wording only.
   not evidence of faster execution. Phase 11 authorizes no implementation,
   recipe changes or comparison runs.
 
-<<<<<<< HEAD
 ### 2026-10-17 · Implementation · Main-agent stages with independent review
 - **Context:** Approved documentation-only revision of the agent workflow.
 - **Observation:** The main agent now writes tests and implementation in
@@ -2422,7 +2421,7 @@ for recipe provenance and baseline-count wording only.
   approval, then their own commits. Reviewers are advisory, not enforcement.
   For this documentation update only, the owner requested edits on `main`
   without commits or pushes and will handle Git operations.
-=======
+
 ### 2026-10-16 · Implementation · Isolated component benchmark baselines
 - **Context:** S11.1 on `perf/component-benchmarks`: contract `965aff1`,
   approved minimal interface scaffold `1de7ecd`, test-only red `2b6c463` and
@@ -2468,4 +2467,3 @@ for recipe provenance and baseline-count wording only.
   usage; caches and prepared model weights remain included. CPU memory is
   explicitly unsupported/null. Review approval and S11.1 completion bookkeeping
   remain pending; whole-training benefits and model quality are unmeasured.
->>>>>>> d74da90 (docs(benchmarks): record verified S11.1 baselines)

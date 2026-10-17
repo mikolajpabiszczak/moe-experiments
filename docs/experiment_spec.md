@@ -629,7 +629,10 @@ settings and soft temperature endpoints. Device and benchmark seed come only
 from benchmark YAML. Dense cases require dense recipes; routers/MoE cases
 require compatible MoE recipes; soft operators/budgets require soft recipes.
 Dispatch consumes supplied sparse gates through `forward_with_gates` and uses
-the recipe's k_target for soft or top_k for discrete recipes. Only dispatch
+the recipe's k_target for soft or top_k for discrete recipes. Controlled gate
+selection and requested/retained/overflow accounting use the runtime float32
+budget, including its representation at capacity rounding boundaries, matching
+the model's capacity calculation. Only dispatch
 accepts the overloaded scenario. Only MoE FFNs accept diagnostics; soft FFNs
 reject `aux`. End temperature requires soft routing. Fixed allocation has no
 backward case. Validate all cases/recipes before building components or timing.
@@ -649,6 +652,12 @@ Clear parameter/input gradients before, not inside, timing. The synthetic
 objective is a nonuniform weighted mean of squared floating outputs; top-k
 auxiliary paths additionally use the recipe's auxiliary weight. This avoids
 constant total gate/budget mass as the backward objective.
+Before timing, require finite outputs/objective/gradients and a connected
+gradient in each expected path group. Require a nonzero gradient per group
+except mathematically constant paths: learned allocation with k_target=1 or
+one layer, and single-expert discrete router paths. These exceptions still
+require a present, finite gradient; unused experts need not all receive one.
+Single-expert MoE inputs and expert parameters still require nonzero gradients.
 
 Warmups are excluded from results. Synchronize MPS immediately before starting
 and before stopping each wall-clock sample; CPU synchronization is a no-op.
