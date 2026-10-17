@@ -12,21 +12,13 @@ import torch
 import typer
 
 from moe_experiments.benchmarks.runner import run_case
-from moe_experiments.benchmarks.verification import verify_workload
-from moe_experiments.benchmarks.workload import (
-    JsonValue,
-    prepare_workload,
-    validate_recipe,
-)
+from moe_experiments.benchmarks.workload import JsonValue, validate_recipe
 from moe_experiments.config.benchmark import (
     BenchmarkCase,
     load_benchmark_config,
 )
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.loader import load_config
-
-_prepare_workload = prepare_workload
-_verify = verify_workload
 
 
 def _git_output(*, repository: Path, arguments: list[str]) -> str:
