@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal, override
 
 import torch
@@ -18,6 +19,17 @@ from moe_experiments.training.schedule import (
     build_lr_scheduler,
     cosine_temperature,
 )
+
+
+@dataclass
+class _LayerRoutingAccumulator:
+    """Accumulate per-layer weighted routing means and rejection sums."""
+
+    mean_names: tuple[str, ...]
+    mean_sum: Tensor
+    tokens_dropped: Tensor
+    capacity_overflow: Tensor
+    token_count: int
 
 
 class ClassificationModule(LightningModule):
@@ -93,6 +105,14 @@ class ClassificationModule(LightningModule):
         elif alpha_start is not None or alpha_end is not None:
             raise ValueError("Alpha endpoints require a soft model")
         self._total_steps: int = 0
+        self._routing_accumulators: dict[
+            Literal["train", "val", "test"],
+            dict[int, _LayerRoutingAccumulator],
+        ] = {
+            "train": {},
+            "val": {},
+            "test": {},
+        }
         self.register_buffer(
             name="soft_alpha",
             tensor=torch.tensor(data=alpha_start)
@@ -211,26 +231,33 @@ class ClassificationModule(LightningModule):
         layer_metrics: dict[int, RoutingMetrics],
     ) -> None:
         for layer, metrics in layer_metrics.items():
-            means = {
-                "router_entropy": metrics.router_entropy,
-                "aux_loss": metrics.aux_loss,
-            }
-            counts = {"tokens_dropped": metrics.tokens_dropped}
-            for expert in range(metrics.expert_fraction.numel()):
-                means[f"expert_fraction_expert_{expert}"] = (
-                    metrics.expert_fraction[expert]  # scalar
+            mean_names = (
+                "router_entropy",
+                "aux_loss",
+                *(
+                    f"expert_fraction_expert_{expert}"
+                    for expert in range(metrics.expert_fraction.numel())
+                ),
+                *(
+                    f"mean_router_prob_expert_{expert}"
+                    for expert in range(metrics.mean_router_prob.numel())
+                ),
+            )
+            mean_values = torch.cat(
+                tensors=(
+                    metrics.router_entropy.unsqueeze(dim=0),
+                    metrics.aux_loss.unsqueeze(dim=0),
+                    metrics.expert_fraction,
+                    metrics.mean_router_prob,
                 )
-                means[f"mean_router_prob_expert_{expert}"] = (
-                    metrics.mean_router_prob[expert]  # scalar
-                )
-                counts[f"capacity_overflow_expert_{expert}"] = (
-                    metrics.capacity_overflow[expert]  # scalar
-                )
-            self._log_layer_values(
+            )
+            self._accumulate_layer_values(
                 stage=stage,
                 layer=layer,
-                means=means,
-                counts=counts,
+                mean_names=mean_names,
+                mean_values=mean_values,
+                tokens_dropped=metrics.tokens_dropped,
+                capacity_overflow=metrics.capacity_overflow,
                 token_count=metrics.token_count,
                 dtype=metrics.router_entropy.dtype,
             )
@@ -249,46 +276,129 @@ class ClassificationModule(LightningModule):
                 Means are token-weighted; rejection counts are summed.
         """
         for layer, metrics in layer_metrics.items():
-            means = {
-                "mean_active_experts": metrics.mean_active_experts,
-                "k": metrics.k,
-                "router_entropy": metrics.router_entropy,
-            }
-            counts = {"tokens_dropped": metrics.tokens_dropped}
-            for expert in range(metrics.capacity_overflow.numel()):
-                counts[f"capacity_overflow_expert_{expert}"] = (
-                    metrics.capacity_overflow[expert]
+            mean_names = ("mean_active_experts", "k", "router_entropy")
+            mean_values = torch.stack(
+                tensors=(
+                    metrics.mean_active_experts,
+                    metrics.k,
+                    metrics.router_entropy,
                 )
-            self._log_layer_values(
+            )
+            self._accumulate_layer_values(
                 stage=stage,
                 layer=layer,
-                means=means,
-                counts=counts,
+                mean_names=mean_names,
+                mean_values=mean_values,
+                tokens_dropped=metrics.tokens_dropped,
+                capacity_overflow=metrics.capacity_overflow,
                 token_count=metrics.token_count,
                 dtype=metrics.router_entropy.dtype,
             )
 
-    def _log_layer_values(
+    def _accumulate_layer_values(
         self,
         *,
         stage: Literal["train", "val", "test"],
         layer: int,
-        means: dict[str, Tensor],
-        counts: dict[str, Tensor],
+        mean_names: tuple[str, ...],
+        mean_values: Tensor,
+        tokens_dropped: Tensor,
+        capacity_overflow: Tensor,
         token_count: int,
         dtype: torch.dtype,
     ) -> None:
-        for values, reduction in ((means, "mean"), (counts, "sum")):
-            for name, value in values.items():
+        # Lightning reductions require floating-point counts.
+        weighted_means = mean_values.detach().to(dtype=dtype) * token_count
+        dropped = tokens_dropped.detach().to(dtype=dtype)
+        overflow = capacity_overflow.detach().to(dtype=dtype)
+        stage_layers = self._routing_accumulators[stage]
+        accumulator = stage_layers.get(layer)
+        if accumulator is None:
+            stage_layers[layer] = _LayerRoutingAccumulator(
+                mean_names=mean_names,
+                mean_sum=weighted_means,
+                tokens_dropped=dropped,
+                capacity_overflow=overflow,
+                token_count=token_count,
+            )
+            return
+        accumulator.mean_sum = accumulator.mean_sum + weighted_means
+        accumulator.tokens_dropped = accumulator.tokens_dropped + dropped
+        accumulator.capacity_overflow = (
+            accumulator.capacity_overflow + overflow
+        )
+        accumulator.token_count += token_count
+
+    def _flush_routing_metrics(
+        self, *, stage: Literal["train", "val", "test"]
+    ) -> None:
+        stage_layers = self._routing_accumulators[stage]
+        if not stage_layers:
+            return
+        try:
+            for layer, accumulator in stage_layers.items():
+                means = accumulator.mean_sum / accumulator.token_count
+                for index, name in enumerate(accumulator.mean_names):
+                    self.log(
+                        name=f"{stage}_moe_layer_{layer}_{name}",
+                        value=means[index],
+                        on_step=False,
+                        on_epoch=True,
+                        reduce_fx="mean",
+                        batch_size=accumulator.token_count,
+                    )
                 self.log(
-                    name=f"{stage}_moe_layer_{layer}_{name}",
-                    # Lightning reductions require floating-point counts.
-                    value=value.to(dtype=dtype),
+                    name=f"{stage}_moe_layer_{layer}_tokens_dropped",
+                    value=accumulator.tokens_dropped,
                     on_step=False,
                     on_epoch=True,
-                    reduce_fx=reduction,
-                    batch_size=token_count,
+                    reduce_fx="sum",
+                    batch_size=accumulator.token_count,
                 )
+                for expert in range(accumulator.capacity_overflow.numel()):
+                    self.log(
+                        name=(
+                            f"{stage}_moe_layer_{layer}"
+                            f"_capacity_overflow_expert_{expert}"
+                        ),
+                        value=accumulator.capacity_overflow[expert],
+                        on_step=False,
+                        on_epoch=True,
+                        reduce_fx="sum",
+                        batch_size=accumulator.token_count,
+                    )
+        finally:
+            stage_layers.clear()
+
+    @override
+    def on_train_epoch_start(self) -> None:
+        """Reset training routing accumulators at the start of an epoch."""
+        self._routing_accumulators["train"].clear()
+
+    @override
+    def on_validation_epoch_start(self) -> None:
+        """Reset validation routing accumulators at the start of an epoch."""
+        self._routing_accumulators["val"].clear()
+
+    @override
+    def on_test_epoch_start(self) -> None:
+        """Reset test routing accumulators at the start of an epoch."""
+        self._routing_accumulators["test"].clear()
+
+    @override
+    def on_train_epoch_end(self) -> None:
+        """Log accumulated training routing diagnostics for the epoch."""
+        self._flush_routing_metrics(stage="train")
+
+    @override
+    def on_validation_epoch_end(self) -> None:
+        """Log accumulated validation routing diagnostics for the epoch."""
+        self._flush_routing_metrics(stage="val")
+
+    @override
+    def on_test_epoch_end(self) -> None:
+        """Log accumulated test routing diagnostics for the epoch."""
+        self._flush_routing_metrics(stage="test")
 
     def _step(
         self,

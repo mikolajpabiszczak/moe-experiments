@@ -1,6 +1,5 @@
 from typing import Final
 
-import torch
 from jaxtyping import Float, Int
 from torch import Tensor
 from torch.nn import functional as F
@@ -39,16 +38,34 @@ def load_balancing_stats(
         RuntimeError: If indices are outside [0, E), or PyTorch rejects
             dtypes or devices.
     """
-    loss = load_balancing_loss(
-        router_probabilities=router_probabilities,
-        expert_indices=expert_indices,
-    )
-    zeros = torch.zeros(
-        size=(router_probabilities.shape[-1],),
-        dtype=router_probabilities.dtype,
-        device=router_probabilities.device,
-    )
-    return loss, zeros, zeros
+    if router_probabilities.ndim != 3 or expert_indices.ndim != 3:
+        raise ValueError(
+            "Expected rank-3 router probabilities and expert indices"
+        )
+    if (
+        router_probabilities.numel() == 0
+        or expert_indices.numel() == 0
+        or expert_indices.shape[:2] != router_probabilities.shape[:2]
+    ):
+        raise ValueError(
+            "Expected nonempty router probabilities and matching token shapes"
+        )
+
+    num_experts = router_probabilities.shape[-1]
+    # MPS reports invalid scatter indices asynchronously, possibly at shutdown.
+    if ((expert_indices < 0) | (expert_indices >= num_experts)).any().item():
+        raise RuntimeError(f"Expert indices must be in [0, {num_experts})")
+    # PyTorch names this input at runtime but tensor in its type stub.
+    assignments = F.one_hot(
+        expert_indices, num_classes=num_experts
+    )  # (B, L, K, E)
+    assignments = assignments.reshape(shape=(-1, num_experts))  # (K*T, E)
+    fractions = assignments.to(dtype=router_probabilities.dtype).mean(
+        dim=0
+    )  # (E,)
+    mean_probabilities = router_probabilities.mean(dim=(0, 1))  # (E,)
+    loss = num_experts * (fractions * mean_probabilities).sum()
+    return loss, fractions.detach(), mean_probabilities.detach()
 
 
 def load_balancing_loss(
@@ -79,30 +96,8 @@ def load_balancing_loss(
         RuntimeError: If indices are outside [0, E), or PyTorch rejects
             dtypes or devices.
     """
-    if router_probabilities.ndim != 3 or expert_indices.ndim != 3:
-        raise ValueError(
-            "Expected rank-3 router probabilities and expert indices"
-        )
-    if (
-        router_probabilities.numel() == 0
-        or expert_indices.numel() == 0
-        or expert_indices.shape[:2] != router_probabilities.shape[:2]
-    ):
-        raise ValueError(
-            "Expected nonempty router probabilities and matching token shapes"
-        )
-
-    num_experts = router_probabilities.shape[-1]
-    # MPS reports invalid scatter indices asynchronously, possibly at shutdown.
-    if ((expert_indices < 0) | (expert_indices >= num_experts)).any().item():
-        raise RuntimeError(f"Expert indices must be in [0, {num_experts})")
-    # PyTorch names this input at runtime but tensor in its type stub.
-    assignments = F.one_hot(
-        expert_indices, num_classes=num_experts
-    )  # (B, L, K, E)
-    assignments = assignments.reshape(shape=(-1, num_experts))  # (K*T, E)
-    fractions = assignments.to(dtype=router_probabilities.dtype).mean(
-        dim=0
-    )  # (E,)
-    mean_probabilities = router_probabilities.mean(dim=(0, 1))  # (E,)
-    return num_experts * (fractions * mean_probabilities).sum()
+    loss, _, _ = load_balancing_stats(
+        router_probabilities=router_probabilities,
+        expert_indices=expert_indices,
+    )
+    return loss
