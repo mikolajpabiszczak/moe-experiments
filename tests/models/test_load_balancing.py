@@ -7,7 +7,10 @@ import pytest
 import torch
 from torch import Tensor
 
-from moe_experiments.models.load_balancing import load_balancing_loss
+from moe_experiments.models.load_balancing import (
+    load_balancing_loss,
+    load_balancing_stats,
+)
 from moe_experiments.models.moe import MoEFFN
 from moe_experiments.models.router import TopKRouter
 
@@ -394,3 +397,49 @@ def test_topk_balancing_rejects_empty_assignments(
                 size=(1, 2, 0), dtype=torch.int64, device=device
             ),
         )
+
+
+def test_load_balancing_stats_returns_loss_and_detached_statistics(
+    device: torch.device,
+) -> None:
+    logits = torch.tensor(
+        data=[
+            [
+                [math.log(0.6), math.log(0.3), math.log(0.1)],
+                [math.log(0.2), math.log(0.3), math.log(0.5)],
+            ]
+        ],
+        device=device,
+        requires_grad=True,
+    )
+    probabilities = logits.softmax(dim=-1)
+    indices = torch.tensor(data=[[[0, 1], [2, 1]]], device=device)
+
+    loss, fractions, mean_probabilities = load_balancing_stats(
+        router_probabilities=probabilities, expert_indices=indices
+    )
+
+    assert loss.shape == ()
+    assert fractions.shape == mean_probabilities.shape == (3,)
+    assert fractions.dtype == mean_probabilities.dtype == probabilities.dtype
+    assert (
+        fractions.device == mean_probabilities.device == probabilities.device
+    )
+    assert not fractions.requires_grad
+    assert not mean_probabilities.requires_grad
+    assert fractions.grad_fn is None
+    assert mean_probabilities.grad_fn is None
+    torch.testing.assert_close(
+        actual=loss, expected=torch.tensor(data=0.975, device=device)
+    )
+    torch.testing.assert_close(
+        actual=fractions,
+        expected=torch.tensor(data=[0.25, 0.5, 0.25], device=device),
+    )
+    torch.testing.assert_close(
+        actual=mean_probabilities,
+        expected=torch.tensor(data=[0.4, 0.3, 0.3], device=device),
+    )
+    loss.backward()
+    assert logits.grad is not None
+    assert logits.grad.abs().sum() > 0.0

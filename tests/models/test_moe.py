@@ -1709,3 +1709,38 @@ def test_dropped_ffn_tokens_preserve_transformer_residual(
     torch.testing.assert_close(
         actual=block(x=x), expected=after_attention + expected_ffn
     )
+
+
+def test_metrics_forward_shares_balancing_statistics_reductions() -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=4,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=1.25,
+        top_k=2,
+    )
+    x = torch.randn(size=(2, 3, 4))
+    with torch.inference_mode():
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU]
+        ) as aux_profiler:
+            layer.forward_with_aux_loss(x=x)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU]
+        ) as metrics_profiler:
+            layer.forward_with_metrics(x=x)
+    aux_counts = {
+        event.key: event.count for event in aux_profiler.key_averages()
+    }
+    metrics_counts = {
+        event.key: event.count for event in metrics_profiler.key_averages()
+    }
+    # Regression: forward_with_metrics recomputed E equality scans and mean
+    # probabilities instead of reusing load_balancing_stats reductions.
+    assert metrics_counts.get("aten::eq", 0) == aux_counts.get("aten::eq", 0)
+    assert (
+        metrics_counts.get("aten::mean", 0)
+        == aux_counts.get("aten::mean", 0) + 1
+    )
