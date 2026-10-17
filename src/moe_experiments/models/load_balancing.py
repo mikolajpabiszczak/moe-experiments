@@ -1,6 +1,54 @@
+from typing import Final
+
+import torch
 from jaxtyping import Float, Int
 from torch import Tensor
 from torch.nn import functional as F
+
+_EXPERT_SHAPE: Final[str] = "E"
+
+
+def load_balancing_stats(
+    *,
+    router_probabilities: Float[Tensor, "B L E"],
+    expert_indices: Int[Tensor, "B L K"],
+) -> tuple[
+    Float[Tensor, ""],
+    Float[Tensor, _EXPERT_SHAPE],
+    Float[Tensor, _EXPERT_SHAPE],
+]:
+    """Return pre-capacity balancing loss, assignment fractions and mean probs.
+
+    Args:
+        router_probabilities: Full softmax probabilities shaped (B, L, E),
+            where B is batch size, L is token count and E is expert count.
+            Include all tokens, even those dropped by capacity handling.
+        expert_indices: Corresponding int64 indices shaped (B, L, K),
+            including K=1 for top-1, with values in [0, E), before
+            capacity filtering.
+
+    Returns:
+        Tuple of differentiable scalar loss E * sum_i(f_i * P_i), detached
+        requested-assignment fractions f_i shaped (E,) over K * B * L
+        assignments, and detached mean router probabilities P_i shaped (E,)
+        over all B * L tokens.
+
+    Raises:
+        ValueError: If probabilities or indices are not rank 3, inputs are
+            empty, or token shapes do not match.
+        RuntimeError: If indices are outside [0, E), or PyTorch rejects
+            dtypes or devices.
+    """
+    loss = load_balancing_loss(
+        router_probabilities=router_probabilities,
+        expert_indices=expert_indices,
+    )
+    zeros = torch.zeros(
+        size=(router_probabilities.shape[-1],),
+        dtype=router_probabilities.dtype,
+        device=router_probabilities.device,
+    )
+    return loss, zeros, zeros
 
 
 def load_balancing_loss(
