@@ -630,3 +630,132 @@ failing tests, and surgical implementation following the project standards.
     Ruff lint/format, ty and whitespace checks passed. No training, forwards,
     downloads or accelerator checks were run in this recipe/documentation step.
     Review approved; no commit or comparison run.
+
+## Phase 11: Performance investigation and optimization
+
+Deferred investigation backlog, not approved implementation or promised speedups.
+The [preliminary MPS review](../OBSERVATIONS.md#2026-10-16--implementation--preliminary-mps-performance-review)
+identified routing diagnostics, scalar synchronization, expert dispatch and
+data loading as candidates. Its synthetic FFN timings are not full-training
+throughput measurements.
+
+Initial benchmarks cover isolated, locally tested real components, not the
+whole pipeline. Model-component benchmarks need no Trainer, MLflow, checkpoint
+I/O or training run. Whole-pipeline throughput measurement is an optional,
+separately approved follow-up, not an acceptance requirement for Phase 11.
+Component improvements must not be reported as whole-training speedups.
+
+All steps remain unchecked and require fresh Plan and Review gates. S11.1
+establishes the baseline before any optimization; S11.2-S11.5 are separate
+candidates, not a mandatory combined rewrite. Choose their order from measured
+bottlenecks. Define numerical tolerances, regression risks and performance
+acceptance criteria before each implementation, then review correctness,
+runtime and memory against the same component baseline workload.
+
+Preserve current experiment contracts unless a separate revision is approved:
+raw gates, stable ties, capacity/drop behavior, gradients, metric definitions
+and reductions, seeding, checkpoint selection and once-only final testing.
+Do not silently sample diagnostics, remove operational validation, change
+precision or alter recipes to obtain a speedup. Use synthetic or training/
+validation inputs, never repeated official-test evaluation. New dependencies,
+downloads and runs longer than smoke checks need separate approval; full
+comparisons remain owner-launched.
+
+- [x] **S11.1** Establish repeatable component performance baselines.
+  - Benchmark real dense/MoE FFNs, routers, soft top-k, dispatch through public
+    component interfaces and diagnostic computation. Reuse inputs/builders
+    from existing correctness tests where useful, not test-run timings or
+    doubles replacing the behavior being measured.
+  - Select a small set of distinct cases: representative recipe dimensions,
+    balanced/overloaded experts, capacity overflow, fixed top-1/top-2,
+    fixed/learned soft budgets and diagnostics enabled/disabled. Avoid an
+    exhaustive cross-product.
+  - Record revision/worktree state, tool versions, backend, precision, seeds,
+    shapes, warmup/repetition policy and instrumentation. Measure forward and
+    forward/backward latency, component throughput, variability and
+    backend-supported memory use. Run timing outside coverage and test-only
+    jaxtyping/beartype instrumentation; collect operator counts separately.
+  - Use local MPS for production-backend measurements, synchronizing timing
+    boundaries; CPU checks do not establish MPS performance. Report unavailable
+    backends explicitly, without fallback or unexecuted performance claims.
+  - Distinguish requested and retained expert work from overhead. Equal-width
+    top-1 experts have roughly dense FFN arithmetic before dropping; top-2
+    roughly doubles it. Expert count alone does not imply a speedup.
+  - Implemented the isolated `benchmark` CLI, strict recipe-referencing YAML,
+    separate timing/profiling/memory passes and exclusive JSON reporting,
+    split across `workload.py`, `verification.py`, `runner.py` and
+    `components.py`. The shipped MPS baseline has 18 cases and 35 forward/
+    backward result rows.
+  - Behavioral red established invalid configuration acceptance before green;
+    scaffold failures were not counted as behavioral evidence. Frozen tests
+    and existing component references remain unchanged during implementation.
+  - Verified: 76 benchmark/configuration/CLI/loader tests, 153 existing CPU model
+    regressions, four selected native MPS regressions, Ruff lint/format and ty.
+    Two bounded MPS baseline reports each contain 700 finite timing samples;
+    summary statistics, throughput, operator counts, allocation-only execution
+    and controlled dispatch counts were checked. Memory observations are
+    snapshots, not peaks; no full pipeline, datasets or optimizer updates ran.
+  - See the [baseline evidence](../OBSERVATIONS.md#2026-10-16--implementation--isolated-component-benchmark-baselines).
+- [ ] **S11.2** Investigate shared routing statistics and metric aggregation.
+  - Measure duplicated assignment fractions/mean probabilities in balancing
+    loss and diagnostics, per-expert reductions and per-scalar logging calls.
+    Epoch-only logging still computes and accumulates diagnostics every batch;
+    increasing log_every_n_steps does not remove that work.
+  - Candidate: reuse statistics from the same routing execution and consolidate
+    accumulation without changing differentiable auxiliary loss, detached
+    diagnostics, token-weighted means, rejection sums, metric names or stage/
+    epoch resets. Preserve diagnostics at zero auxiliary weight.
+  - Reuse component loss/metric references and aggregation integration tests;
+    verify numerical and gradient equivalence plus component-level benefit.
+    Measure Lightning aggregation/logging only in a separately scoped, isolated
+    real-component harness if pursued; FFN timings cannot establish its cost.
+- [ ] **S11.3** Investigate soft-routing scalar synchronization.
+  - Attribute device-to-Python reads in budget/operator/gate validation and
+    detached cap/capacity calculations. The initial six-layer soft forward
+    counted 74 scalar reads versus six for fixed top-k; remeasure rather than
+    treating these counts as permanent contracts.
+  - Candidates: combine validity reductions, reuse detached budget values for
+    discrete decisions and avoid redundant internal checks. Keep tensor budgets
+    in the differentiable path and preserve public invalid-input behavior.
+    Retain the MPS invalid-index protection unless an equally safe replacement
+    is separately verified.
+  - Reuse uninstrumented boundary tests, soft numerical/gradient references and
+    learned-budget checks; compare synchronization counts and actual runtime.
+- [ ] **S11.4** Investigate assignment dispatch and output accumulation.
+  - Measure per-expert assignment scans/nonzero extraction, capacity sorting,
+    gathers, expert execution and repeated full-output allocations from
+    out-of-place index_add. Dynamic shapes and smaller matrix operations can
+    outweigh sparse arithmetic savings, especially as expert count grows.
+  - Candidates: group assignments once and reduce repeated output accumulation.
+    Consider batched/grouped expert execution only if simpler changes leave a
+    measured bottleneck; no custom kernels or new dependencies are authorized.
+  - Reuse independent dispatch references for raw weights, stable ties,
+    capacity overflow, token order, noncontiguous inputs, empty/rejected
+    assignments and selective router/expert/input gradients. Rejected
+    assignments must still avoid expert execution.
+- [ ] **S11.5** Investigate data-loader concurrency.
+  - Benchmark transforms and loader throughput in isolation using fixed local
+    inputs before changing the current zero-worker recipes; compare zero, two
+    and four workers on the target machine, without downloads or training.
+    AutoAugment is a candidate CPU bottleneck, not a measured finding of the
+    preliminary FFN review. Loader throughput alone does not establish
+    accelerator idle time or whole-training benefit.
+  - Check startup/process-memory costs and seeded loader/augmentation replay
+    across runs and epochs. Apply approved shared settings consistently across
+    comparison variants and record that worker changes can change RNG streams.
+    Do not assume pinned memory benefits MPS. Persistent workers remain disabled
+    unless their lifecycle/seeding change receives separate approval.
+- [ ] **S11.6** Review component performance and retained experiment behavior.
+  - Compare accepted candidates against S11.1 with identical component workloads
+    and explicit diagnostic/auxiliary settings. Measure candidates separately
+    and together where they affect the same component. Report component latency,
+    throughput, memory, variability and realized expert work, without inferring
+    whole-training gains.
+  - Reuse relevant component correctness tests and focused existing integration
+    regressions where required by affected behavior; whole-pipeline timing is
+    not an acceptance criterion. Review backend limitations, numerical
+    differences and comparison fairness; do not claim CUDA results without a
+    CUDA host or model-quality equivalence from synthetic timing checks.
+  - Record results, rejected candidates and trade-offs in OBSERVATIONS.md.
+    Update contracts/usage only for separately approved behavior changes, and
+    mark each step complete only after its verification and review approval.

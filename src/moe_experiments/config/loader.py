@@ -57,6 +57,29 @@ class _ConfigLoader(yaml.SafeLoader):
         return super().construct_mapping(node=node, deep=deep)
 
 
+def load_yaml_mapping(*, path: Path) -> dict[object, object]:
+    """Read a standalone UTF-8 YAML mapping with strict key handling.
+
+    Args:
+        path: Path to a UTF-8 YAML file.
+
+    Returns:
+        The parsed mapping, without schema validation or execution.
+
+    Raises:
+        OSError: If the file cannot be opened or read.
+        UnicodeDecodeError: If the file is not valid UTF-8.
+        yaml.YAMLError: If YAML parsing or safe construction fails, including
+            duplicate keys and unsupported merge-key inheritance.
+        ValueError: If the document is not a mapping.
+    """
+    with path.open(encoding="utf-8") as stream:
+        values = yaml.load(stream=stream, Loader=_ConfigLoader)
+    if not isinstance(values, dict):
+        raise ValueError(f"Configuration in {path} must be a YAML mapping")
+    return values
+
+
 def load_config(path: Path) -> ExperimentConfig:
     """Read a standalone UTF-8 YAML mapping and validate its run settings.
 
@@ -75,8 +98,4 @@ def load_config(path: Path) -> ExperimentConfig:
         ValueError: If the document is not a mapping.
         pydantic.ValidationError: If settings fail schema validation.
     """
-    with path.open(encoding="utf-8") as stream:
-        values = yaml.load(stream=stream, Loader=_ConfigLoader)
-    if not isinstance(values, dict):
-        raise ValueError(f"Configuration in {path} must be a YAML mapping")
-    return ExperimentConfig.model_validate(obj=values)
+    return ExperimentConfig.model_validate(obj=load_yaml_mapping(path=path))

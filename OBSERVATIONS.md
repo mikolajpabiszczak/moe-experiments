@@ -2358,6 +2358,50 @@ for recipe provenance and baseline-count wording only.
   with Typer's standard exit status 2, never starting work; `--help` exits 0.
   No dependencies, recipes, numerical behavior or artifact conventions change.
 
+### 2026-10-16 · Implementation · Preliminary MPS performance review
+- **Context:** Read-only review at `0a73b6f`, followed by documentation-only
+  recording in [Phase 11](docs/implementation_plan.md#phase-11-performance-investigation-and-optimization).
+  The worktree had an untracked docker-compose.yaml; tracked code was unchanged.
+  No MLflow run, dataset access, checkpoint evaluation or optimizer update.
+- **Observation:** Preliminary MPS float32 FFN forward/backward medians were
+  5.48 ms for dense; 9.90 ms for four-expert top-1 without auxiliary loss or
+  diagnostics; 11.09 ms with auxiliary loss; and 15.50 ms with auxiliary loss
+  and diagnostics. Four-expert top-2 with auxiliary loss/diagnostics took
+  25.96 ms. Soft four-expert k=1.25 took 17.81 ms without diagnostics and
+  25.65 ms with diagnostics. These exclude attention, data loading, optimizer
+  updates, Lightning logging and MLflow; they are not full-training throughput
+  or measured optimization gains.
+- **Evidence / reasoning:** The existing environment reported Python 3.14.3,
+  torch 2.14.1 and available MPS, with CUDA unavailable. Synthetic inputs used
+  seed 67, shape (128, 65, 192), hidden width 768, dropout 0, capacity factor
+  1.25 and warning-only deterministic algorithms. Soft routing used tau=1.0,
+  hard_threshold_coeff=1.25, alpha=1.0 and differentiable scalar k=1.25.
+  Each path used two warmups and three timed repetitions, synchronizing MPS
+  before and after forward/backward and clearing gradients between repetitions.
+  The objective was mean squared FFN output, plus 0.01 times the auxiliary
+  loss where enabled; no parameters were updated.
+  Separate operator counting on six-layer metric forwards with synthetic
+  (2, 3, 32, 32) images observed six scalar reads, 24 nonzero extractions and
+  24 index_add calls for discrete four-expert routing. Learned soft k=1.25
+  observed 74 scalar reads, 30 nonzero extractions and 24 index_add calls.
+  Counts describe those forwards, not timing attribution or supported contracts.
+  Code inspection found duplicated routing-statistic reductions, repeated
+  scalar validation/capacity reads and per-expert out-of-place accumulation.
+  At production batch dimensions, each float32 token-output buffer is about
+  6.1 MiB. All shipped recipes select zero workers, but data-wait/AutoAugment
+  time was not measured. MPS nondeterministic indexing warnings remained visible.
+- **Consequence:** Investigate shared diagnostic computation, fewer scalar
+  synchronizations, dispatch allocation/scanning and loader concurrency as
+  separate measured candidates. Preserve public validation, including the
+  existing MPS invalid-index safeguard, and differentiable budget paths.
+  Repeat with representative routing states, temperatures and end-to-end
+  workloads before prioritizing or claiming gains. Small sequential timing
+  samples without a load/thermal study do not establish robust speedup ratios.
+  Equal-width top-1 routing has roughly dense expert FFN arithmetic before
+  dropping; top-2 roughly doubles it, so sparse parameter selection alone is
+  not evidence of faster execution. Phase 11 authorizes no implementation,
+  recipe changes or comparison runs.
+
 ### 2026-10-17 · Implementation · Main-agent stages with independent review
 - **Context:** Approved documentation-only revision of the agent workflow.
 - **Observation:** The main agent now writes tests and implementation in
@@ -2377,3 +2421,120 @@ for recipe provenance and baseline-count wording only.
   approval, then their own commits. Reviewers are advisory, not enforcement.
   For this documentation update only, the owner requested edits on `main`
   without commits or pushes and will handle Git operations.
+
+### 2026-10-16 · Implementation · Isolated component benchmark baselines
+- **Context:** S11.1 on `perf/component-benchmarks`: contract `965aff1`,
+  approved minimal interface scaffold `1de7ecd`, test-only red `2b6c463` and
+  implementation-only green `0296cbe`. This implements the later approved
+  component-only scope; it does not authorize S11.2-S11.6 optimizations.
+- **Observation:** The new package benchmark command measures resident-input
+  real components without Trainer, data, optimizer updates, checkpoint I/O or
+  MLflow runs. Eighteen explicit cases cover FFNs, routers, soft top-k,
+  supplied-gate dispatch and fixed/learned layer budgets. Each baseline has
+  35 result rows with five warmups and twenty measured iterations per row.
+  Timing, CPU-visible operator counting and synchronized MPS memory snapshots
+  are separate passes. Forward and forward/backward have distinct result rows;
+  fixed allocation has no backward workload.
+- **Evidence / reasoning:** The independent test stage produced fifteen
+  behavioral schema failures, including `warmup=0` failing to raise
+  ValidationError. Twelve scaffold failures were not red evidence. Green
+  passed 76 benchmark/configuration/CLI/loader tests, 153 existing CPU model
+  regressions, four native MPS gradient/allocation regressions and full
+  Ruff lint/format and ty checks, without changing approved tests or models.
+  Two production-dimension MPS runs used
+  `configs/benchmarks/components.yaml` with seed 67, float32, batch 128,
+  65 tokens and width 192. Both record source revision `0296cbe` and
+  dirty=true: source/tests were committed, while the README update and
+  unrelated untracked compose file remained. The gitignored local reports are
+  [baseline](artifacts/benchmarks/s11-1-0296cbe-mps.json) and
+  [repeat](artifacts/benchmarks/s11-1-0296cbe-mps-repeat.json).
+  Each report's 700 positive finite samples, case identities and summary/
+  throughput calculations were checked. Balanced dispatch requested/retained
+  16640 assignments; overloaded dispatch retained 10400 and rejected 6240.
+  Allocation profiles contained no linear operations. MPS nondeterministic
+  indexing warnings remained visible; CUDA was not executed.
+- **Consequence:** These reports are reusable component baselines, not
+  optimization results. For example, dense FFN forward/backward medians were
+  5.49/5.57 ms, top-1 FFN with diagnostics 15.18/16.51 ms, and soft FFN with
+  start-temperature diagnostics 28.03/24.76 ms across the two runs. Variability
+  and order/backend effects prevent treating a single ratio as a robust gain;
+  even top-1 auxiliary forward measured faster than plain forward in both runs.
+  Compare identical workloads before/after each approved change, including
+  realized expert work: overflow can be faster simply because it executes
+  fewer assignments. Profiler dispatch counts differ from the earlier
+  TorchDispatchMode counting method and must not be compared as identical
+  measurements. Memory is retained-state tensor/driver allocation, not peak
+  usage; caches and prepared model weights remain included. CPU memory is
+  explicitly unsupported/null. Review approval and S11.1 completion bookkeeping
+  remain pending; whole-training benefits and model quality are unmeasured.
+
+### 2026-10-17 · Error · Benchmark runtime accounting and constant gradients
+- **Context:** S11.1 MR #20 corrections on `perf/component-benchmarks`,
+  contract `439c9d6`, main-agent red `6915c4c` and green `d80341a`.
+  The interrupted test-agent handoff was cancelled without edits; red and
+  green were authored by the main agent under the updated workflow.
+- **Observation:** Controlled dispatch accounting used the recipe's Python
+  float while the real model used its float32 budget. For k_target=1.2,
+  ten tokens, four experts and capacity_factor=1, the old report retained
+  six assignments and rejected fourteen, but real experts executed eight
+  and rejected twelve. Unconditional nonzero-gradient checks also rejected
+  valid learned allocations at target one or one layer, and single-expert
+  discrete routers, including the router path within an MoE FFN.
+- **Evidence / reasoning:** Float32 represents 1.2 as 1.2000000476837158,
+  crossing the ceiling boundary from capacity three to four. Real expert
+  hooks independently establish eight executed assignments. During red
+  authoring, independent reviewer `benchmark-gradient-review` confirmed that
+  the initial probe incorrectly counted the leading singleton batch axis;
+  counting all non-feature dimensions corrected the probe without changing
+  expected eight/twelve. The reviewer also recommended normal eta and
+  router zero-gradient rejection cases, added before committing red.
+  The final red run showed the report mismatch and four legitimate-gradient
+  failures, with twenty other cases passing. Allocation's zero excess-budget
+  factor or singleton softmax, and a single-expert router's singleton
+  softmax, explain the exact zero derivatives. Green passed 95 focused
+  benchmark/configuration/loader/CLI/model-reference tests, two MPS
+  model-reference checks and full Ruff lint/format and ty checks. A separate
+  uninstrumented tiny MPS benchmark produced all five backward rows with
+  finite samples, memory observations, backward profiles and dispatch
+  counts twenty/eight/twelve. Independent implementation reviewer
+  `benchmark-fix-review` found no significant issues. Tests stayed fixed
+  during green; all stage commit hooks passed.
+- **Consequence:** Controlled gate generation/accounting consumes the same
+  float32 budget as execution. The verifier permits zero only for identified
+  constant path groups, still requiring present finite gradients. Ordinary
+  eta/router paths and single-expert MoE input/expert paths retain nonzero
+  checks. Fault-injection regressions protect missing, nonfinite and
+  unexpectedly zero gradients without replacing measured model mathematics.
+  This corrects benchmark reporting/validation, not production model behavior
+  or performance. Integer-budget baseline reports are unaffected and remain
+  unchanged. No datasets, full pipeline or long runs were used; temporary
+  MPS smoke inputs/reports were removed. Known MPS nondeterministic indexing
+  warnings remained visible; CUDA and full-training effects were not tested.
+
+### 2026-10-17 · Error · Singleton soft-routing constant gradient paths
+- **Context:** S11.1 MR #20 follow-up review maintenance on
+  `perf/component-benchmarks`: contract `1248732`, red `2eae16b` and green
+  `56ad096`.
+- **Observation:** A valid fixed-soft recipe with `num_experts=1` and
+  `0 < k_target < 1` (such as `k_target=0.5`) has a single gate equal to its
+  budget `k`. The previous constant-gradient exemptions only covered discrete
+  `TopKRouter` paths when `num_experts == 1`, so `forward_backward` workloads
+  for `soft_top_k`, `router` and `moe_ffn` failed `_verify` on singleton-soft
+  recipes.
+- **Evidence / reasoning:** In `SoftTopK.backward`, row softmax `weights` over
+  a single expert is identically one, making `mean_gradient == grad_output`,
+  `grad_logits == 0` and `grad_alpha == 0` while `grad_k = mean_gradient.sum()`
+  is nonzero. Red `2eae16b` reproduced the three expected `RuntimeError`
+  failures on `single-soft-operator` (`input`), `single-soft-router` (`input`)
+  and `single-soft-moe` (`temperature`), with 27 other cases passing. Green
+  `56ad096` exempted `temperature` for soft `num_experts == 1` workloads,
+  `input` for `soft_top_k`, `input`/`parameters` for both discrete and soft
+  `router`, and `router` for both discrete and soft `moe_ffn`. All 71 focused
+  benchmark, config and CLI tests, Ruff lint/format and `ty check` passed with
+  committed tests unchanged.
+- **Consequence:** Singleton-soft backward benchmarks now pass preflight
+  verification while still requiring connected finite gradients on all groups
+  and nonzero gradients on the soft `budget` and MoE `input`/`experts` paths.
+  Fault-injection checks also verify that zero `budget` or multi-expert
+  `temperature` gradients are rejected. Existing four-expert baseline reports
+  and production model behavior are unaffected.
