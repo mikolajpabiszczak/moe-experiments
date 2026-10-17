@@ -696,7 +696,7 @@ comparisons remain owner-launched.
     and controlled dispatch counts were checked. Memory observations are
     snapshots, not peaks; no full pipeline, datasets or optimizer updates ran.
   - See the [baseline evidence](../OBSERVATIONS.md#2026-10-16--implementation--isolated-component-benchmark-baselines).
-- [ ] **S11.2** Investigate shared routing statistics and metric aggregation.
+- [x] **S11.2** Investigate shared routing statistics and metric aggregation.
   - Measure duplicated assignment fractions/mean probabilities in balancing
     loss and diagnostics, per-expert reductions and per-scalar logging calls.
     Epoch-only logging still computes and accumulates diagnostics every batch;
@@ -709,6 +709,19 @@ comparisons remain owner-launched.
     verify numerical and gradient equivalence plus component-level benefit.
     Measure Lightning aggregation/logging only in a separately scoped, isolated
     real-component harness if pursued; FFN timings cannot establish its cost.
+  - Approved: `load_balancing_stats` returns `(loss, expert_fraction,
+    mean_router_prob)` from one reduction pass, shared with `load_balancing_loss`
+    and `MoEFFN.forward_with_metrics`. `ClassificationModule` accumulates
+    per-stage, per-layer routing diagnostics across steps and calls `self.log`
+    once per metric at epoch end, keeping the S11.1 benchmark schema fixed and
+    deferring `accepted[positions]` dispatch changes to S11.4.
+  - Verified: 237 CPU tests and 30 native MPS tests passed alongside Ruff
+    lint/format and ty. In the MPS component benchmark, `top1-ffn-metrics` and
+    `top2-ffn-metrics` forward operator counts dropped (`aten::mean` 8→3,
+    `aten::eq` 8→4, `aten::stack` 1→0). In an isolated six-layer MPS logging
+    probe, per-batch accumulation dropped from 11.06 ms to 0.59 ms (discrete)
+    and from 5.70 ms to 0.28 ms (soft). See the
+    [S11.2 evidence](../OBSERVATIONS.md#2026-10-17--implementation--shared-routing-statistics-and-deferred-epoch-logging).
 - [ ] **S11.3** Investigate soft-routing scalar synchronization.
   - Attribute device-to-Python reads in budget/operator/gate validation and
     detached cap/capacity calculations. The initial six-layer soft forward
