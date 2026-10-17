@@ -2357,3 +2357,23 @@ for recipe provenance and baseline-count wording only.
   data-stage freshness inputs. Root invocation without arguments shows help
   with Typer's standard exit status 2, never starting work; `--help` exits 0.
   No dependencies, recipes, numerical behavior or artifact conventions change.
+
+### 2026-10-17 · Implementation · Main-agent stages with independent review
+- **Context:** Approved documentation-only revision of the agent workflow.
+- **Observation:** The main agent now writes tests and implementation in
+  sequential, separately committed red/green stages. Independent read-only
+  reviewers examine suspected test defects, disputed requirements and proposed
+  weaker checks. The Plan assesses review needs for high-risk behavior even
+  when tests pass; the user retains approval authority.
+- **Evidence / reasoning:** Shared authoring context avoids mandatory handoffs,
+  but can also carry the same mistaken assumption into tests and implementation.
+  Independent expected values and risk-based review address that risk better
+  than escalation only on failure. Reduced handoff overhead is an expectation,
+  not a measured token saving; main-agent context can grow.
+- **Consequence:** This supersedes mandatory test/implementation subagents in
+  the earlier workflow entries, not branch checkpoints, test-first evidence,
+  separate commits or approval gates. Ordinary implementation failures stay
+  with the main agent; test corrections require independent advice and user
+  approval, then their own commits. Reviewers are advisory, not enforcement.
+  For this documentation update only, the owner requested edits on `main`
+  without commits or pushes and will handle Git operations.
