@@ -244,6 +244,8 @@ def _prepare_workload(
                 leaves += (k, alpha)
                 groups["budget"] = (k,)
                 groups["temperature"] = (alpha,)
+                if moe.num_experts == 1:
+                    zero_groups.add("temperature")
                 if case.component != "soft_top_k":
                     assert moe.tau is not None
                     assert moe.hard_threshold_coeff is not None
@@ -254,12 +256,17 @@ def _prepare_workload(
                         hard_threshold_coeff=moe.hard_threshold_coeff,
                     )
             if case.component == "soft_top_k":
+                if moe.num_experts == 1:
+                    zero_groups.add("input")
 
                 def forward() -> _Result:
                     return soft_top_k(logits=x, k=k, alpha=alpha), None, None
 
                 output_shape = input_shape
             elif case.component == "router":
+                if moe.num_experts == 1:
+                    # A single gate equals 1 or k, constant in logits.
+                    zero_groups.update(("input", "parameters"))
                 if soft_router is not None:
                     module = soft_router
 
@@ -279,9 +286,6 @@ def _prepare_workload(
                         top_k=moe.top_k,
                     )
                     module = router
-                    if moe.num_experts == 1:
-                        # Singleton softmax is constant in inputs/parameters.
-                        zero_groups.update(("input", "parameters"))
 
                     def forward() -> _Result:
                         return router(x=x)[2], None, None
@@ -358,7 +362,7 @@ def _prepare_workload(
 
                 if case.component != "dispatch":
                     groups["router"] = tuple(ffn.router.proj.parameters())
-                    if not soft and moe.num_experts == 1:
+                    if moe.num_experts == 1:
                         zero_groups.add("router")
     if module is not None:
         module.to(device=device, dtype=torch.float32)
