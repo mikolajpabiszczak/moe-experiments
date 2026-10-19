@@ -300,6 +300,107 @@ def test_variable_real_router_gradients(device: torch.device) -> None:
         )
 
 
+@pytest.mark.parametrize(argnames="supplied_gates", argvalues=[False, True])
+def test_dispatch_outputs_and_graphs_survive_later_forward(
+    device: torch.device, supplied_gates: bool
+) -> None:
+    torch.manual_seed(seed=27)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=0.6,
+        top_k=2,
+    ).to(device=device)
+    reference = deepcopy(x=layer)
+    inputs = [
+        torch.randn(size=(2, 3, 4), device=device).requires_grad_()
+        for _ in range(2)
+    ]
+    reference_inputs = [
+        value.detach().clone().requires_grad_() for value in inputs
+    ]
+    gates = (
+        [
+            torch.tensor(
+                data=[
+                    [[0.8, 0.2, 0.0], [0.1, 0.7, 0.2], [0.8, 0.0, 0.0]],
+                    [[0.9, 0.0, 0.0], [0.0, 0.6, 0.4], [0.0, 0.0, 0.0]],
+                ],
+                device=device,
+                requires_grad=True,
+            )
+            for _ in range(2)
+        ]
+        if supplied_gates
+        else []
+    )
+    reference_gates = [
+        value.detach().clone().requires_grad_() for value in gates
+    ]
+    originals = [value.detach().clone() for value in (*inputs, *gates)]
+    outputs: list[Tensor] = []
+    expected_outputs: list[Tensor] = []
+    snapshots: list[Tensor] = []
+    for index, x in enumerate(inputs):
+        if supplied_gates:
+            output = layer.forward_with_gates(
+                x=x,
+                gates=gates[index],
+                k=torch.tensor(data=1.5, device=device),
+            )
+            expected = sparse_reference(
+                layer=reference,
+                x=reference_inputs[index],
+                gates=reference_gates[index],
+                capacity=2,
+            )
+        else:
+            output = layer(x=x)
+            expected = reference_topk_moe(
+                layer=reference, x=reference_inputs[index], top_k=2
+            )[0]
+        assert output.shape == x.shape
+        torch.testing.assert_close(
+            actual=output, expected=expected, rtol=1e-5, atol=1e-6
+        )
+        outputs.append(output)
+        expected_outputs.append(expected)
+        snapshots.append(output.detach().clone())
+        for retained, snapshot in zip(outputs, snapshots, strict=True):
+            torch.testing.assert_close(
+                actual=retained, expected=snapshot, rtol=0.0, atol=0.0
+            )
+
+    torch.stack(
+        tensors=[output.square().sum() for output in outputs]
+    ).sum().backward()
+    torch.stack(
+        tensors=[output.square().sum() for output in expected_outputs]
+    ).sum().backward()
+    for value, other in zip(
+        (*inputs, *gates, *layer.parameters()),
+        (*reference_inputs, *reference_gates, *reference.parameters()),
+        strict=True,
+    ):
+        if other.grad is None:
+            assert value.grad is None
+        else:
+            assert value.grad is not None
+            torch.testing.assert_close(
+                actual=value.grad, expected=other.grad, rtol=1e-5, atol=1e-6
+            )
+    for value, original in zip((*inputs, *gates), originals, strict=True):
+        torch.testing.assert_close(
+            actual=value, expected=original, rtol=0.0, atol=0.0
+        )
+    for output, snapshot in zip(outputs, snapshots, strict=True):
+        torch.testing.assert_close(
+            actual=output, expected=snapshot, rtol=0.0, atol=0.0
+        )
+
+
 def test_variable_rejected_and_unused_gradients(device: torch.device) -> None:
     torch.manual_seed(seed=4)
     layer = make_layer(device=device)
