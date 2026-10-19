@@ -474,7 +474,7 @@ class MoEFFN(nn.Module):
                 )
 
             if accepted is not None:
-                accepted[positions] = True
+                accepted.index_fill_(dim=0, index=positions, value=True)
 
             selected = tokens.index_select(
                 dim=0, index=positions
@@ -484,8 +484,8 @@ class MoEFFN(nn.Module):
                 dim=0
             )  # (selected_tokens, D)
             weights = selected_gates.unsqueeze(dim=-1)  # (selected_tokens, 1)
-            # Multiple retained experts add to the same original token.
-            output = output.index_add(
+            # This forward owns the buffer; no full-output copy is needed.
+            output.index_add_(
                 dim=0, index=positions, source=weights * transformed
             )
 
