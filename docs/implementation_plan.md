@@ -722,7 +722,7 @@ comparisons remain owner-launched.
     probe, per-batch accumulation dropped from 11.06 ms to 0.59 ms (discrete)
     and from 5.70 ms to 0.28 ms (soft). See the
     [S11.2 evidence](../OBSERVATIONS.md#2026-10-17--implementation--shared-routing-statistics-and-deferred-epoch-logging).
-- [ ] **S11.3** Investigate soft-routing scalar synchronization.
+- [x] **S11.3** Investigate soft-routing scalar synchronization.
   - Attribute device-to-Python reads in budget/operator/gate validation and
     detached cap/capacity calculations. The initial six-layer soft forward
     counted 74 scalar reads versus six for fixed top-k; remeasure rather than
