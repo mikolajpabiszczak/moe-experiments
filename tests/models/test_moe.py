@@ -1,4 +1,6 @@
 import math
+import subprocess
+import sys
 from collections.abc import Callable
 from copy import deepcopy
 
@@ -1803,9 +1805,40 @@ def test_soft_routing_reuses_detached_budget_and_skips_redundant_checks() -> (
         3,
         3,
     )
-    for forward in (
-        layer.forward_with_soft_routing,
-        layer.forward_with_soft_metrics,
-    ):
-        with pytest.raises(expected_exception=ValueError, match="shape"):
-            forward(x=x.reshape(shape=(6, 4)), k=k, alpha=alpha)
+    # A subprocess avoids pytest's annotation hook intercepting rank-2 tokens.
+    code = """
+import torch
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
+router = SoftTopKRouter(
+    d_model=4, num_experts=4, tau=0.5, hard_threshold_coeff=1.25
+)
+layer = MoEFFN(
+    d_model=4,
+    num_experts=4,
+    expert_hidden_dim=7,
+    dropout=0.0,
+    capacity_factor=1.25,
+    soft_router=router,
+)
+x = torch.zeros(size=(6, 4))
+k = torch.tensor(data=1.25)
+alpha = torch.tensor(data=0.9)
+for forward in (
+    layer.forward_with_soft_routing,
+    layer.forward_with_soft_metrics,
+):
+    try:
+        forward(x=x, k=k, alpha=alpha)
+    except ValueError as error:
+        assert "shape" in str(error)
+        continue
+    raise AssertionError("rank-2 soft tokens accepted")
+"""
+    result = subprocess.run(
+        args=[sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
