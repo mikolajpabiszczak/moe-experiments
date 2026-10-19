@@ -1,229 +1,240 @@
 # AGENTS.md
 
-Instructions for AI coding agents working in this repository.
+Instructions for AI coding agents in this repository.
 
 ## Purpose
 
-This repository contains small-scale experiments comparing dense Vision
-Transformers with sparse Mixture-of-Experts (MoE) variants on CIFAR-100.
-The [specification](docs/experiment_spec.md) owns experiment contracts;
-this file owns agent workflow and development standards.
+This repository compares dense Vision Transformers with sparse Mixture-of-Experts (MoE) models on CIFAR-100.
+The [specification](docs/experiment_spec.md) defines the experiment contracts.
+This file defines the agent workflow and development standards.
 
-The owner wants to understand every line of code. Optimize for readability and
-small, reviewable steps over speed or cleverness.
+The owner wants to understand every line of code.
+Write readable code and make small, reviewable changes.
 
 ## Key documents
 
-- [README.md](README.md): setup and essential usage commands.
-- [docs/experiment_spec.md](docs/experiment_spec.md): authoritative current
-  contracts and separate future requirements/open decisions. If code
-  disagrees or an open decision blocks implementation, stop and ask.
-- [docs/moe_cifar100_conversation.md](docs/moe_cifar100_conversation.md):
-  historical background, not an authoritative specification.
-- [docs/implementation_plan.md](docs/implementation_plan.md): ordered list of
-  implementation steps and their status.
-- [OBSERVATIONS.md](OBSERVATIONS.md): decision reasoning, findings and library
-  gotchas; append-only history with maintenance rules and an entry template.
+- [README.md](README.md): setup instructions and essential commands.
+- [docs/experiment_spec.md](docs/experiment_spec.md): authoritative current contracts, future requirements, and open decisions. If the code disagrees with the specification, stop and ask the user. If an open decision blocks implementation, stop and ask the user.
+- [docs/moe_cifar100_conversation.md](docs/moe_cifar100_conversation.md): historical background. This file is not an authoritative specification.
+- [docs/implementation_plan.md](docs/implementation_plan.md): ordered list of implementation steps and their status.
+- [OBSERVATIONS.md](OBSERVATIONS.md): decision rationale, findings, and library notes. This file is an append-only history with maintenance rules and an entry template.
 
-Keep each document in its role. Update specification contracts in place,
-replacing superseded wording rather than appending approval/step chronology.
-Record approved contracts in the same step, before implementation; once complete,
-describe implemented behavior directly. Preserve genuinely future requirements
-and unresolved decisions separately. Keep detailed usage/contracts out of
-the README when a short instruction and specification link suffice.
+Keep each document in its assigned role.
+Update specification contracts in place and replace obsolete text.
+Do not append approval history or step chronology to the specification.
+Record approved contracts in the same step before you implement the code.
+After you complete the implementation, describe the implemented behavior directly.
+Keep future requirements and unresolved decisions in separate sections.
+Keep detailed contracts out of [README.md](README.md) when a short instruction and a link to the specification are sufficient.
 
 ## Rule #1: Step protocol (always applies)
 
-File changes follow the gates below, in every mode, including autopilot,
-auto-approve and background runs. Read-only investigation, reviews and
-explanations do not require these gates. Planned implementation follows
-[docs/implementation_plan.md](docs/implementation_plan.md); maintenance outside
-that plan is a separately approved step, not completion of a numbered step.
-Never skip, merge or batch gates. "Ask the user" means: ask, then stop until
-they answer (use your question tool if one is available).
+Follow these gates for all file changes in every mode, including autopilot, auto-approve, and background runs.
+You do not need these gates for read-only investigations, reviews, or explanations.
+Follow [docs/implementation_plan.md](docs/implementation_plan.md) for planned implementation steps.
+Treat maintenance work outside that plan as a separate step that requires user approval.
+Do not skip, merge, or batch gates.
+When a rule says "ask the user", ask the question and stop until the user answers.
+Use your question tool if it is available.
 
-1. **Plan (gate).** Before changing any file, present a mini-plan:
+1. **Plan (gate).** Before you change any file, present a mini-plan with these items:
    - the goal of the step and the files to create or modify;
-   - public interfaces (function/class signatures, config fields);
-   - success criteria: how the result will be verified;
-   - assumptions;
-   - open decisions, each with options and a recommendation.
+   - the public interfaces (function signatures, class signatures, and config fields);
+   - the success criteria and verification method;
+   - your assumptions;
+   - the open decisions, with options and a recommendation for each decision.
 
-   For test changes, identify the distinct regression risk and expected-value
-   source per test family, which existing tests can be reused, and any
-   expensive fixtures or dependency substitutes.
+   If you plan to change tests, state these items for each test family:
+   - the distinct regression risk;
+   - the source of the expected values;
+   - the existing tests that you can reuse;
+   - any expensive fixtures or dependency doubles.
 
-   Specify the phase branch, stage ownership and any reason to skip red.
-   Assess whether high-risk behavior needs independent review even if tests
-   pass (see "Independent review"); record the decision and rationale.
-   Ask for approval before edits; approval authorizes scoped stage commits,
-   not acceptance of the completed step.
-2. **Branch ready (before any edit).** Complete "Git and MR workflow" setup.
-   Report the phase branch, remote and base commit: for a new phase, verify
-   local `main` equals fetched remote `main`; for a continuation, confirm branch
-   ownership. Do not edit on `main` or proceed without this evidence.
-3. **Red complete or waived (before implementation).** Follow "Red/green
-   stages": the main agent writes tests, verifies the intended failure, then
-   commits. Report the failing assertion, command/result and red commit hash,
-   or the approved reason to skip red.
-   Do not start green without this record. Separately approved interface
-   scaffolding follows the exception in "Red/green stages".
-4. **Green (main agent).** Implement against the approved contract and red-stage
-   record, keeping committed tests fixed. Verify and commit this stage
-   separately; report the checks and commit hash.
-   Documentation-only and test-only steps omit green, with the reason recorded.
-5. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
-   output. Complete any required independent review before the Review gate.
-6. **Review (gate).** Present the review summary (see "Review summary") and ask
-   the user to approve. If they request changes, apply them, verify again and
-   ask again. Mark a numbered step as done in `docs/implementation_plan.md`
-   only after verification passes and the user approves the review; this
-   status update is part of the step.
-7. **Finalize and push.** After Review approval, commit any approved completion
-   bookkeeping separately, then push the reviewed phase branch. Do not include
-   unreviewed changes. Report the commits and push result before starting the
-   next step's Plan gate.
+   State the phase branch, the stage ownership, and any reason to skip the red stage.
+   Decide if high-risk behavior requires an independent review even when tests pass (see "Independent review").
+   Record this decision and the reason for it.
+   Ask the user for approval before you edit any files.
+   Plan approval authorizes scoped stage commits, but it does not accept the completed step.
 
-**One step = one concept, with separate stage commits.** Several approved steps
-may share one phase branch and MR. If a step grows beyond its plan, stop,
-propose a split and return to the Plan gate.
+2. **Branch ready (before any edit).** Complete the setup in "Git and MR workflow".
+   Report the branch name, remote name, and base commit hash.
+   For a new phase, verify and report that local `main` matches the fetched remote `main`.
+   For a continuation step, verify and report the branch ownership.
+   Do not edit files on `main`.
+   Do not continue without this evidence.
 
-**Also stop and ask when:** verification fails for reasons outside the step's
-scope; the design document is ambiguous or seems wrong; a new dependency, a
-dataset download or a run longer than a smoke test would be needed.
+3. **Red complete or waived (before implementation).** Follow the rules in "Red/green stages", including the scaffold exception.
+   Before you start the green stage, report the failing assertion, the test command and output, and the red commit hash.
+   If you skip the red stage, report the approved reason.
 
-**Workflow violation:** if edits or implementation have already bypassed these
-checkpoints, stop, preserve the work and report the missing evidence. Ask for a
-recovery plan; do not silently continue or manufacture retrospective red-stage
-evidence or commits.
+4. **Green (main agent).** Implement the changes according to the approved contract and the red-stage record (see "Red/green stages").
+   Report the verification checks and the green commit hash.
+   If the step changes only documentation or only tests, omit the green stage and record the reason.
 
-Later approved specification revisions supersede earlier proposals.
-The plan and observations log never override the specification.
+5. **Verify.** Run the smallest applicable checks (see "Commands") and save their output.
+   Complete any required independent review before the Review gate.
+
+6. **Review (gate).** Present the review summary (see "Review summary") and ask the user for approval.
+   If the user requests changes, apply the changes, run the verification checks again, and ask for approval again.
+   Mark a numbered step as done in [docs/implementation_plan.md](docs/implementation_plan.md) only after verification passes and the user approves the review.
+   This status update is part of the step.
+
+7. **Finalize and push.** After the user approves the review, commit any approved completion bookkeeping in a separate commit.
+   Push the reviewed phase branch to the remote repository.
+   Do not include unreviewed changes.
+   Report the commit hashes and the push result before you start the Plan gate for the next step.
+
+**One step = one concept, with separate stage commits.**
+Multiple approved steps can share one phase branch and one MR.
+If a step grows beyond its approved plan, stop, propose a split, and return to the Plan gate.
+
+**Stop and ask the user in these situations:**
+- verification fails for reasons outside the scope of the step;
+- the specification is ambiguous or appears incorrect;
+- the task requires a new dependency, a dataset download, or a training run longer than a smoke test.
+
+**Workflow violation:**
+If edits or implementation bypassed these gates, stop immediately and keep the current work.
+Report the missing evidence and ask the user for a recovery plan.
+Do not continue silently, and do not create retroactive red-stage evidence or commits.
+
+Later approved revisions to the specification replace earlier proposals.
+The implementation plan and the observations log never override the specification.
 
 ## Git and MR workflow
 
-All changes reach `main` through a user-opened, user-squash-merged MR (a pull
-request on GitHub). Only the parent mutates Git, using the operations below.
+All changes reach `main` through a GitHub pull request (MR) that the user opens and squash-merges.
+Only the main agent can modify Git state.
+Follow these procedures for all Git operations:
 
-- **Preflight:** inspect branch, worktree and index. Preserve unrelated changes
-  and untracked files. Stop on overlapping changes, uncertain branch ownership,
-  someone else's staged work, or switching that would disturb existing work.
-- **New phase, after Plan approval:** fetch the configured remote; safely switch
-  to local `main` and fast-forward it to remote `main`. Verify equality before
-  creating `<type>/<short-kebab-case-description>` using a Conventional Commit
-  type, such as `feat/router-capacity` or `perf/expert-dispatch`. Stop on fetch
-  failure, an ambiguous remote, unpublished local `main` commits or divergence.
-- **Continuation:** verify and reuse the approved phase branch, not a fresh
-  branch per step. If integration with remote changes is needed, stop and ask
-  the user to handle it; do not restart from `main` or integrate automatically.
-- **Stage and commit:** stage explicit in-scope paths only, never `git add .`
-  or `git add -A`. Inspect each staged diff for ownership, scope and unintended
-  changes. Keep hooks enabled; inspect hook edits and rerun relevant checks
-  before restaging. If hooks cannot pass within the stage, stop and ask.
-- **Audit:** use meaningful `type(scope): summary` commit subjects. Bodies record
-  step, stage, change rationale, verification commands and outcomes: intended
-  failing assertion and observed failure for red, passing checks for green,
-  and reasons plus user approval for test corrections. The reviewed branch tip
-  must pass required checks even though intermediate commits may be red.
-- **Push after Review approval:** push only the reviewed phase branch to the
-  verified remote, explicitly setting its upstream on first push. Stop and
-  report a rejection; never force-push or push `main`, all branches, tags or
-  deletions.
-- **Forbidden:** committing on `main`, opening/merging MRs, amending/rebasing/
-  squashing commits, resetting/restoring work, stashing, deleting branches,
-  changing tags or automatic version/commit tools such as `cz bump`. The only
-  allowed merge is the new-phase fast-forward of local `main`.
+- **Preflight:** Inspect the current branch, the worktree, and the staging index.
+  Keep unrelated changes and untracked files intact.
+  Stop if you find overlapping changes, uncertain branch ownership, or files staged by someone else.
+  Stop if switching branches would disturb existing work.
+- **New phase (after Plan approval):** Fetch the configured remote repository.
+  Switch safely to local `main` and fast-forward local `main` to remote `main`.
+  Verify that local `main` and remote `main` have the same commit hash.
+  Create a branch named `<type>/<short-kebab-case-description>` with a Conventional Commit type (for example, `feat/router-capacity` or `perf/expert-dispatch`).
+  Stop if the fetch fails, the remote is ambiguous, or local `main` has unpublished or diverged commits.
+- **Continuation:** Verify and reuse the approved phase branch.
+  Do not create a new branch for each step in the same phase.
+  If the branch requires changes from the remote repository, stop and ask the user to integrate them.
+  Do not restart from `main` or merge changes automatically.
+- **Stage and commit:** Stage only the explicit file paths for the current step.
+  Do not run `git add .` or `git add -A`.
+  Inspect each staged diff to verify file ownership, scope, and intended changes.
+  Keep Git hooks enabled.
+  If a hook modifies files, inspect the changes, run the applicable checks again, and stage the files again.
+  If the hooks cannot pass within the current stage, stop and ask the user.
+- **Audit:** Write clear commit subjects in the format `type(scope): summary`.
+  In the commit body, record the step, the stage, the reason for the change, the verification commands, and the results:
+  - for a red commit, record the intended failing assertion and the observed failure;
+  - for a green commit, record the passing checks;
+  - for a test correction commit, record the reason and the user's approval.
+  Intermediate commits can fail tests, but the tip of the reviewed branch must pass all required checks.
+- **Push after Review approval:** Push only the reviewed phase branch to the verified remote repository.
+  Set the upstream branch explicitly on the first push.
+  If the remote rejects the push, stop and report the error.
+  Never force-push, and never push `main`, all branches, tags, or branch deletions.
+- **Forbidden operations:** Do not commit on `main`.
+  Do not open or merge MRs.
+  Do not amend, rebase, or squash commits.
+  Do not reset, restore, or stash work.
+  Do not delete branches or modify tags.
+  Do not run automatic version or commit tools such as `cz bump`.
+  The only permitted merge is a fast-forward of local `main` at the start of a new phase.
 
 ## Red/green stages
 
-The main agent owns tests, implementation, documentation, verification and
-commits, retaining context across stages. Delegate independent scrutiny under
-"Independent review", not routine red/green work. Inspect each stage's diff
-and evidence before committing; separation is by stage, not by author.
+The main agent owns the tests, implementation, documentation, verification, and commits across all stages.
+Delegate only independent reviews (see "Independent review"), not routine red or green work.
+Inspect the diff and verification evidence before you commit each stage.
 
-1. **Red:** edit only approved tests/fixtures, not
-   implementation, contracts or tool configuration. Run focused tests against
-   pre-implementation code to demonstrate the intended behavioral failure, not
-   an import/setup failure. Commit this test stage before green.
-2. **Green:** implement without editing tests, fixtures,
-   expected values, test configuration or contracts, or weakening checks. Run
-   focused tests, then required step checks; commit separately before Review.
-   Ordinary failures against clear, unchanged expectations are implementation
-   work for the main agent, not reasons to change tests or summon a reviewer.
-3. **Test correction:** obtain independent review of the evidence and proposed
-   correction, then user approval before changing tests or acceptance criteria.
-   Preserve implementation work in a separate checkpoint commit before editing
-   tests, recording incomplete/failing verification honestly. The main agent
-   makes the approved test correction in a separate commit; further
-   implementation belongs in another commit. Rerun checks and repeat Review.
+1. **Red:** Edit only the approved test files and fixtures.
+   Do not edit the implementation, contracts, or tool configuration.
+   For behavior changes and bug fixes, write focused regression tests that fail on the pre-implementation behavior.
+   Verify that the test fails because of the behavior, not because of an import error or setup error.
+   In bug regression tests, add a short comment that explains the bug.
+   Commit the red stage before you start the green stage.
+2. **Green:** Implement the code without editing tests, fixtures, expected values, test configuration, or contracts.
+   Do not weaken assertions or checks.
+   Run the focused tests first, and then run the required checks for the step.
+   Commit the green stage separately before the Review gate.
+   If a test fails against clear, unchanged expectations, fix the implementation in the main agent.
+   Do not change the test or request an independent review for ordinary implementation errors.
+3. **Test correction:** Before you change an existing test or acceptance criterion, obtain an independent review of the evidence and the proposed correction.
+   Then ask the user for approval.
+   Before you edit the test, save your current implementation work in a separate checkpoint commit.
+   In that checkpoint commit message, record the incomplete or failing verification results accurately.
+   Apply the approved test correction in a separate commit.
+   Make any subsequent implementation changes in another separate commit.
+   Run the verification checks again and repeat the Review gate.
 
-If a missing API blocks meaningful red tests or passing hooks, seek approval for
-a minimal interface scaffold: the main agent creates it in a
-separate commit before red, without implementing the behavior under test.
+**Interface scaffold exception:**
+If a missing API prevents you from running red tests or passing Git hooks, ask the user to approve a minimal interface scaffold.
+Create the scaffold in a separate commit before the red stage.
+Do not implement the target behavior in the scaffold commit.
 
-Skip red only with a reason in the approved plan. Behavior-preserving maintenance
-uses existing tests before/after; docs-only work needs no artificial tests or
-subagents. Approved test-only maintenance stays with the main agent without an
-invented failure or green stage. The main agent commits documentation/bookkeeping
-separately, including approved contracts before implementation. No empty commits.
+**Stage exceptions and maintenance:**
+Skip the red stage only when the approved plan includes a valid reason.
+For behavior-preserving maintenance, run the existing tests before and after your changes.
+Documentation-only steps do not require runtime tests or subagents.
+For approved test-only maintenance, the main agent updates the tests directly without an artificial failure or a green stage.
+Commit documentation and bookkeeping changes separately, including contracts approved before implementation.
+Do not create empty commits.
+
+You can consolidate or remove tests as approved maintenance.
+Keep the distinct regression protection and explain what replaces the removed or consolidated tests.
 
 ## Independent review
 
-- Use a separate, read-only reviewer for suspected test defects, disputed
-  requirements, or proposed weaker assertions, skips, wider tolerances or
-  reduced acceptance targets. Do not escalate every failing test.
-- At Plan time, consider review even when tests pass for high-risk changes:
-  routing/capacity, gradients, loss composition, checkpoint selection and
-  reproducibility. Revisit the decision if new risks emerge. Passing tests
-  alone do not validate shared assumptions between tests and implementation.
-- Give the reviewer the approved contract, relevant tests and implementation,
-  exact verification evidence, and the proposed correction separated from
-  established facts. Ask for an evidence-backed finding: implementation defect,
-  test defect, contract ambiguity or insufficient evidence.
-- The reviewer advises; it does not edit files, mutate Git, delegate further
-  or approve changes. The user decides changes to tests, acceptance criteria
-  and scope. If review is required but unavailable, stop and ask; do not
-  substitute self-review. Out-of-scope failures still require stopping.
-- Record reviewer identity, findings and their disposition in the Review
-  summary; preserve correction rationale and user approval in commit bodies.
-  A separate context offers scrutiny, not guaranteed correctness or enforced
-  isolation.
+- Use a separate, read-only reviewer when you suspect a test defect, encounter disputed requirements, or propose weaker assertions, skipped tests, wider tolerances, or lower acceptance targets.
+  Do not escalate every failing test to a reviewer.
+- At the Plan gate, evaluate if high-risk changes require an independent review even when all tests pass.
+  High-risk areas include routing and capacity, gradients, loss composition, checkpoint selection, and reproducibility.
+  Re-evaluate this decision if new risks appear during the step.
+  Passing tests alone do not prove that the tests and the implementation share the correct assumptions.
+- Provide these inputs to the reviewer:
+  - the approved contract;
+  - the relevant tests and implementation;
+  - the exact verification output;
+  - the proposed correction, clearly separated from the established facts.
+  Ask the reviewer to classify the issue with evidence as one of these findings: implementation defect, test defect, contract ambiguity, or insufficient evidence.
+- The reviewer only gives advice.
+  The reviewer must not edit files, modify Git state, delegate tasks to other agents, or approve changes.
+  Only the user can approve changes to tests, acceptance criteria, or scope.
+  If a required reviewer is unavailable, stop and ask the user.
+  Do not use self-review as a substitute for independent review.
+- In the Review summary, record the reviewer's identity, the findings, and how you resolved them.
+  In the commit body for any test correction, record the reason for the correction and the user's approval.
 
 ## Change discipline
 
-Based on Andrej Karpathy's observations on common LLM coding mistakes.
-
-- **Think before coding.** State your assumptions. If a request can be read in
-  more than one reasonable way, present the options instead of silently
-  picking one. If a simpler approach exists, say so.
-- **Simplicity first.** Write the minimum code that meets the approved plan.
-  No speculative features, options, abstractions or "future-proofing". No
-  error handling for situations that cannot happen.
-- **Surgical changes.** Touch only what the step requires. Don't reformat,
-  rename, refactor or "improve" nearby code, comments or docs. Match the
-  existing style. Remove only what your own change made unused. If you notice
-  an unrelated problem, mention it in the review summary instead of fixing it.
-- **Goal-driven.** Turn the step into checks that can be verified (usually
-  tests) and don't report it as done until they pass.
-
-The test: every changed line must trace back to the approved mini-plan.
+- Identify assumptions and ambiguities before you write code.
+  When multiple valid options exist, present the options to the user and recommend the simplest option that satisfies the contract.
+- Write only the code required by the approved plan.
+  Do not add speculative features, unnecessary abstractions, or error handling for impossible conditions.
+- Modify only the files and lines within the approved scope.
+  Match the existing code style.
+  Remove only the code that your changes made unused.
+  If you find an unrelated problem, report it in the Review summary and do not fix it.
+- Trace every changed line to the approved plan.
+  Verify all success criteria before you report the step as complete.
 
 ## Never do
 
-- Mutate Git outside "Git and MR workflow".
-- Edit `uv.lock` by hand or install packages with `pip`. Use `uv` (see
-  "Dependencies").
-- Add datasets, model checkpoints, MLflow run data or other large binary files
-  to the repository.
-- Download datasets or start a run longer than a smoke test without asking.
-- Delete or move files outside the step's scope.
-- Put secrets, tokens or machine-specific absolute paths in code or configs.
-- Silence checks to make them pass: no `# ty: ignore`, `# type: ignore`,
-  `# noqa`, `pytest.skip`, `xfail` or weakened assertions without the user's
-  approval. If approved, ignores must name the rule (`# ty: ignore[rule]`);
-  `# type: ignore` has no effect in this project.
-- Replace the behavior under test with a test double, or introduce
-  dependency-boundary doubles outside the approved testing plan.
+- Do not modify Git state outside the rules in "Git and MR workflow".
+- Do not edit `uv.lock` manually, and do not install packages with `pip`. Use `uv` (see "Dependencies").
+- Do not commit datasets, model checkpoints, MLflow run data, or large binary files to the repository.
+- Do not download datasets or start a training run longer than a smoke test without user approval.
+- Do not delete or move files outside the scope of the current step.
+- Do not put secrets, tokens, or machine-specific absolute paths in code or configuration files.
+- Do not silence checks to make them pass.
+  Do not add `# ty: ignore`, `# type: ignore`, `# noqa`, `pytest.skip`, `xfail`, or weaker assertions without user approval.
+  When the user approves a type-check ignore comment, specify the exact rule name: `# ty: ignore[rule]`.
+  Never use `# type: ignore`, because `ty` ignores it in this project.
+- Do not replace the behavior under test with mocks, monkeypatches, or fakes.
+  Do not add dependency-boundary test doubles without explicit approval at the Plan gate (see "Fixtures and integration boundaries").
 
 ## Tech stack
 
@@ -243,109 +254,104 @@ The test: every changed line must trace back to the approved mini-plan.
 | Logging                 | loguru                                                             |
 | Git hooks / commits     | pre-commit (run via `uvx`), commitizen (Conventional Commits)      |
 
-Runs on a single machine (CPU, Apple MPS or a single CUDA GPU). No distributed
-training code. Don't add tools or libraries outside this table without asking.
+This project runs on a single machine (CPU, Apple MPS, or a single CUDA GPU).
+Do not write distributed training code.
+Do not add tools or libraries outside this table without user approval.
 
 ## Commands
 
-Run project tools through uv so the project environment is used:
+Run all project tools through `uv` to use the project environment:
 
 ```bash
-uv sync                                  # create/update the environment from uv.lock
-uv run pytest --no-cov tests/models/test_ffn.py  # routine targeted tests
-uv run pytest                            # all tests
-uv run ruff check                        # lint
-uv run ruff format                       # format (add --check to only verify)
-TY_UV=1 uv run ty check                  # type check (TY_UV=1: see below)
-uvx pre-commit run --all-files           # all git hooks
+uv sync                                  # create or update the environment from uv.lock
+uv run pytest --no-cov tests/models/test_ffn.py  # run targeted tests without coverage
+uv run pytest                            # run all tests with coverage
+uv run ruff check                        # run the linter
+uv run ruff format                       # format code (add --check to verify without editing)
+TY_UV=1 uv run ty check                  # run the type checker (see note on TY_UV=1 below)
+uvx pre-commit run --all-files           # run all Git hooks
 ```
 
-`TY_UV=1` enables ty's direct-dependency checks through uv (see
-[OBSERVATIONS.md](OBSERVATIONS.md) for tool explanations).
+`TY_UV=1` enables `ty` direct-dependency checks through `uv` (see [OBSERVATIONS.md](OBSERVATIONS.md) for details).
 
-The current pytest configuration measures statement coverage of
-`moe_experiments` unless `--no-cov` is supplied. Prefer `--no-cov` for routine
-targeted checks. Coverage is an optional diagnostic, not an acceptance
-criterion; no minimum threshold is enforced. Targeted reports describe only
-their selected tests, not the full suite. Coverage artifacts are gitignored.
+By default, `pytest` measures statement coverage of `moe_experiments`.
+Pass `--no-cov` when you run routine targeted checks.
+Coverage is an optional diagnostic tool, not an acceptance target.
+Write tests for missing behaviors, not for uncovered lines.
+The project does not enforce a minimum coverage percentage.
+Targeted coverage reports reflect only the selected tests, and Git ignores all coverage artifacts.
 
-For code changes, before the Review gate run at least: `ruff check`,
-`ruff format --check`, `ty check` and the tests related to the step.
-Documentation-only changes need relevant documentation checks, if any,
-not Python lint/type checks or runtime tests. Developer tools that are not
-project dependencies (uv, pre-commit, commitizen) are listed in [README.md](README.md).
+For code changes, run at least these commands before the Review gate:
+- `uv run ruff check`
+- `uv run ruff format --check`
+- `TY_UV=1 uv run ty check`
+- `uv run pytest` on the tests related to the step
+
+Run the smallest relevant test selection first.
+Run a broader test selection when your changes affect shared behavior or integration boundaries.
+Documentation-only changes require only applicable documentation checks, not Python lint checks, type checks, or runtime tests.
+See [README.md](README.md) for developer tools that are not project dependencies (`uv`, `pre-commit`, and `commitizen`).
 
 ## Dependencies
 
-- Runtime packages: `uv add <package>`; dev tools: `uv add --dev <package>`;
-  removal: `uv remove <package>`.
-- Dependency changes in `pyproject.toml` and `uv.lock` belong in the same
-  commit. Tool-configuration-only changes do not require a lockfile change.
-- Ask before adding any package (see "Tech stack").
-- Tools that are pinned both in `uv.lock` and in `.pre-commit-config.yaml`
-  (e.g. ruff) must use the same version. When you change one, change the other
-  in the same step.
+- To add a runtime package, run `uv add <package>`.
+- To add a development tool, run `uv add --dev <package>`.
+- To remove a package, run `uv remove <package>`.
+- Commit dependency changes in `pyproject.toml` and `uv.lock` together in the same commit.
+  Changes that only modify tool configuration in `pyproject.toml` do not require a `uv.lock` change.
+- Ask the user for approval before you add any package (see "Tech stack").
+- Keep tool versions synchronized between `uv.lock` and `.pre-commit-config.yaml` (for example, `ruff`).
+  When you update a tool version in one file, update it in the other file in the same step.
 
 ## Code standards
 
-- Use explicit parameter names in function and method calls wherever the API
-  supports keyword arguments. Retain positional arguments only when required
-  by positional-only or variadic APIs. This includes tests; do not change
-  library or framework signatures to enforce the rule. Apply it to new and
-  changed code; migration of unrelated existing code requires a separately
-  approved step.
-- Type hints on all functions, methods and module-level constants; `ty check`
-  must pass.
-- Every public class and function in source code has a short docstring saying
-  what it does. Test functions, fixtures and test helpers are exempt.
-- Use Google-style `Args` and `Returns` sections where applicable to describe
-  public interface parameters and results, including tensor shapes. Document
-  constructor arguments in the class docstring and explicit errors under
-  `Raises`. Omit sections that do not apply, such as `Returns` for constructors.
-- Pydantic configuration fields are documented in `Field(description=...)`
-  and the generated JSON Schema, not duplicated in class `Args` sections.
-  Class docstrings point to that documentation; validators and loaders still
-  document their applicable parameters, results and errors.
-- Small, focused modules and functions, one idea per module (e.g.
-  `models/router.py`).
-- Plain PyTorch. No extra tensor libraries (einops, ...) unless approved.
-- No hard-coded hyperparameters (sizes, rates, seeds, ...) in model or training
-  code; they come from the config objects.
-- Implementation functions and classes (data, models, training and metrics)
-  take explicit, required keyword-only settings, not configuration objects or
-  replacement settings containers. Configuration schemas/loaders and
-  orchestration (CLI, pipeline assembly and training entry points) may handle
-  config objects and extract individual values for implementation calls.
-  Defaults and strict scalar validation stay in configuration; implementations
-  retain operational checks without duplicating configuration validation.
-  Structured domain inputs/results such as `DataSplit` are not configuration.
-- Use the design document's names: `d_model`, `num_heads`, `num_experts`,
-  `top_k`, `capacity_factor`, `aux_loss_weight`, ...
-- Command-line entry points use typer. Messages use loguru (no `print`, no
-  standard-library `logging` in our code). Metrics go to MLflow, not to the
-  log.
-- Comments explain *why*, not *what*. Add short inline comments to dense or
-  tricky lines (indexing, gather/scatter, masking, numerical stability) and to
-  anything that could easily go wrong.
+- Pass explicit keyword arguments (`param=value`) in all function and method calls where the API supports keyword arguments.
+  Use positional arguments only when the API requires positional-only or variadic (`*args`) arguments.
+  Apply this rule to both source code and tests.
+  Do not change third-party library or framework signatures to force keyword support.
+  Apply this rule to all new and modified code.
+  Do not migrate unrelated existing calls unless the user approves a separate step.
+- Add type hints to all functions, methods, and module-level constants.
+  All code must pass `TY_UV=1 uv run ty check`.
+- Write a short docstring for every public class and public function in source code.
+  Test functions, fixtures, and test helpers do not require docstrings.
+- Use Google-style `Args`, `Returns`, and `Raises` sections in docstrings to describe public parameters, return values, tensor shapes, and explicit exceptions.
+  Document constructor (`__init__`) arguments in the class docstring.
+  Omit sections that do not apply (for example, omit `Returns` on constructors).
+- Document Pydantic configuration fields in `Field(description=...)` and in the generated JSON Schema.
+  Do not duplicate Pydantic field descriptions in an `Args` section on the class docstring; instead, point to the field definitions and schema.
+  Include standard `Args`, `Returns`, and `Raises` sections on configuration validators and loader functions.
+- Write small, focused modules and functions with one concept per module (for example, `models/router.py`).
+- Use plain PyTorch for tensor operations.
+  Do not add extra tensor libraries (such as `einops`) without user approval.
+- Do not hard-code hyperparameters (such as sizes, learning rates, or seeds) in model or training code.
+  Read all hyperparameters from configuration objects.
+- In implementation functions and classes (data, models, training, and metrics), require explicit keyword-only parameters for settings.
+  Do not pass configuration objects or custom settings containers into implementation functions or classes.
+  Use configuration schemas, loaders, and orchestration code (CLI, pipeline assembly, and training entry points) to load configuration objects and pass individual values to implementation calls.
+  Keep default values and strict scalar validation in the configuration layer.
+  Keep operational checks in the implementation layer without duplicating configuration validation.
+  Structured domain objects (such as `DataSplit`) are domain data, not configuration containers.
+- Use the parameter names from the specification: `d_model`, `num_heads`, `num_experts`, `top_k`, `capacity_factor`, `aux_loss_weight`, and so on.
+- Build CLI entry points with `typer`.
+  Log application messages with `loguru`.
+  Do not use `print` or the standard-library `logging` module in repository code.
+  Log experiment metrics to MLflow, not to the text log.
+- Write comments that explain *why* the code does something, not *what* it does.
+  Add short inline comments to complex operations such as tensor indexing, gather/scatter, masking, and numerical stability guards.
 
-Ruff checks Google-style docstrings (`D`), missing return sections (`DOC201`)
-and directly raised exceptions (`DOC501`). Only those two preview rules are
-explicitly enabled; test docstrings are exempt. These checks do not guarantee
-complete `Args` sections, constructor documentation, propagated-error
-documentation or accurate prose and tensor shapes; review those manually.
-`FBT003` catches positional boolean literals in calls, not arbitrary positional
-arguments. Review other calls against the API's keyword support; Ruff cannot
-enforce the full keyword-call rule.
+Ruff does not verify complete docstrings or keyword arguments in all calls.
+Manually check `Args`, `Returns`, `Raises` (including propagated exceptions), constructor docstrings, tensor shapes, and keyword arguments at every call site.
 
 ### Tensor shapes
 
-Annotate tensor arguments and return values with jaxtyping; shapes are checked
-by beartype when tests run (pytest option in `pyproject.toml`; not during
-training). Inside functions, write the shape of intermediate tensors in a
-comment wherever it changes.
+Annotate tensor parameters and return values with `jaxtyping`.
+During tests, `beartype` checks these shape annotations automatically (configured in `pyproject.toml`; disabled during training).
+Inside functions, add a short inline comment with the new tensor shape whenever a tensor operation changes the shape.
 
-The hook also checks non-tensor annotations: pass `2.0`, not `2`, for `float`
-parameters. Details are in [OBSERVATIONS.md](OBSERVATIONS.md). Dimension symbols:
+Because `beartype` also checks non-tensor type hints during tests, pass `2.0` instead of `2` for `float` parameters.
+See [OBSERVATIONS.md](OBSERVATIONS.md) for details.
+Use these standard dimension symbols:
 
 | Symbol | Meaning                                            |
 | ------ | -------------------------------------------------- |
@@ -368,192 +374,131 @@ def forward(self, x: Float[Tensor, "B L D"]) -> Float[Tensor, "B L D"]:
 
 ## Testing
 
-Tests protect experiment correctness, not coverage numbers. Prefer a small
-suite that catches plausible repository bugs over exhaustive checks of every
-function, input type or dependency behavior. Required experiment behaviors
-are listed in [the specification](docs/experiment_spec.md#verification-requirements).
+Write tests to protect experiment correctness, not to increase coverage numbers.
+Maintain a small test suite that catches plausible repository bugs instead of testing every input type or third-party library behavior.
+See [the specification](docs/experiment_spec.md#verification-requirements) for the required experiment verification checks.
 
 ### Choosing tests
 
-- For each proposed test or parameterized family, explain briefly which
-  plausible bug it catches and why existing tests do not already catch it.
-  Extend an existing test when that gives the same protection more simply.
-- Test at the lowest level that exposes the behavior. Use integration tests
-  for wiring and lifecycle behavior that component tests cannot establish.
-  Do not repeat a component's full test matrix through every caller.
-- Focus effort on our decisions: tensor layout, routing and capacity,
-  gradients, data partitioning, loss composition, update scheduling, metric
-  aggregation, checkpoint selection and experiment reproducibility.
-- Test dependency configuration and integration, not the dependency itself.
-  A thin wrapper usually needs only representative argument-forwarding and
-  result checks, not a new mathematical or validation conformance suite.
-- Parameterize distinct behavioral cases and meaningful boundaries, not
-  arbitrary combinations. Additional seeds, shapes and model variants must
-  exercise a distinct risk; do not multiply them by default.
+- For each proposed test or parameterized test family, state which plausible bug it catches and why existing tests do not catch it.
+  Extend an existing test if that provides the same protection more simply.
+- Test behavior at the lowest level that exposes it.
+  Use integration tests only for component wiring and lifecycle behavior that unit tests cannot verify.
+  Do not repeat a component's unit test matrix across its callers.
+- Focus tests on repository logic: tensor layout, routing and capacity, gradients, data partitioning, loss composition, update scheduling, metric aggregation, checkpoint selection, and reproducibility.
+- Test how our code configures and integrates dependencies, not whether the third-party library works internally.
+  For thin wrappers, verify argument forwarding and return handling rather than re-testing library math or schema validation.
+- Parameterize only distinct behaviors and boundary conditions.
+  Add extra seeds, tensor shapes, or model variants only when they test a distinct risk.
 
 ### Assertions and references
 
-- Exercise behavior through the public interface of the component under test.
-  Prefer hand-calculated cases, invariants and simple reference algorithms.
-  A reference must not call the implementation it is intended to verify.
-  It may reuse lower-level components whose correctness is tested elsewhere.
-- Assert tensor output shapes in behavioral tests. Separate shape-only tests
-  are unnecessary when those tests already cover the relevant dimensions.
-- Keep controlled edge cases such as ties, identical experts, zero branches
-  and constant logits when they isolate a specific behavior. Do not use them
-  as evidence that the whole model learns.
-- Learning tests use a fixed tiny dataset with distinguishable inputs and
-  multiple balanced classes. Require both substantial loss reduction and
-  high training accuracy, so a constant predictor cannot pass. Establish a
-  bounded update budget and numerical criteria before implementation; do
-  not weaken them merely to obtain a pass.
-- Do not assert private framework state, exact random draw sequences, warning
-  wording or incidental serialization formatting unless that detail is an
-  explicit supported contract.
-- Use `torch.testing.assert_close` for tensor comparisons, with tolerances
-  appropriate to the numerical operation and backend.
+- Test components through their public interfaces.
+  Compute expected values from hand-calculated examples, mathematical invariants, or simple reference algorithms.
+  A reference algorithm must not call the function or method under test, but it can use verified lower-level components.
+- Check output tensor shapes inside behavioral tests.
+  Do not write separate shape-only tests when behavioral tests already check those dimensions.
+- Use controlled edge cases (such as ties, identical experts, zero-weight branches, and constant logits) to isolate specific behaviors.
+  Do not treat edge-case tests as proof that the complete model learns.
+- For learning tests, use a fixed, tiny dataset with distinguishable inputs and balanced classes.
+  Assert both a large loss reduction and high training accuracy so that a constant predictor fails.
+  Define a fixed update budget and numerical thresholds before implementation.
+  Do not weaken those thresholds to make a failing test pass.
+- Do not assert private framework state, exact random number sequences, exact warning messages, or incidental serialization formatting unless the specification requires them.
+- Compare tensors with `torch.testing.assert_close` and set tolerances that match the numerical operation and compute backend.
 
 ### Fixtures and integration boundaries
 
-- Keep the behavior under test real. Small datasets, real model components
-  and temporary local storage are preferred when inexpensive.
-- Test doubles are allowed at dependency boundaries when they make a test
-  substantially simpler, faster or able to reproduce a failure. Identify
-  the boundary and reason in the Plan gate. Do not replace the mathematical
-  implementation or gradient path being tested.
-- Fixtures prepare only what the assertion needs. Do not train a model to
-  test path validation, initialize tracking for argument parsing, or run a
-  whole test suite to check command forwarding.
-- Retain a small number of real end-to-end checks for important boundaries,
-  including checkpoint production/reloading and local tracking. Do not
-  multiply these by settings already covered in component tests.
-- Unit tests define their own inputs. A separate recipe-conformance suite
-  may read `configs/` to verify shipped recipes and comparison invariants;
-  it must not train, download data or turn current recipes into golden
-  snapshots of every setting.
-- Tests live in `tests/`, use tiny inputs and seed their randomness. They
-  must not download external data or depend on owner run artifacts.
-  Temporary files belong under `tmp_path`. Localhost download fixtures are
-  permitted for tests specifically exercising download behavior.
+- Use small, real objects by default: tiny tensor datasets, real model layers, temporary files, and local MLflow storage.
+  Reduce fixture size before you consider a test double.
+- Never mock, monkeypatch, or fake the behavior under test, its mathematical operations, its PyTorch calls, or its gradient path.
+- Treat dependency-boundary test doubles as exceptions.
+  Propose each new test double at the Plan gate and get explicit user approval before you write it.
+  State which boundary the double replaces, why a small real object cannot work, and which integration behaviors remain untested.
+  Do not use a test double merely to make a test shorter or more convenient.
+- When a test double is approved, replace the smallest possible interface rather than a whole component.
+  Existing mocks in the repository do not authorize new mocks.
+  Setting environment variables or test configuration values is not a test double.
+- Build fixtures that set up only what the assertion requires.
+  For example, do not train a model to test path validation, and do not initialize MLflow to test CLI argument parsing.
+- Keep a small number of real end-to-end tests for critical boundaries, such as saving and loading checkpoints and logging to local MLflow storage.
+  Do not duplicate end-to-end tests across configuration combinations that unit tests already cover.
+- Define test inputs directly inside unit tests.
+  A separate recipe-conformance test suite can read `configs/` to check shipped configuration files and comparison invariants.
+  Recipe-conformance tests must not run training, download datasets, or freeze every hyperparameter value as a static snapshot.
+- Place all tests under `tests/`, use tiny inputs, and seed all random number generators.
+  Tests must not download external datasets or read artifacts from the owner's training runs.
+  Write temporary files only under `tmp_path`.
+  Tests that verify dataset download logic may use a `localhost` server fixture.
 
-### Devices, instrumentation and warnings
+### Devices, instrumentation, and warnings
 
-- Numerical/backend tests use the `device` fixture, selected with
-  `--device=cpu|mps|cuda` (default CPU). Configuration, filesystem, tracking
-  and CPU data-preparation tests do not require an accelerator. Run selected
-  numerical and tiny-training checks on the production backend, rather than
-  repeating all infrastructure tests there.
-- Jaxtyping/beartype checks are diagnostic instrumentation, not evidence of
-  production validation. Keep one hook smoke test; verify promised runtime
-  checks without the hook when it would otherwise mask the behavior.
-- Keep unexpected warnings visible. Known third-party warnings may have
-  narrowly scoped, reviewed filters; do not require deprecated warnings to
-  occur or freeze their full text and source filenames.
-- Document backend limitations explicitly. Never silently fall back to CPU
-  or treat an unexecuted backend check as passing.
-
-### Changes and verification
-
-- For behavior changes and bug fixes, write a focused regression test and
-  demonstrate the relevant failure before implementing, using the separate
-  stages and commits in "Red/green stages". An import or setup
-  failure alone does not prove that a test detects the intended bug.
-  Bug regressions include a short comment explaining the bug.
-- Behavior-preserving maintenance uses relevant existing tests before and
-  after. Documentation-only changes need no artificial runtime tests.
-- Tests may be consolidated or removed as approved maintenance. Preserve
-  distinct regression protection and explain what replaces it. Do not
-  quietly weaken an approved assertion during implementation.
-- Run the smallest relevant selection first. Broaden verification when
-  shared behavior or integration boundaries are affected.
-- Coverage is an optional diagnostic for finding unexplored code, not a
-  target or acceptance criterion. Add a test for a missing behavior, not
-  merely for an uncovered line.
+- Use the `device` fixture (`--device=cpu|mps|cuda`, default `cpu`) for numerical and backend tests.
+  Configuration, filesystem, tracking, and CPU data-preparation tests do not need the `device` fixture.
+  Run selected numerical and tiny-training tests on the target accelerator instead of running all infrastructure tests on the accelerator.
+- Treat `jaxtyping` and `beartype` as diagnostic tools, not as runtime validation in production.
+  Keep one smoke test for the type-checking hook.
+  When a function promises an explicit runtime check, test that check without relying on `beartype`.
+- Keep unexpected warnings visible during test runs.
+  You may add narrow, reviewed warning filters for known third-party warnings.
+  Do not assert that a third-party deprecation warning must occur, and do not assert its exact message text or source file path.
+- Document any compute backend limitations explicitly.
+  Never fall back silently to CPU, and never report an unexecuted backend test as passed.
 
 ## Experiments and reproducibility
 
-- **Fair comparison.** Follow "Architecture"; keep data, augmentation,
-  optimizer, schedule, number of optimisation steps and effective batch size
-  identical. Never tune a setting for one variant only.
-- **Stages and paths.** Task stages declare explicit inputs/outputs and
-  dependency edges. Paths come from explicit inputs or approved defaults,
-  never guesses. Numerical settings come from config, not code edits or
-  environment variables. Follow the
-  [pipeline contract](docs/experiment_spec.md#pipeline-and-local-artifacts);
-  new path/layout conventions need approval.
-- **Seeds.** All randomness (initialisation, augmentation, data loading) is
-  seeded from the config. The train/validation split uses its own fixed seed,
-  the same for every run.
-- **Test set.** Model selection uses only the validation set. The official test
-  set is evaluated once, on the best validation checkpoint.
-- **Tracking.** Preserve the specification's full resolved config, git
-  provenance, classification and router metrics in MLflow.
-- **Compute.** Agents run only smoke runs (a few steps on a tiny subset). The
-  owner launches full training runs.
+- **Fair comparison:** Follow the rules in "Architecture".
+  Keep the dataset, data augmentation, optimizer, learning-rate schedule, number of optimization steps, and effective batch size identical across compared model variants.
+  Never tune a hyperparameter for only one model variant.
+- **Stages and paths:** Define explicit input paths, output paths, and dependencies for every pipeline stage.
+  Use only explicit path arguments or approved default paths; never guess paths.
+  Read all numerical settings from configuration files, not from code constants or environment variables.
+  Follow the [pipeline contract](docs/experiment_spec.md#pipeline-and-local-artifacts) and ask for approval before you introduce new path conventions.
+- **Seeds:** Seed all random operations (weight initialization, data augmentation, and data loading) from the configuration file.
+  Seed the train/validation split with its dedicated fixed seed so that every run uses the exact same split.
+- **Test set:** Select models using only validation-set metrics.
+  Evaluate the official test set only once per run, using the best validation checkpoint.
+- **Tracking:** Log the complete resolved configuration, Git provenance, classification metrics, and router metrics to MLflow as required by the specification.
+- **Compute:** Agents may run only short smoke tests on a tiny data subset.
+  Only the repository owner starts full training runs.
 
 ## Project layout
 
-The layout grows step by step. Create a package or directory only in the step
-that first needs it.
-
-Source code (Python only):
-
-- `src/moe_experiments/config/`: Pydantic config schemas, YAML loading
-- `src/moe_experiments/models/`: attention, FFN, router, MoE, Transformer
-  block, ViT
-- `src/moe_experiments/data/`: CIFAR-100 split, transforms, LightningDataModule
-- `src/moe_experiments/training/`: loss, LR schedule, LightningModule, entry
-  point
-- `src/moe_experiments/metrics/`: classification and MoE router metrics
-- `tests/`: mirrors `src/moe_experiments/`
-
-Documentation: `AGENTS.md`, `README.md`, `OBSERVATIONS.md`, `docs/`.
-
-Run artifacts (downloaded data, splits, checkpoints, MLflow data) never go into
-`src/` or `tests/`. Use the existing gitignored `data/`, `models/` and `mlflow/`
-directories through explicit stage inputs/approved defaults, not invented paths.
+Place Python source files under `src/moe_experiments/` and mirror that directory structure under `tests/`.
+Create a new package or directory only in the step that first requires it.
+Never place runtime artifacts inside `src/` or `tests/`.
+Write runtime artifacts only to the gitignored `data/`, `models/`, and `mlflow/` directories using explicit stage inputs or approved defaults.
 
 ### Architecture
 
-Implement complete models here; never import whole models or model families
-from other libraries or repositories (Hugging Face, timm,
-`torchvision.models`, ...). PyTorch layers and blocks (`nn.Linear`,
-`nn.LayerNorm`, `nn.MultiheadAttention`, `F.scaled_dot_product_attention`, ...)
-are allowed.
+Implement complete model architectures in this repository.
+Never import complete models or model families from external libraries (such as Hugging Face, `timm`, or `torchvision.models`).
+You may use standard PyTorch layers and functions (such as `nn.Linear`, `nn.LayerNorm`, `nn.MultiheadAttention`, and `F.scaled_dot_product_attention`).
 
-Dense and MoE architectures differ only in each Transformer block's FFN slot;
-attention stays identical. Keep the FFN interface stable and interchangeable.
-`nn.TransformerEncoderLayer` doesn't qualify: its built-in FFN cannot be
-swapped for an MoE layer.
+Dense ViT and MoE ViT models must differ only in the FFN module inside each Transformer block.
+Keep the attention module and the FFN call interface identical across dense and MoE blocks.
+Do not use `nn.TransformerEncoderLayer`, because its internal FFN cannot be replaced with an MoE layer.
 
 ## Review summary
 
-At the Review gate, present these parts in this order, then ask for approval:
+At the Review gate, present these eight sections in this exact order, and then ask the user for approval:
 
-1. **What changed:** every file created or modified (as a link), one line
-   each.
-2. **Why:** how the change fulfils the approved plan; any deviation from the
-   plan and the reason for it.
-3. **Concepts explained:** a short explanation of the key ideas and of the
-   non-obvious lines (with links), for a reader who wants to understand every
-   line.
-4. **Tests:** distinct behaviors protected; tests added, reused, consolidated
-   or removed; relevant pre-fix failure evidence; verification results and
-   remaining limitations. Test count and coverage percentage are not evidence
-   of correctness. Explain any change to approved tests.
-5. **Verification:** the commands run and their results; any independent
-   review's identity, findings and disposition, or the reason it was not needed.
-6. **Noticed, not changed:** unrelated problems found along the way.
-7. **OBSERVATIONS.md:** entries added in this step, if any (see "Observations
-   log").
-8. **Commit audit:** branch name, stage commit hashes and Conventional Commit
-   subjects in order, including any scaffold, incomplete checkpoint or test
-   correction. Explain any omitted red stage. Suggest the message for any
-   post-approval bookkeeping commit; report the push result after approval.
+1. **What changed:** List every created or modified file as a link, with a one-line description for each file.
+2. **Why:** Explain how the changes satisfy the approved plan, and list any deviations from the plan with their reasons.
+3. **Concepts explained:** Explain the key concepts and any non-obvious lines of code (with links) so the owner can understand every line.
+4. **Tests:** List the distinct behaviors protected, the tests added, reused, consolidated, or removed, the pre-fix failure evidence, and any remaining limitations.
+   Explain any changes made to approved tests.
+   Do not use test counts or coverage percentages as evidence of correctness.
+5. **Verification:** List the verification commands and their results.
+   State the independent reviewer's identity, findings, and resolution, or state why an independent review was not required.
+6. **Noticed, not changed:** List any unrelated issues that you noticed and left unchanged.
+7. **OBSERVATIONS.md:** List any entries added to [OBSERVATIONS.md](OBSERVATIONS.md) in this step (see "Observations log").
+8. **Commit audit:** List the branch name and the ordered stage commit hashes with their Conventional Commit subjects (including scaffolds, checkpoints, and test corrections).
+   If you skipped the red stage, state the approved reason.
+   Propose the commit message for any post-approval bookkeeping commit, and report the push result after approval.
 
 ## Observations log
 
-Add an entry to [OBSERVATIONS.md](OBSERVATIONS.md) in the step where something
-is learned or decided (e.g. a decision with trade-offs, a library gotcha, or a
-result the owner asks to analyse). Follow that file's maintenance rules and
-entry template. Entries are reviewed at the Review gate like any other change.
+Add an entry to [OBSERVATIONS.md](OBSERVATIONS.md) during a step when you record a design trade-off, discover a library behavior or limitation, or analyze a result for the owner.
+Follow the maintenance rules and entry template in [OBSERVATIONS.md](OBSERVATIONS.md).
+Review all [OBSERVATIONS.md](OBSERVATIONS.md) changes at the Review gate together with the rest of the step.
