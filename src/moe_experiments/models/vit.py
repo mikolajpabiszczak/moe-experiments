@@ -417,14 +417,18 @@ class ViT(nn.Module):
             budgets = routers[0].proj.weight.new_full(
                 size=(len(routers),), fill_value=self.k_target
             )  # (M,)
-        if (
-            not torch.isfinite(input=budgets).all().item()
-            or (budgets <= 0).any().item()
-            or any(
-                (budgets[index] >= router.num_experts).item()
-                for index, router in enumerate(routers)
+        upper = (
+            routers[0].num_experts
+            if all(
+                router.num_experts == routers[0].num_experts
+                for router in routers
             )
-        ):
+            else budgets.new_tensor(
+                data=[router.num_experts for router in routers]
+            )
+        )
+        # Strict IEEE-754 bounds also reject NaN and infinities in one read.
+        if not ((budgets > 0) & (budgets < upper)).all().item():
             raise ValueError("Computed budgets must be finite and in (0, E)")
         return budgets
 

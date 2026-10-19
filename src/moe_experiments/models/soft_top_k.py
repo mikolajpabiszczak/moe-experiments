@@ -144,11 +144,13 @@ def soft_top_k(
         raise ValueError("Expected nonempty (T, E) logits and scalar k/alpha")
     if not share_float_dtype_and_device(reference=logits, others=(k, alpha)):
         raise ValueError("Inputs must share float32/float64 dtype and device")
-    if not all(
-        torch.isfinite(input=value).all().item()
-        for value in (logits, k, alpha)
-    ):
-        raise ValueError("Inputs must be finite")
-    if not 0 < k.item() < logits.shape[-1] or alpha.item() <= 0:
-        raise ValueError("Require 0 < k < E and alpha > 0")
+    # Combine finiteness and range checks into one device-to-host scalar read.
+    if not (
+        torch.isfinite(input=logits).all()
+        & (k > 0)
+        & (k < logits.shape[-1])
+        & torch.isfinite(input=alpha)
+        & (alpha > 0)
+    ).item():
+        raise ValueError("Require finite inputs with 0 < k < E and alpha > 0")
     return SoftTopK.apply(logits, k, alpha)
