@@ -2971,3 +2971,101 @@ for recipe provenance and baseline-count wording only.
   model-quality equivalence, peak memory, sustained loader throughput or CUDA.
   Isolating the cause of the unresolved timing increases would require further
   approved measurements rather than speculative code changes.
+
+### 2026-10-19 · Implementation · Fresh top-1 backward comparisons
+- **Context:** S11.6 follow-up after the owner requested investigation of the
+  two slower top-1 forward/backward cases. The owner approved source-isolated
+  historical comparisons, bounded full-context/phase diagnostics if needed,
+  numerical equivalence checks and independent review. Production code,
+  tests, recipes and the branch were not changed for measurement.
+- **Observation:** The earlier 20-23% no-diagnostics and approximately 12%
+  auxiliary-loss increases were not consistently reproduced in fresh,
+  counterbalanced comparisons. Current no-diagnostics execution was faster in
+  every focused round. Auxiliary execution was faster twice and slower once;
+  that slower round must not be discarded. Round medians below are
+  milliseconds for the complete forward/objective/backward workload.
+
+  | Case | Fresh S11.1 baseline | Before dispatch optimization | Current |
+  | --- | --- | --- | --- |
+  | No diagnostics | 9.317 / 9.348 / 9.272 | 9.291 / 9.247 / 9.284 | 8.895 / 8.942 / 8.857 |
+  | Auxiliary loss | 9.701 / 9.683 / 9.720 | 9.691 / 9.654 / 9.702 | 9.430 / 9.365 / 10.745 |
+
+  Current no-diagnostics latency was 4.35-4.53% lower than the fresh baseline.
+  Auxiliary latency changed -2.79%, -3.28% and +10.54%; its median of round
+  medians was 9.430 ms versus 9.701 ms. The unchanged dense forward/backward
+  control varied between -0.31% and +0.25%, while its forward-only medians
+  varied more. These are three process-level rounds, not sixty independent
+  trials obtained by pooling each round's twenty samples.
+
+  A fresh baseline/current pair in the original full-suite context also
+  failed to reproduce either increase: no-diagnostics measured 9.449 versus
+  8.927 ms (-5.53%), auxiliary measured 9.705 versus 9.271 ms (-4.47%).
+  This pair reproduced the original case order, not the CLI's complete import/
+  startup context. It cannot isolate case-order or driver-initialization
+  effects. Because no persistent slowdown was reproduced, the conditional
+  extra-barrier phase diagnostics were not run.
+
+  The original slower measurements remain valid observations from that
+  session, but their comparison against historical baselines does not
+  establish a consistent code regression. Timings vary across runs/contexts;
+  the new driver and session do not isolate the original discrepancy's cause.
+  A specific physical cause such as thermal/power state, contention or backend
+  scheduling was not measured and must not be asserted.
+  This result neither proves universal performance improvement nor justifies
+  silently removing the auxiliary outlier.
+- **Evidence / reasoning:** The session-only harness exported package sources
+  at `0296cbe` (S11.1), `df68304` (before S11.4) and `94cb161` (current).
+  Every export used the same benchmark package from `94cb161`. All forty-five
+  Python files per resulting snapshot were checked against the declared Git
+  blobs; SHA256 manifests and loaded-module paths were recorded, rejecting
+  imports from the editable worktree. Source and harness revisions are
+  separate provenance fields, not the driver's repository revision.
+  Between `df68304` and `94cb161`, the production delta is only the three
+  dispatch accumulation/marking line replacements.
+
+  Three fresh-process rounds rotated source order as baseline/pre/current,
+  pre/current/baseline and current/baseline/pre. All used the unchanged
+  recipe dimensions, native MPS, seed 67, float32, five warmups and twenty
+  samples, with no concurrent correctness tests. Focused cases were dense,
+  top-1 without diagnostics and top-1 auxiliary, each in forward and
+  forward/backward modes. Inputs, objective weights and initial parameters
+  had identical hashes across all versions and the full-context pair.
+
+  Untimed hooks on real experts verified identical retained token counts
+  `[2251, 1961, 2099, 2009]` in both top-1 cases: all 8,320 requested
+  assignments executed, with zero overflow and capacity 2,600. No behavior
+  under test was replaced. Before collecting timings, a hook smoke found an
+  instrumentation error counting the singleton batch axis instead of token
+  positions; counting all non-feature elements corrected that harness error,
+  not a production implementation or expected-value change.
+
+  Separate CPU probes used batch two with the same recipe model dimensions
+  and seed. Outputs, auxiliary values, input/router/expert gradients and
+  gradient connectivity matched the baseline with `rtol=1e-5`, `atol=1e-6`;
+  the observed maximum absolute difference was zero. This is CPU numerical
+  evidence, not exact deterministic MPS replay. Existing independent top-k,
+  output-ownership and analytical balancing-gradient references passed on CPU
+  and native MPS without changing tests or tolerances.
+
+  The local, gitignored
+  [analysis report](artifacts/benchmarks/s11-6-ab-analysis.json) records
+  source/workload validation, numerical results, all rounds and hashes of the
+  nine `s11-6-ab-r{1,2,3}-{baseline,pre-dispatch,current}.json` reports and
+  the two `s11-6-ab-full-{baseline,current}.json` reports in the same directory.
+  The typed analysis checked all 2,480 positive finite timing samples and
+  recomputed their summary statistics. Both session scripts passed Ruff
+  lint/format and `ty`; source snapshots never became repository changes.
+
+  Independent read-only reviewer `top1-ab-review` verified the source/blob
+  manifests, common harness and import isolation, report hashes, timing
+  arithmetic, CPU bundles and post-timing hook boundaries. No must-fix defect
+  or overclaim was found. The reviewer classified the original physical/
+  driver cause and universal absence of regression as insufficient evidence,
+  not an implementation defect, test defect or contract ambiguity. The
+  conclusion remains bounded accordingly; the auxiliary outlier and CLI
+  startup limitation remain explicit.
+- **Consequence:** Do not roll back or alter dispatch based on the original
+  cross-session increases. Keep the code unchanged and qualify those initial
+  findings with the fresh results and remaining auxiliary variability.
+  Further explanation of the original session's physical timing cause would
+  require new evidence, not a speculative implementation fix.
