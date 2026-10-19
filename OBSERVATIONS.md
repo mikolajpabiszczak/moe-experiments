@@ -2635,3 +2635,31 @@ for recipe provenance and baseline-count wording only.
   intact. Remaining MPS `aten::item` calls inside `MoEFFN` come from
   `aten::nonzero` and per-expert dispatch in `_dispatch_assignments`, which
   belong to S11.4. Component timings do not establish whole-training speedups.
+
+### 2026-10-19 · Error · Soft router inputs do not guarantee finite gates
+- **Context:** S11.3 review maintenance for PR #23 on `perf/soft-routing-sync`;
+  approved test correction `873e7e3`, behavioral red `07e7040` and
+  implementation green `24183ed`.
+- **Observation:** Finite float32 logits `[0, 1, 2]`, budget `1.25` and
+  positive subnormal temperature `1e-45` produced NaN continuous and sparse
+  gates. Both soft FFN entry points returned NaN outputs instead of raising
+  `ValueError`, while supplied-gate dispatch rejected the same gates.
+  Dividing centered logits by the temperature can overflow; multiplying a
+  NaN by a false selection mask does not remove it.
+- **Evidence / reasoning:** A real-router CPU probe reproduced the issue.
+  Both public-entry-point regressions failed with `DID NOT RAISE ValueError`
+  before the fix. Independent reviewer `s11-3-gate-check-review` confirmed
+  the implementation defect and the need to correct the scalar-read
+  expectation. After restoring one combined finite/nonnegative gate check
+  before dispatch, the focused CPU selection passed, including the rejection
+  regressions, supplied-gate validation, dispatch/gradient references and
+  measured scalar counts `(2, 2, 4, 4)` for router, supplied-gate dispatch,
+  soft FFN and soft FFN with metrics. Six selected MPS soft-metrics and
+  variable-dispatch tests, Ruff lint/format and `ty` also passed.
+- **Consequence:** This corrects the preceding entry's claim that bypassing
+  all post-router gate validation preserves invalid-input behavior. Input
+  checks remain combined and detached budgets remain reused, but the output
+  validity check is necessary. Earlier timings and the six-layer scalar
+  count describe the pre-guard implementation, not the corrected path;
+  whole-model counts and benchmark timings were not remeasured here.
+  The solver's numerical limits and public interfaces are unchanged.
