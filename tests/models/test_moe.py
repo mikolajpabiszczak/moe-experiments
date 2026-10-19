@@ -1797,13 +1797,13 @@ def test_soft_routing_reuses_detached_budget_and_skips_redundant_checks() -> (
     metrics_items = item_count(
         fn=lambda: layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
     )
-    # Regression: supplied-gate dispatch read five scalars and soft FFN
-    # forwards repeated full gate/budget validation after the router.
+    # Reuse validated inputs, but retain one output gate-validity check:
+    # finite router inputs can still produce nonfinite gates.
     assert (router_items, gates_items, soft_items, metrics_items) == (
         2,
         2,
-        3,
-        3,
+        4,
+        4,
     )
     # A subprocess avoids pytest's annotation hook intercepting rank-2 tokens.
     code = """
