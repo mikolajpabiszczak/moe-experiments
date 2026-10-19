@@ -1,7 +1,7 @@
 # Implementation plan
 
 Ordered list of implementation steps. Every step follows the step protocol in
-[AGENTS.md](../AGENTS.md): Plan gate → separately committed implementation
+[agent workflow](agent_workflow.md#step-protocol): Plan gate → separately committed implementation
 stages → Verify → Review gate → finalize and push. One step = one concept,
 recorded in separate stage commits; an implementation phase may contain several
 steps on one branch and in one user-managed MR.
@@ -17,7 +17,7 @@ Unnumbered maintenance follows the same gates without changing these statuses.
 
 Completed-step verification descriptions are historical evidence, not testing
 requirements for future work. Follow the current
-[testing policy](../AGENTS.md#testing) and
+[testing policy](testing_policy.md) and
 [verification requirements](experiment_spec.md#verification-requirements).
 The policy revision does not authorize test cleanup outside a separately
 approved maintenance step.

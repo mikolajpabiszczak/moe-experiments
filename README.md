@@ -9,7 +9,7 @@ evaluation are implemented. Full comparisons remain owner-launched.
 
 - [Specification](docs/experiment_spec.md): current contracts and future requirements.
 - [Implementation plan](docs/implementation_plan.md): steps and status.
-- [Agent workflow](AGENTS.md): development rules and approval gates.
+- [Agent instructions](AGENTS.md): safeguards and mandatory policy documents.
 - [Observations](OBSERVATIONS.md): reasoning, results and library gotchas.
 - [Original conversation](docs/moe_cifar100_conversation.md): historical background.
 
@@ -181,6 +181,6 @@ task test -- --no-cov tests/config/test_data.py
 MLflow stores resolved config, git provenance, metrics and selected checkpoints.
 Gitignored data/models/tracking directories are not backups.
 See [tracking](docs/experiment_spec.md#tracking),
-[development commands](AGENTS.md#commands) and [testing policy](AGENTS.md#testing).
+[development commands](docs/agent_workflow.md#commands) and [testing policy](docs/testing_policy.md).
 Prefer targeted tests without coverage; coverage is diagnostic, not acceptance.
 Tests default to CPU; selected numerical checks accept `--device=mps|cuda`.

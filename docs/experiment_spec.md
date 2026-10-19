@@ -32,7 +32,7 @@ they do not establish equal whole-model FLOPs, throughput or wall-clock cost.
 defaults. Unknown fields fail. Integers reject booleans/strings/floats;
 floats accept integers but reject booleans/strings and nonfinite values;
 booleans are strict. Implementation interfaces follow
-[AGENTS.md](../AGENTS.md#code-standards).
+[coding standards](coding_standards.md).
 
 ### Defaults and constraints
 
@@ -876,7 +876,7 @@ local storage is not an off-machine backup.
 
 ## Verification requirements
 
-[AGENTS.md](../AGENTS.md#testing) owns test mechanics. Protect these behaviors,
+The [testing policy](testing_policy.md) owns test mechanics. Protect these behaviors,
 not a prescribed test count, arrangement or coverage percentage:
 
 - Model mathematics: attention layout/scaling, patch order, residual/norm
