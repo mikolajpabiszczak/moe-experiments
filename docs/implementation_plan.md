@@ -734,7 +734,7 @@ comparisons remain owner-launched.
     is separately verified.
   - Reuse uninstrumented boundary tests, soft numerical/gradient references and
     learned-budget checks; compare synchronization counts and actual runtime.
-- [ ] **S11.4** Investigate assignment dispatch and output accumulation.
+- [x] **S11.4** Investigate assignment dispatch and output accumulation.
   - Measure per-expert assignment scans/nonzero extraction, capacity sorting,
     gathers, expert execution and repeated full-output allocations from
     out-of-place index_add. Dynamic shapes and smaller matrix operations can
@@ -746,6 +746,20 @@ comparisons remain owner-launched.
     capacity overflow, token order, noncontiguous inputs, empty/rejected
     assignments and selective router/expert/input gradients. Rejected
     assignments must still avoid expert execution.
+  - Implemented forward-local in-place output accumulation and accepted-token
+    marking with `index_fill_`; assignment scans, stable capacity ranking and
+    expert execution order remain unchanged. Grouping/batched experts were
+    unnecessary for the measured benefit and were not pursued.
+  - Verified independent dispatch/gradient references, cross-forward ownership,
+    CPU model/benchmark/training integration checks, selected native MPS
+    capacity/dropout/gradient checks, Ruff lint/format and ty. Independent
+    read-only review found no implementation defect; Review approved.
+  - Two paired MPS runs improved overloaded dispatch forward by 7.1% and 5.3%
+    and metrics-enabled FFN forward by 44-59%, with no FFN/dispatch mode
+    regressing above 5% in both pairs. Some backward timings varied and some
+    FFN post-backward snapshots retained 384 KiB more; no peak-memory or
+    whole-training claim. See the
+    [S11.4 evidence](../OBSERVATIONS.md#2026-10-19--implementation--forward-local-dispatch-accumulation-and-token-marking).
 - [ ] **S11.5** Investigate data-loader concurrency.
   - Benchmark transforms and loader throughput in isolation using fixed local
     inputs before changing the current zero-worker recipes; compare zero, two
