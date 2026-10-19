@@ -2854,3 +2854,120 @@ for recipe provenance and baseline-count wording only.
   accelerator idle time nor whole-training benefit. No downloads, model
   execution, training, official-test image loading or accelerator measurements
   were performed.
+
+### 2026-10-19 · Implementation · Retained component performance review
+- **Context:** S11.6 on the existing `perf/loader-concurrency` branch, with
+  unchanged production source at `cc0e052`. The owner approved reuse of
+  reviewed per-step evidence plus two fresh combined-state MPS runs, not
+  historical-source reruns or factorial ablations. This is verification and
+  documentation only: red was waived and no green implementation stage applies.
+- **Observation:** Retained routing/statistics/dispatch changes reduced many
+  component latencies, especially metrics-enabled forwards, soft operators
+  and budget allocation. They did not improve every measured path. The table
+  shows representative median latencies in milliseconds, with the two original
+  S11.1 repeats and the two current repeats in their recorded order. Percent
+  changes compare repeat one with one and two with two; these are historical
+  comparisons, not contemporaneous paired trials or causal estimates.
+
+  | Component / mode | S11.1 medians | Current medians | Latency changes |
+  | --- | --- | --- | --- |
+  | Dense FFN / forward | 1.710 / 1.765 | 1.654 / 1.787 | -3.2% / +1.2% |
+  | Soft operator, start / forward | 2.324 / 2.242 | 1.602 / 1.628 | -31.1% / -27.4% |
+  | Soft router / forward | 4.018 / 5.318 | 2.844 / 2.275 | -29.2% / -57.2% |
+  | Top-1 FFN, metrics / forward | 10.256 / 10.289 | 4.946 / 5.591 | -51.8% / -45.7% |
+  | Top-2 FFN, metrics / forward | 16.904 / 16.942 | 6.946 / 6.995 | -58.9% / -58.7% |
+  | Soft FFN, start, metrics / forward | 17.475 / 17.272 | 8.394 / 8.535 | -52.0% / -50.6% |
+  | Balanced dispatch / forward | 7.390 / 7.527 | 7.117 / 8.465 | -3.7% / +12.5% |
+  | Overloaded dispatch / forward | 5.471 / 5.802 | 4.595 / 4.768 | -16.0% / -17.8% |
+  | Fixed allocation / forward | 1.272 / 1.263 | 0.193 / 0.191 | -84.8% / -84.9% |
+  | Top-1 FFN, no diagnostics / forward-backward | 10.804 / 10.577 | 12.979 / 13.011 | +20.1% / +23.0% |
+  | Top-1 FFN, auxiliary / forward-backward | 10.992 / 10.789 | 12.293 / 12.071 | +11.8% / +11.9% |
+  | Top-1 FFN, metrics / forward-backward | 15.183 / 16.512 | 11.581 / 11.960 | -23.7% / -27.6% |
+  | Top-2 FFN, metrics / forward-backward | 25.624 / 25.635 | 16.856 / 16.265 | -34.2% / -36.6% |
+  | Soft FFN, start, metrics / forward-backward | 28.029 / 24.762 | 15.576 / 15.735 | -44.4% / -36.5% |
+
+  Both top-1 backward increases exceed the predefined 5% reporting trigger in
+  both comparisons. Investigation of the archived S11.4 candidate reports
+  found no-diagnostics medians 9.892/9.882 ms and auxiliary medians
+  9.585/11.794 ms. The entire production package has no source diff between
+  reviewed green `1fcc17e` and `cc0e052`; the MoE source SHA256 remains
+  `42145eef6d9a05de13eecf24a6da6f3ace59eefee5202f3ef5dc485d662cb35b`.
+  These differences therefore do not establish a newly introduced code
+  regression or its cause, and they are not grounds for claiming no regression.
+  The measured increases remain unresolved observations, not failed
+  mathematical assertions or an approved rollback.
+
+  Variability also affects other paths: top-2 auxiliary forward changed
+  +7.7%/-11.5%, while balanced dispatch forward changed -3.7%/+12.5%.
+  Current no-diagnostics top-1 backward sample standard deviations were
+  0.859/1.556 ms, versus 0.496/0.733 ms originally. Unchanged dense/router
+  controls show that identical recorded environments do not eliminate timing
+  drift. Raw samples, minimum/maximum/standard deviation, and token throughput
+  remain available for every row, not only the favorable examples.
+
+  Forward-only live tensor allocation snapshots were unchanged. In backward
+  workloads, retained-forward allocations decreased by about 64 KiB for top-1
+  FFNs and increased by about 32 KiB for some top-2/soft/dispatch cases.
+  Some top-2 and soft FFNs retained 384 KiB more after backward. Driver-memory
+  differences ranged from zero to 2 MiB before/after forward and zero to
+  16 KiB after backward; caches and case order affect those values. These are
+  retained-state snapshots, not peaks or demonstrated memory savings.
+- **Evidence / reasoning:** Fresh local, gitignored reports are
+  [combined repeat one](artifacts/benchmarks/s11-6-cc0e052-mps-combined-1.json)
+  (SHA256 `a61cbf4332a79e55a285deb646525bf3fb488a3a047fecd440350310298c83fd`)
+  and [combined repeat two](artifacts/benchmarks/s11-6-cc0e052-mps-combined-2.json)
+  (SHA256 `1c5cc6ca11cda50f1893179cece203c89272c31d795a3636b283f1670bb6d898`).
+  Both identify `cc0e052` with dirty state from the owner's unrelated untracked
+  compose file. They use the unchanged eighteen-case, thirty-five-row
+  `configs/benchmarks/components.yaml` workload: native MPS, seed 67, float32,
+  batch 128, 65 tokens, five warmups and twenty measured samples per row.
+  Timing, operator counting and synchronized memory observations are separate.
+  No correctness tests ran concurrently with the timed benchmark commands.
+
+  The session-only typed comparison checker validated all rows in the two
+  S11.1 reports, four S11.4 baseline/candidate reports and two fresh reports:
+  identical configurations, environments, resolved recipes, settings and
+  controlled-dispatch counts; 5,600 positive finite samples; recomputed
+  summaries/throughput; and memory observation shapes. Controlled balanced
+  dispatch requested/retained 16,640 assignments. Overloaded dispatch requested
+  16,640, retained 10,400 and rejected 6,240 in every report. FFN rows do not
+  record executed assignment counts, so do not describe their realized work
+  as independently measured or infer gains from expert count alone.
+
+  Per-candidate attribution uses distinct evidence levels, not additive
+  speedup claims. S11.2's shared-statistic and isolated logging measurements
+  are retained as the reviewed historical findings above; their raw reports
+  are not in the local benchmark directory. Fresh top-1/top-2 metric profiles
+  retain `aten::mean` 8-to-3 and `aten::eq` 8-to-4 reductions against S11.1.
+  S11.3's independently benchmarked soft operator/router/allocation components
+  retain `aten::item` reductions 5-to-1, 6-to-2 and 8-to-1. Corrected soft FFNs
+  record 16-to-9, not the earlier pre-guard 16-to-8: the necessary finite/
+  nonnegative computed-gate check remains in place. S11.4's incremental
+  baseline/candidate reports isolate its dispatch changes after S11.2/S11.3;
+  fresh metric forwards retain four `index_fill_` and four `index_add_` calls
+  instead of repeated indexed marking and out-of-place accumulation.
+  Operator counts are CPU-visible dispatch events, not MPS kernel durations.
+
+  Existing CPU model/benchmark and loss/metric integration regressions passed,
+  covering reference mathematics, raw gates/ties, capacity/dropping, separate
+  gradients, output ownership, current diagnostics, token-weighted reductions
+  and stage/epoch resets. Selected native-MPS routing, dispatch, budget,
+  dropout and gradient references also passed. No tests, expectations or
+  numerical tolerances changed. The comparison checker passed Ruff lint,
+  formatting and `ty`. MPS nondeterministic scatter/indexing warnings remained
+  visible; exact MoE replay is not newly established.
+
+  Independent read-only reviewer `s11-6-performance-review` verified the
+  report hashes, arithmetic, memory/dispatch/operator claims and existing
+  reference assertions. No implementation defect, test defect, contract
+  ambiguity or must-fix misleading claim was found within scope. The reviewer
+  classified the cause of the two top-1 backward increases as insufficiently
+  evidenced; those increases remain explicitly unresolved above.
+- **Consequence:** Keep the reviewed production code and zero-worker recipes
+  unchanged, with the reported latency increases and memory trade-offs visible.
+  Grouped/batched expert execution remains unimplemented, bypassing computed-
+  gate validation remains rejected, and persistent workers remain unauthorized.
+  Do not extrapolate these component measurements to whole-training speedups,
+  model-quality equivalence, peak memory, sustained loader throughput or CUDA.
+  Isolating the cause of the unresolved timing increases would require further
+  approved measurements rather than speculative code changes.
