@@ -30,6 +30,17 @@ pre-commit install
 Python 3.14; uv manages project dependencies. Hooks check quality, secrets and
 Conventional Commits.
 
+## Model source
+
+[Model components](src/moe_experiments/models/) share one ViT backbone.
+[MoE components](src/moe_experiments/models/moe/) group the expert bank,
+discrete and soft routers, dispatch, balancing loss and soft top-k operator.
+The shared dense FFN also implements each expert.
+
+Import components from their defining modules, for example
+`from moe_experiments.models.moe.ffn import MoEFFN`; the former flat MoE
+module paths are not supported.
+
 ## Package CLI
 
 The package provides one CLI, also used by Task:

@@ -3069,3 +3069,23 @@ for recipe provenance and baseline-count wording only.
   findings with the fresh results and remaining auxiliary variability.
   Further explanation of the original session's physical timing cause would
   require new evidence, not a speculative implementation fix.
+
+### 2026-10-19 · Architecture · Group MoE components without splitting model variants
+- **Context:** Approved model-package maintenance outside the numbered plan;
+  implementation commit `bac3590`.
+- **Observation:** MoE-specific modules now live under
+  `src/moe_experiments/models/moe/`, with mirrored component tests.
+  Discrete and soft routing share the MoE FFN and dispatch engine. The expert
+  bank still constructs the shared dense FFN; attention, embedding,
+  Transformer block and ViT stay in the parent package.
+- **Evidence / reasoning:** Existing CPU model and consumer integration tests
+  pass before and after relocation. An AST comparison against the base commit
+  confirms unchanged implementation bodies, signatures and test expectations
+  after accounting for import-path changes and import ordering, including
+  subprocess snippets. Lint, formatting, type checks and commit hooks pass.
+- **Consequence:** Import MoE components from their defining modules, such as
+  `moe_experiments.models.moe.ffn.MoEFFN`. No compatibility aliases, new model
+  abstractions, configuration changes or numerical changes were introduced.
+  Historical plan entries retain their original paths; current documentation
+  points to the new package. Accelerator behavior was not rerun in this
+  structural-only step.
