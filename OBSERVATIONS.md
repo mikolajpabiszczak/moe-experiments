@@ -2735,3 +2735,21 @@ for recipe provenance and baseline-count wording only.
   keys, raw gates, capacity/drop behavior, metrics and execution order remain
   unchanged. No datasets, training runs or dependencies were needed; timings
   establish neither whole-training speedups nor CUDA performance.
+
+### 2026-10-19 · Implementation · Focused agent policy documents
+- **Context:** Unnumbered documentation maintenance on `docs/agent-guidance`,
+  based on `cd63344`. The owner approved organizational-only extraction,
+  a documentation-only red waiver, and omission of the green stage.
+- **Observation:** [AGENTS.md](AGENTS.md) is now a compact entry point with
+  critical safeguards and explicit mandatory-reading triggers. Detailed
+  procedures live in the [agent workflow](docs/agent_workflow.md),
+  [coding standards](docs/coding_standards.md), and
+  [testing policy](docs/testing_policy.md).
+- **Evidence / reasoning:** Plain Markdown keeps the policies accessible
+  across agents without relying on skill invocation or harness-specific
+  instruction discovery. Reading triggers apply before planning changes
+  and proposing tests, not only before editing. Forwarding sections preserve
+  historical links without rewriting append-only entries.
+- **Consequence:** Existing obligations, exceptions, approval gates, review
+  requirements, and experiment contracts remain unchanged. The split reduces
+  always-loaded detail, not the policies required for implementation.
