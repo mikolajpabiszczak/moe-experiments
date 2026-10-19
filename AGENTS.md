@@ -59,8 +59,9 @@ they answer (use your question tool if one is available).
    Ask for approval before edits; approval authorizes scoped stage commits,
    not acceptance of the completed step.
 2. **Branch ready (before any edit).** Complete "Git and MR workflow" setup.
-   Before proceeding, report branch, remote, base commit and evidence of
-   main/remote equality (new phase) or branch ownership (continuation).
+   Report branch, remote, base commit and evidence of main/remote equality
+   (new phase) or branch ownership (continuation); do not edit on `main` or
+   proceed without this evidence.
 3. **Red complete or waived (before implementation).** Follow "Red/green stages",
    including its scaffold exception. Before green, report the failing assertion,
    command/result and red commit hash, or the approved reason to skip red.
