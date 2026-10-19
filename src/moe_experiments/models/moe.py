@@ -248,7 +248,9 @@ class MoEFFN(nn.Module):
         if x.ndim != 3:
             raise ValueError("Invalid token, gate or budget shape")
         continuous, gates = self.router(x=x, k=k, alpha=alpha)
-        # The router already validated k and produced finite nonnegative gates.
+        # Finite router inputs can still overflow the soft gate computation.
+        if not (torch.isfinite(input=gates) & (gates >= 0)).all().item():
+            raise ValueError("Gates contain invalid values")
         output, capacity, overflow, dropped = self._dispatch_sparse_gates(
             x=x,
             gates=gates,
