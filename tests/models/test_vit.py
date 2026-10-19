@@ -8,11 +8,11 @@ from torch.nn import functional as F
 
 from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.ffn import DenseFFN
-from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import SoftTopKRouter
+from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
-from tests.models.test_moe import (
+from tests.models.moe.test_ffn import (
     reference_moe,
     reference_topk_moe,
     sparse_reference,

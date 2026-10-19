@@ -58,7 +58,7 @@ Do not add tools or libraries outside this table without user approval.
 - Document Pydantic configuration fields in `Field(description=...)` and in the generated JSON Schema.
   Do not duplicate Pydantic field descriptions in an `Args` section on the class docstring; instead, point to the field definitions and schema.
   Include standard `Args`, `Returns`, and `Raises` sections on configuration validators and loader functions.
-- Write small, focused modules and functions with one concept per module (for example, `models/router.py`).
+- Write small, focused modules and functions with one concept per module (for example, `models/moe/router.py`).
 - Use plain PyTorch for tensor operations.
   Do not add extra tensor libraries (such as `einops`) without user approval.
 - Do not hard-code hyperparameters (such as sizes, learning rates, or seeds) in model or training code.

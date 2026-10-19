@@ -5,7 +5,7 @@ from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.attention import MultiHeadSelfAttention
-from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.moe.ffn import MoEFFN
 
 
 class TransformerBlock(nn.Module):

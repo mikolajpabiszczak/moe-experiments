@@ -14,9 +14,9 @@ from moe_experiments.config.model import ModelConfig
 from moe_experiments.config.moe import MoEConfig
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.ffn import DenseFFN
-from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import SoftTopKRouter, TopKRouter
-from moe_experiments.models.soft_top_k import soft_top_k
+from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.router import SoftTopKRouter, TopKRouter
+from moe_experiments.models.moe.soft_top_k import soft_top_k
 from moe_experiments.models.vit import ViT
 
 type JsonValue = (

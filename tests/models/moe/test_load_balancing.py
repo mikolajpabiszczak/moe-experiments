@@ -7,12 +7,12 @@ import pytest
 import torch
 from torch import Tensor
 
-from moe_experiments.models.load_balancing import (
+from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.load_balancing import (
     load_balancing_loss,
     load_balancing_stats,
 )
-from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import TopKRouter
+from moe_experiments.models.moe.router import TopKRouter
 
 
 def set_router_weights(router: TopKRouter, device: torch.device) -> None:
@@ -278,7 +278,7 @@ def test_production_rejects_unsupported_ranks_and_token_shapes(
                 import pytest
                 import torch
 
-                from moe_experiments.models.load_balancing import (
+                from moe_experiments.models.moe.load_balancing import (
                     load_balancing_loss,
                 )
 

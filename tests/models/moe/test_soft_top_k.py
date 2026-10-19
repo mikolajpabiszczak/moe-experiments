@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import Tensor
 
-from moe_experiments.models.soft_top_k import soft_top_k
+from moe_experiments.models.moe.soft_top_k import soft_top_k
 
 
 def laplace_cdf(x: Tensor) -> Tensor:
@@ -253,7 +253,7 @@ def test_soft_top_k_combines_validation_scalar_read() -> None:
 def test_runtime_validation_without_import_hook() -> None:
     code = """
 import torch
-from moe_experiments.models.soft_top_k import soft_top_k
+from moe_experiments.models.moe.soft_top_k import soft_top_k
 base = torch.zeros(size=(2, 3))
 k = torch.tensor(data=1.3)
 alpha = torch.tensor(data=0.7)

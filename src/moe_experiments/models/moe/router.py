@@ -5,7 +5,7 @@ import torch
 from jaxtyping import Float, Int
 from torch import Tensor, nn
 
-from moe_experiments.models.soft_top_k import soft_top_k
+from moe_experiments.models.moe.soft_top_k import soft_top_k
 
 
 class SoftTopKRouter(nn.Module):

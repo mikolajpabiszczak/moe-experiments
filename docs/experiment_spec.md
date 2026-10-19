@@ -220,16 +220,16 @@ FFNs contain 1,769,472 linear weights and 5,760 biases.
 
 ### Routing and capacity
 
-[TopKRouter](../src/moe_experiments/models/router.py) applies a default-initialized
+[TopKRouter](../src/moe_experiments/models/moe/router.py) applies a default-initialized
 biased projection and softmax to normalized `(B,L,D)` tokens. Select K distinct
 experts by descending probability, lower index on ties. Return probabilities
 `(B,L,E)`, int64 indices and raw gates `(B,L,K)`, including `(B,L,1)` for
 top-1 routing. Width mismatches fail. Fixed-K routers add no noise, capacity,
 loss or state.
-[ExpertBank](../src/moe_experiments/models/experts.py) holds independent
+[ExpertBank](../src/moe_experiments/models/moe/experts.py) holds independent
 DenseFFNs, with explicit expert width/shared dropout and no seed reset/bank forward.
 
-[MoEFFN](../src/moe_experiments/models/moe.py) routes all T=B*L tokens, including
+[MoEFFN](../src/moe_experiments/models/moe/ffn.py) routes all T=B*L tokens, including
 CLS. Training and evaluation share per-expert capacity
 `C=ceil(K*T/E*capacity_factor)`. Pool all selection ranks; retain highest raw
 gates, breaking ties by earliest flattened batch/token position. No reserved
@@ -256,7 +256,7 @@ execution order are unchanged.
 
 ### Continuous soft top-k operator
 
-The standalone `models/soft_top_k.py` interface is
+The standalone `models/moe/soft_top_k.py` interface is
 `soft_top_k(*, logits: Tensor[T,E], k: Tensor[], alpha: Tensor[]) -> Tensor[T,E]`.
 It selects larger logits using the Laplace CDF:
 `p[t,e] = F_Laplace((logits[t,e] - b[t]) / alpha)`, with each row summing
@@ -474,7 +474,7 @@ and once-only evaluation, tracking and selection rules remain unchanged.
 
 ### Load-balancing loss and forward interfaces
 
-[load_balancing_loss](../src/moe_experiments/models/load_balancing.py) and
+[load_balancing_loss](../src/moe_experiments/models/moe/load_balancing.py) and
 `load_balancing_stats` take probabilities `(B,L,E)` and int64 indices `(B,L,K)`,
 including K=1. Rank-2 indices are unsupported. They use all pre-capacity
 tokens/assignments, including overflow:
