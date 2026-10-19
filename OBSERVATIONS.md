@@ -2753,3 +2753,104 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Existing obligations, exceptions, approval gates, review
   requirements, and experiment contracts remain unchanged. The split reduces
   always-loaded detail, not the policies required for implementation.
+
+### 2026-10-19 · Data · Isolated loader concurrency trade-offs
+- **Context:** S11.5 measurement-only investigation on
+  `perf/loader-concurrency`, using unchanged source at `0fd0939`. The owner
+  approved local training-data reads, a session-only harness, a red-stage
+  waiver and independent methodology review. No production, test, recipe,
+  dependency or specification changes were required; no green implementation
+  stage applies.
+- **Observation:** More workers improved delivery within the short
+  post-first-batch window, but startup, exhaustion/shutdown and process RSS
+  costs outweighed that benefit for this bounded workload. These observations
+  do not establish sustained throughput or the best worker count for full
+  training.
+
+  Each row below summarizes six epochs across two fresh-process trials, not
+  six independent trials. Latency/rate/RSS entries are medians; the rate range
+  shows the observed minimum and maximum. RSS sums include parent and loader
+  workers, double-count shared pages, and are neither unique nor peak memory.
+
+  | AutoAugment | Workers | First batch (ms) | Complete epoch (ms) | Post-first images/s (range) | RSS sum (MiB) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Off | 0 | 7.88 | 124.37 | 16,548 (16,384-16,758) | 887 |
+  | Off | 2 | 2,774.79 | 12,841.04 | 30,884 (30,212-31,757) | 2,187 |
+  | Off | 4 | 5,497.99 | 25,534.25 | 64,246 (63,183-66,831) | 3,350 |
+  | On | 0 | 20.57 | 309.24 | 6,673 (6,250-7,125) | 896 |
+  | On | 2 | 2,817.35 | 12,931.97 | 17,557 (16,978-17,753) | 2,196 |
+  | On | 4 | 5,477.31 | 25,537.60 | 37,168 (35,165-37,609) | 3,363 |
+
+  Iterator exhaustion/shutdown took approximately 10,003-10,004 ms with two
+  workers and 20,006-20,008 ms with four workers (medians), versus less than
+  0.1 ms without workers. The approximately five-second increment per worker
+  is an observation, not an established root cause. Complete-epoch ranges
+  without AutoAugment were 122-127, 12,805-12,914 and 25,453-25,589 ms for
+  zero/two/four workers; with AutoAugment they were 289-329, 12,889-12,995 and
+  25,505-25,590 ms.
+
+  Transform-only measurements on prepared PIL images took median
+  0.04974 ms/image without AutoAugment and 0.13621 ms/image with it, about
+  2.74 times as long. This establishes extra CPU transform work in this
+  isolated workload, not an accelerator bottleneck.
+
+  Exact image/label batch hashes replayed across fresh runs for each fixed
+  worker/augmentation setting and changed across successive epochs. Shuffled
+  label order matched across worker counts, but augmented image sequences
+  differed: changing worker count changes augmentation RNG streams even when
+  each setting is individually replayable.
+- **Evidence / reasoning:** The local, gitignored
+  [raw report](artifacts/benchmarks/s11-5-0fd0939-loader-concurrency.json)
+  records settings, source revision, split/harness hashes, tool versions, raw timings,
+  batch hashes and separate RSS probes. Its SHA256 is
+  `7cb6a1463bc29cdf3fc3c4a88b8792c8adb1c71182af62ccffb65b7be6a00136`;
+  the session-only harness SHA256 is
+  `f2ec1b818def3e7b6bd47201fd4c8c0bd3343ea5e897ab9e82b9d4647583e6f9`.
+  Source worktree provenance includes only the owner's unrelated untracked
+  compose file. The host used macOS 26.6.2 arm64, Python 3.14.3, torch 2.14.1,
+  torchvision 0.29.1, Lightning 2.6.6 and Pillow 12.3.0.
+
+  The unchanged real DataModule loaded the existing local CIFAR-100 training
+  pools using `data/cifar100`, `data/splits/cifar100.json` and the dense/AA
+  recipes. Iteration used only the first 2,048 persisted training indices,
+  seed 67, batch 128 and three epochs per trial. Pinning and persistent
+  workers stayed off; multiprocessing used native `spawn` and the existing
+  Lightning rank-0 worker seeding. The full train/validation pool allocations
+  remained resident, and workers received the full training dataset behind
+  the subset rather than a specially compacted benchmark dataset.
+
+  Timing and memory/hash passes ran separately, outside pytest instrumentation.
+  First-batch latency includes iterator creation. Complete epochs include
+  startup and exhaustion/shutdown, but exclude parent imports/dataset setup;
+  setup took approximately 0.45-0.54 seconds in the timing processes. The
+  post-first rate covers only the remaining 15 batches: default prefetching
+  can queue four/eight batches with two/four workers, so these rates must not
+  be presented as sustained steady-state throughput. Trial two reversed the
+  case order. RSS was sampled after batches one/eight, with no live loader
+  workers remaining after exhaustion; the multiprocessing resource tracker
+  was not included. Transform measurements excluded PIL construction and used
+  256 warmup images followed by three repetitions of the same 256 images.
+
+  One log timestamp gap for the second two-worker AutoAugment timing process
+  was approximately 254 seconds, while its `perf_counter`-based
+  `child_wall_ms` recorded 43.62 seconds and its epochs totaled 38.82 seconds.
+  These wall-clock log and monotonic elapsed observations disagree; the cause
+  was not established. Do not interpret the timestamp gap as an observed
+  254-second loader epoch or silently discard the discrepancy.
+
+  Existing DataModule/transform regressions passed, including zero/one-worker
+  augmentation replay. The separate probes verified batch shapes, dtypes and
+  finiteness. Report checks verified the complete approved workload, replay
+  hashes, epoch advancement, timing partitions/throughput units and RSS shapes.
+  Independent read-only reviewer `s11-5-loader-review` found no production/
+  test defect or contract ambiguity and supported bounded trade-off
+  documentation. The review classified sustained-throughput, shutdown-cause,
+  clock-discrepancy and unique/peak-memory interpretations as insufficiently
+  evidenced; those limitations are explicitly recorded above.
+- **Consequence:** Retain zero-worker, unpinned recipes consistently across
+  comparison variants. No persistent-worker lifecycle/seeding change is
+  authorized. Full-epoch worker selection would need a separately approved
+  measurement; these short, loader-only observations establish neither
+  accelerator idle time nor whole-training benefit. No downloads, model
+  execution, training, official-test image loading or accelerator measurements
+  were performed.
