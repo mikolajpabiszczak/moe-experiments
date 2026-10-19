@@ -1755,6 +1755,47 @@ def test_metrics_forward_shares_balancing_statistics_reductions() -> None:
     )
 
 
+@pytest.mark.parametrize(argnames="with_metrics", argvalues=[False, True])
+def test_soft_routing_rejects_nonfinite_computed_gates(
+    with_metrics: bool,
+) -> None:
+    torch.manual_seed(seed=0)
+    router = SoftTopKRouter(
+        d_model=2, num_experts=3, tau=0.5, hard_threshold_coeff=1.25
+    )
+    layer = MoEFFN(
+        d_model=2,
+        num_experts=3,
+        expert_hidden_dim=4,
+        dropout=0.0,
+        capacity_factor=1.25,
+        soft_router=router,
+    )
+    with torch.no_grad():
+        router.proj.weight.copy_(
+            other=torch.tensor(
+                data=[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]],
+                dtype=torch.float32,
+            )
+        )
+        assert router.proj.bias is not None
+        router.proj.bias.zero_()
+    x = torch.tensor(data=[[[1.0, 0.0]]], dtype=torch.float32)
+    k = torch.tensor(data=1.25, dtype=torch.float32)
+    # Regression: finite logits and positive alpha can overflow the solver;
+    # NaN gates must be rejected rather than dispatched to expert outputs.
+    alpha = torch.tensor(data=1e-45, dtype=torch.float32)
+    forward = (
+        layer.forward_with_soft_metrics
+        if with_metrics
+        else layer.forward_with_soft_routing
+    )
+    with pytest.raises(
+        expected_exception=ValueError, match=r"Gates.*invalid values"
+    ):
+        forward(x=x, k=k, alpha=alpha)
+
+
 def test_soft_routing_reuses_detached_budget_and_skips_redundant_checks() -> (
     None
 ):
