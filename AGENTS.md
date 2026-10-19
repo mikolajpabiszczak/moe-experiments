@@ -59,19 +59,14 @@ they answer (use your question tool if one is available).
    Ask for approval before edits; approval authorizes scoped stage commits,
    not acceptance of the completed step.
 2. **Branch ready (before any edit).** Complete "Git and MR workflow" setup.
-   Report the phase branch, remote and base commit: for a new phase, verify
-   local `main` equals fetched remote `main`; for a continuation, confirm branch
-   ownership. Do not edit on `main` or proceed without this evidence.
-3. **Red complete or waived (before implementation).** Follow "Red/green
-   stages": the main agent writes tests, verifies the intended failure, then
-   commits. Report the failing assertion, command/result and red commit hash,
-   or the approved reason to skip red.
-   Do not start green without this record. Separately approved interface
-   scaffolding follows the exception in "Red/green stages".
-4. **Green (main agent).** Implement against the approved contract and red-stage
-   record, keeping committed tests fixed. Verify and commit this stage
-   separately; report the checks and commit hash.
-   Documentation-only and test-only steps omit green, with the reason recorded.
+   Before proceeding, report branch, remote, base commit and evidence of
+   main/remote equality (new phase) or branch ownership (continuation).
+3. **Red complete or waived (before implementation).** Follow "Red/green stages",
+   including its scaffold exception. Before green, report the failing assertion,
+   command/result and red commit hash, or the approved reason to skip red.
+4. **Green (main agent).** Follow "Red/green stages" against the approved contract
+   and red-stage record; report checks and commit hash. Record why green is
+   omitted for documentation-only or test-only steps.
 5. **Verify.** Run the smallest relevant checks (see "Commands") and keep their
    output. Complete any required independent review before the Review gate.
 6. **Review (gate).** Present the review summary (see "Review summary") and ask
@@ -142,9 +137,10 @@ commits, retaining context across stages. Delegate independent scrutiny under
 and evidence before committing; separation is by stage, not by author.
 
 1. **Red:** edit only approved tests/fixtures, not
-   implementation, contracts or tool configuration. Run focused tests against
-   pre-implementation code to demonstrate the intended behavioral failure, not
-   an import/setup failure. Commit this test stage before green.
+   implementation, contracts or tool configuration. For behavior changes and
+   bug fixes, write focused regression tests demonstrating the intended failure
+   against pre-implementation code, not an import/setup failure. Bug regressions
+   include a short comment explaining the bug. Commit this stage before green.
 2. **Green:** implement without editing tests, fixtures,
    expected values, test configuration or contracts, or weakening checks. Run
    focused tests, then required step checks; commit separately before Review.
@@ -166,6 +162,9 @@ uses existing tests before/after; docs-only work needs no artificial tests or
 subagents. Approved test-only maintenance stays with the main agent without an
 invented failure or green stage. The main agent commits documentation/bookkeeping
 separately, including approved contracts before implementation. No empty commits.
+
+Tests may be consolidated or removed as approved maintenance. Preserve distinct
+regression protection and explain what replaces it.
 
 ## Independent review
 
@@ -191,22 +190,14 @@ separately, including approved contracts before implementation. No empty commits
 
 ## Change discipline
 
-Based on Andrej Karpathy's observations on common LLM coding mistakes.
-
-- **Think before coding.** State your assumptions. If a request can be read in
-  more than one reasonable way, present the options instead of silently
-  picking one. If a simpler approach exists, say so.
-- **Simplicity first.** Write the minimum code that meets the approved plan.
-  No speculative features, options, abstractions or "future-proofing". No
-  error handling for situations that cannot happen.
-- **Surgical changes.** Touch only what the step requires. Don't reformat,
-  rename, refactor or "improve" nearby code, comments or docs. Match the
-  existing style. Remove only what your own change made unused. If you notice
-  an unrelated problem, mention it in the review summary instead of fixing it.
-- **Goal-driven.** Turn the step into checks that can be verified (usually
-  tests) and don't report it as done until they pass.
-
-The test: every changed line must trace back to the approved mini-plan.
+- Surface assumptions and ambiguity before coding; present options and prefer
+  the simplest approach that meets the approved contract.
+- Add no speculative features, abstractions or impossible-case handling.
+- Touch only approved scope. Match existing style; remove only what your
+  changes made unused. Report unrelated issues in the review summary without
+  fixing them.
+- Every changed line must trace to the approved plan; verify its success
+  criteria before claiming completion.
 
 ## Never do
 
@@ -222,8 +213,9 @@ The test: every changed line must trace back to the approved mini-plan.
   `# noqa`, `pytest.skip`, `xfail` or weakened assertions without the user's
   approval. If approved, ignores must name the rule (`# ty: ignore[rule]`);
   `# type: ignore` has no effect in this project.
-- Replace the behavior under test with a test double, or introduce
-  dependency-boundary doubles outside the approved testing plan.
+- Replace the behavior under test with mocks, monkeypatches or fakes, or add
+  dependency-boundary doubles without explicit Plan-gate approval (see
+  "Fixtures and integration boundaries").
 
 ## Tech stack
 
@@ -263,14 +255,15 @@ uvx pre-commit run --all-files           # all git hooks
 `TY_UV=1` enables ty's direct-dependency checks through uv (see
 [OBSERVATIONS.md](OBSERVATIONS.md) for tool explanations).
 
-The current pytest configuration measures statement coverage of
-`moe_experiments` unless `--no-cov` is supplied. Prefer `--no-cov` for routine
-targeted checks. Coverage is an optional diagnostic, not an acceptance
-criterion; no minimum threshold is enforced. Targeted reports describe only
-their selected tests, not the full suite. Coverage artifacts are gitignored.
+Pytest measures statement coverage of `moe_experiments`; use `--no-cov` for
+routine targeted checks. Coverage is optional, not an acceptance target:
+add tests for missing behaviors, not uncovered lines. No minimum is enforced;
+reports cover only selected tests, and coverage artifacts are gitignored.
 
 For code changes, before the Review gate run at least: `ruff check`,
 `ruff format --check`, `ty check` and the tests related to the step.
+Start with the smallest relevant selection; broaden checks when shared behavior
+or integration boundaries are affected.
 Documentation-only changes need relevant documentation checks, if any,
 not Python lint/type checks or runtime tests. Developer tools that are not
 project dependencies (uv, pre-commit, commitizen) are listed in [README.md](README.md).
@@ -328,14 +321,9 @@ project dependencies (uv, pre-commit, commitizen) are listed in [README.md](READ
   tricky lines (indexing, gather/scatter, masking, numerical stability) and to
   anything that could easily go wrong.
 
-Ruff checks Google-style docstrings (`D`), missing return sections (`DOC201`)
-and directly raised exceptions (`DOC501`). Only those two preview rules are
-explicitly enabled; test docstrings are exempt. These checks do not guarantee
-complete `Args` sections, constructor documentation, propagated-error
-documentation or accurate prose and tensor shapes; review those manually.
-`FBT003` catches positional boolean literals in calls, not arbitrary positional
-arguments. Review other calls against the API's keyword support; Ruff cannot
-enforce the full keyword-call rule.
+Linting does not fully enforce docstring completeness or keyword arguments.
+Manually review Args/Returns/Raises (including propagated errors), constructor
+documentation, prose, tensor shapes and keyword support at call sites.
 
 ### Tensor shapes
 
@@ -415,12 +403,20 @@ are listed in [the specification](docs/experiment_spec.md#verification-requireme
 
 ### Fixtures and integration boundaries
 
-- Keep the behavior under test real. Small datasets, real model components
-  and temporary local storage are preferred when inexpensive.
-- Test doubles are allowed at dependency boundaries when they make a test
-  substantially simpler, faster or able to reproduce a failure. Identify
-  the boundary and reason in the Plan gate. Do not replace the mathematical
-  implementation or gradient path being tested.
+- Default to real, small objects: tiny tensor datasets, real model components,
+  temporary files and local MLflow storage. Reduce fixture size and setup
+  before introducing a test double.
+- Do not mock, monkeypatch or fake the behavior under test, including its
+  mathematical implementation, PyTorch operations or gradient path. Tests
+  must exercise the real behavior they claim to protect.
+- Dependency-boundary doubles are exceptions, not the default. Propose each
+  new use at the Plan gate and obtain explicit approval before adding it.
+  Explain the boundary being replaced, why a small real setup is unsuitable,
+  and what integration behavior the double leaves unverified. Convenience
+  or a shorter test alone is not sufficient justification.
+- Prefer a narrowly scoped double over replacing an entire component.
+  Existing mocks are not precedent for new ones. Patching environment
+  variables or other test configuration is not, by itself, a test double.
 - Fixtures prepare only what the assertion needs. Do not train a model to
   test path validation, initialize tracking for argument parsing, or run a
   whole test suite to check command forwarding.
@@ -452,24 +448,6 @@ are listed in [the specification](docs/experiment_spec.md#verification-requireme
 - Document backend limitations explicitly. Never silently fall back to CPU
   or treat an unexecuted backend check as passing.
 
-### Changes and verification
-
-- For behavior changes and bug fixes, write a focused regression test and
-  demonstrate the relevant failure before implementing, using the separate
-  stages and commits in "Red/green stages". An import or setup
-  failure alone does not prove that a test detects the intended bug.
-  Bug regressions include a short comment explaining the bug.
-- Behavior-preserving maintenance uses relevant existing tests before and
-  after. Documentation-only changes need no artificial runtime tests.
-- Tests may be consolidated or removed as approved maintenance. Preserve
-  distinct regression protection and explain what replaces it. Do not
-  quietly weaken an approved assertion during implementation.
-- Run the smallest relevant selection first. Broaden verification when
-  shared behavior or integration boundaries are affected.
-- Coverage is an optional diagnostic for finding unexplored code, not a
-  target or acceptance criterion. Add a test for a missing behavior, not
-  merely for an uncovered line.
-
 ## Experiments and reproducibility
 
 - **Fair comparison.** Follow "Architecture"; keep data, augmentation,
@@ -493,25 +471,11 @@ are listed in [the specification](docs/experiment_spec.md#verification-requireme
 
 ## Project layout
 
-The layout grows step by step. Create a package or directory only in the step
-that first needs it.
-
-Source code (Python only):
-
-- `src/moe_experiments/config/`: Pydantic config schemas, YAML loading
-- `src/moe_experiments/models/`: attention, FFN, router, MoE, Transformer
-  block, ViT
-- `src/moe_experiments/data/`: CIFAR-100 split, transforms, LightningDataModule
-- `src/moe_experiments/training/`: loss, LR schedule, LightningModule, entry
-  point
-- `src/moe_experiments/metrics/`: classification and MoE router metrics
-- `tests/`: mirrors `src/moe_experiments/`
-
-Documentation: `AGENTS.md`, `README.md`, `OBSERVATIONS.md`, `docs/`.
-
-Run artifacts (downloaded data, splits, checkpoints, MLflow data) never go into
-`src/` or `tests/`. Use the existing gitignored `data/`, `models/` and `mlflow/`
-directories through explicit stage inputs/approved defaults, not invented paths.
+Python source lives under `src/moe_experiments/`; `tests/` mirrors its layout.
+Create packages/directories only in the step that first needs them.
+Keep run artifacts out of `src/` and `tests/`: use the existing gitignored
+`data/`, `models/` and `mlflow/` through explicit stage inputs or approved
+defaults, never invented paths.
 
 ### Architecture
 
@@ -530,26 +494,21 @@ swapped for an MoE layer.
 
 At the Review gate, present these parts in this order, then ask for approval:
 
-1. **What changed:** every file created or modified (as a link), one line
-   each.
-2. **Why:** how the change fulfils the approved plan; any deviation from the
-   plan and the reason for it.
-3. **Concepts explained:** a short explanation of the key ideas and of the
-   non-obvious lines (with links), for a reader who wants to understand every
-   line.
-4. **Tests:** distinct behaviors protected; tests added, reused, consolidated
-   or removed; relevant pre-fix failure evidence; verification results and
-   remaining limitations. Test count and coverage percentage are not evidence
-   of correctness. Explain any change to approved tests.
-5. **Verification:** the commands run and their results; any independent
-   review's identity, findings and disposition, or the reason it was not needed.
+1. **What changed:** every created/modified file linked, one line each.
+2. **Why:** how changes fulfil the plan; deviations and their reasons.
+3. **Concepts explained:** key ideas and non-obvious lines, with links, for a
+   reader who wants to understand every line.
+4. **Tests:** distinct behaviors protected, tests added/reused/consolidated/
+   removed, pre-fix failure evidence and limitations. Explain changes to approved
+   tests; counts and coverage percentages are not correctness evidence.
+5. **Verification:** commands/results; independent reviewer's identity, findings
+   and disposition, or why review was unnecessary.
 6. **Noticed, not changed:** unrelated problems found along the way.
-7. **OBSERVATIONS.md:** entries added in this step, if any (see "Observations
-   log").
-8. **Commit audit:** branch name, stage commit hashes and Conventional Commit
-   subjects in order, including any scaffold, incomplete checkpoint or test
-   correction. Explain any omitted red stage. Suggest the message for any
-   post-approval bookkeeping commit; report the push result after approval.
+7. **OBSERVATIONS.md:** entries added, if any (see "Observations log").
+8. **Commit audit:** branch, ordered stage hashes/Conventional Commit subjects,
+   including scaffolds, incomplete checkpoints and test corrections; reasons
+   for omitting red. Suggest any post-approval bookkeeping commit message;
+   report the push result after approval.
 
 ## Observations log
 
