@@ -760,7 +760,7 @@ comparisons remain owner-launched.
     FFN post-backward snapshots retained 384 KiB more; no peak-memory or
     whole-training claim. See the
     [S11.4 evidence](../OBSERVATIONS.md#2026-10-19--implementation--forward-local-dispatch-accumulation-and-token-marking).
-- [ ] **S11.5** Investigate data-loader concurrency.
+- [x] **S11.5** Investigate data-loader concurrency.
   - Benchmark transforms and loader throughput in isolation using fixed local
     inputs before changing the current zero-worker recipes; compare zero, two
     and four workers on the target machine, without downloads or training.
@@ -772,6 +772,24 @@ comparisons remain owner-launched.
     comparison variants and record that worker changes can change RNG streams.
     Do not assume pinned memory benefits MPS. Persistent workers remain disabled
     unless their lifecycle/seeding change receives separate approval.
+  - Investigated the unchanged real DataModule using local training inputs:
+    zero/two/four workers, AutoAugment off/on, seed 67, batch 128, two
+    fresh-process trials and three 2,048-image epochs per trial. Native spawn,
+    pinning off and persistent workers off were preserved. No downloads,
+    training, official-test image loading or accelerator measurements ran.
+  - Separate probes verified exact batch replay within each fixed setting and
+    advancing epochs; changing worker count changed augmentation RNG streams.
+    AutoAugment increased isolated transform time about 2.74 times. Its bounded
+    complete-epoch medians were 0.309/12.932/25.538 seconds for zero/two/four
+    workers; startup/shutdown dominated the faster post-first-batch delivery.
+  - Retained all zero-worker, unpinned recipes. The short prefetched window
+    does not establish sustained throughput, a full-training worker optimum
+    or accelerator idle time. RSS sums are not unique/peak memory; shutdown
+    delays and a wall-clock/monotonic timing discrepancy remain unexplained.
+  - Existing data/transform regressions, report checks, session harness
+    lint/format and documentation hooks passed. Independent read-only review
+    supported the bounded conclusions; Review approved. See the
+    [S11.5 evidence](../OBSERVATIONS.md#2026-10-19--data--isolated-loader-concurrency-trade-offs).
 - [ ] **S11.6** Review component performance and retained experiment behavior.
   - Compare accepted candidates against S11.1 with identical component workloads
     and explicit diagnostic/auxiliary settings. Measure candidates separately
