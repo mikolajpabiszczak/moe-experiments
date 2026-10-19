@@ -10,7 +10,7 @@ from torch.autograd.function import (
     once_differentiable,
 )
 
-from moe_experiments.models.tensor_validation import (
+from moe_experiments.models.moe.tensor_validation import (
     share_float_dtype_and_device,
 )
 

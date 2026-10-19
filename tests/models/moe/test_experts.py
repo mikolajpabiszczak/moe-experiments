@@ -1,7 +1,7 @@
 import torch
 
-from moe_experiments.models.experts import ExpertBank
 from moe_experiments.models.ffn import DenseFFN
+from moe_experiments.models.moe.experts import ExpertBank
 
 
 def test_experts_are_registered_configured_and_independent(

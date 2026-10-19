@@ -22,8 +22,8 @@ from typer.testing import CliRunner
 
 from moe_experiments.cli import app
 from moe_experiments.config.experiment import ExperimentConfig
-from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import SoftTopKRouter
+from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.evaluate import evaluate

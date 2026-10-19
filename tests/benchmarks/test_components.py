@@ -14,7 +14,7 @@ from moe_experiments.benchmarks.workload import prepare_workload
 from moe_experiments.config.benchmark import BenchmarkCase
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.config.loader import load_config
-from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.moe.ffn import MoEFFN
 
 
 @pytest.fixture

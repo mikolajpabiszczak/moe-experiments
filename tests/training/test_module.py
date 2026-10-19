@@ -10,7 +10,7 @@ from torch import Tensor
 from torchmetrics.classification import MulticlassAccuracy
 
 from moe_experiments.metrics.routing import SoftRoutingMetrics
-from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.moe.ffn import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule

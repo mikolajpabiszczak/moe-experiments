@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import Tensor
 
-from moe_experiments.models.router import SoftTopKRouter, TopKRouter
+from moe_experiments.models.moe.router import SoftTopKRouter, TopKRouter
 
 
 def soft_router(*, tau: float, coeff: float) -> SoftTopKRouter:

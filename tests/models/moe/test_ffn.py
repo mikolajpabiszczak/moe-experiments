@@ -10,8 +10,8 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from moe_experiments.models.ffn import DenseFFN
-from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import SoftTopKRouter
+from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 
 
@@ -1950,8 +1950,8 @@ def test_soft_routing_reuses_detached_budget_and_skips_redundant_checks() -> (
     # A subprocess avoids pytest's annotation hook intercepting rank-2 tokens.
     code = """
 import torch
-from moe_experiments.models.moe import MoEFFN
-from moe_experiments.models.router import SoftTopKRouter
+from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.router import SoftTopKRouter
 router = SoftTopKRouter(
     d_model=4, num_experts=4, tau=0.5, hard_threshold_coeff=1.25
 )

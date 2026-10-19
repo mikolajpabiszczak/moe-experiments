@@ -6,13 +6,13 @@ from jaxtyping import Float, Int
 from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
-from moe_experiments.models.experts import ExpertBank
-from moe_experiments.models.load_balancing import (
+from moe_experiments.models.moe.experts import ExpertBank
+from moe_experiments.models.moe.load_balancing import (
     load_balancing_loss,
     load_balancing_stats,
 )
-from moe_experiments.models.router import SoftTopKRouter, TopKRouter
-from moe_experiments.models.tensor_validation import (
+from moe_experiments.models.moe.router import SoftTopKRouter, TopKRouter
+from moe_experiments.models.moe.tensor_validation import (
     share_float_dtype_and_device,
 )
 
