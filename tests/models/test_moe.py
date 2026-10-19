@@ -1,4 +1,7 @@
 import math
+import subprocess
+import sys
+from collections.abc import Callable
 from copy import deepcopy
 
 import pytest
@@ -389,6 +392,8 @@ def test_saturated_fixed_k_requests_remain_selected(
         "negative",
         "nan",
         "budget",
+        "budget_nan",
+        "budget_inf",
         "dtype",
         "budget_dtype",
         "shape",
@@ -406,6 +411,10 @@ def test_supplied_gate_values_rejected(invalid: str) -> None:
         gates[0, 0, 0] = float("nan")
     elif invalid == "budget":
         k.fill_(value=3.0)
+    elif invalid == "budget_nan":
+        k.fill_(value=float("nan"))
+    elif invalid == "budget_inf":
+        k.fill_(value=float("inf"))
     elif invalid == "dtype":
         gates = gates.to(dtype=torch.float64)
     elif invalid == "budget_dtype":
@@ -1744,3 +1753,133 @@ def test_metrics_forward_shares_balancing_statistics_reductions() -> None:
         metrics_counts.get("aten::mean", 0)
         == aux_counts.get("aten::mean", 0) + 1
     )
+
+
+@pytest.mark.parametrize(argnames="with_metrics", argvalues=[False, True])
+def test_soft_routing_rejects_nonfinite_computed_gates(
+    with_metrics: bool,
+) -> None:
+    torch.manual_seed(seed=0)
+    router = SoftTopKRouter(
+        d_model=2, num_experts=3, tau=0.5, hard_threshold_coeff=1.25
+    )
+    layer = MoEFFN(
+        d_model=2,
+        num_experts=3,
+        expert_hidden_dim=4,
+        dropout=0.0,
+        capacity_factor=1.25,
+        soft_router=router,
+    )
+    with torch.no_grad():
+        router.proj.weight.copy_(
+            other=torch.tensor(
+                data=[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]],
+                dtype=torch.float32,
+            )
+        )
+        assert router.proj.bias is not None
+        router.proj.bias.zero_()
+    x = torch.tensor(data=[[[1.0, 0.0]]], dtype=torch.float32)
+    k = torch.tensor(data=1.25, dtype=torch.float32)
+    # Regression: finite logits and positive alpha can overflow the solver;
+    # NaN gates must be rejected rather than dispatched to expert outputs.
+    alpha = torch.tensor(data=1e-45, dtype=torch.float32)
+    forward = (
+        layer.forward_with_soft_metrics
+        if with_metrics
+        else layer.forward_with_soft_routing
+    )
+    with pytest.raises(
+        expected_exception=ValueError, match=r"Gates.*invalid values"
+    ):
+        forward(x=x, k=k, alpha=alpha)
+
+
+def test_soft_routing_reuses_detached_budget_and_skips_redundant_checks() -> (
+    None
+):
+    torch.manual_seed(seed=0)
+    router = SoftTopKRouter(
+        d_model=4, num_experts=4, tau=0.5, hard_threshold_coeff=1.25
+    )
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=4,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=1.25,
+        soft_router=router,
+    )
+    x = torch.randn(size=(2, 3, 4))
+    k = torch.tensor(data=1.25)
+    alpha = torch.tensor(data=0.9)
+    _, gates = router(x=x, k=k, alpha=alpha)
+
+    def item_count(*, fn: Callable[[], object]) -> int:
+        with (
+            torch.inference_mode(),
+            torch.profiler.profile(
+                activities=[torch.profiler.ProfilerActivity.CPU]
+            ) as profiler,
+        ):
+            fn()
+        return {
+            event.key: event.count for event in profiler.key_averages()
+        }.get("aten::item", 0)
+
+    router_items = item_count(fn=lambda: router(x=x, k=k, alpha=alpha))
+    gates_items = item_count(
+        fn=lambda: layer.forward_with_gates(x=x, gates=gates, k=k)
+    )
+    soft_items = item_count(
+        fn=lambda: layer.forward_with_soft_routing(x=x, k=k, alpha=alpha)
+    )
+    metrics_items = item_count(
+        fn=lambda: layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    )
+    # Reuse validated inputs, but retain one output gate-validity check:
+    # finite router inputs can still produce nonfinite gates.
+    assert (router_items, gates_items, soft_items, metrics_items) == (
+        2,
+        2,
+        4,
+        4,
+    )
+    # A subprocess avoids pytest's annotation hook intercepting rank-2 tokens.
+    code = """
+import torch
+from moe_experiments.models.moe import MoEFFN
+from moe_experiments.models.router import SoftTopKRouter
+router = SoftTopKRouter(
+    d_model=4, num_experts=4, tau=0.5, hard_threshold_coeff=1.25
+)
+layer = MoEFFN(
+    d_model=4,
+    num_experts=4,
+    expert_hidden_dim=7,
+    dropout=0.0,
+    capacity_factor=1.25,
+    soft_router=router,
+)
+x = torch.zeros(size=(6, 4))
+k = torch.tensor(data=1.25)
+alpha = torch.tensor(data=0.9)
+for forward in (
+    layer.forward_with_soft_routing,
+    layer.forward_with_soft_metrics,
+):
+    try:
+        forward(x=x, k=k, alpha=alpha)
+    except ValueError as error:
+        assert "shape" in str(error)
+        continue
+    raise AssertionError("rank-2 soft tokens accepted")
+"""
+    result = subprocess.run(
+        args=[sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

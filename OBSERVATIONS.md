@@ -2585,3 +2585,81 @@ for recipe provenance and baseline-count wording only.
   keys and stage/epoch resets. These component and logging-probe timings do not
   establish whole-training speedups. Replacing `accepted[positions] = True` in
   `MoEFFN._dispatch_assignments` remains scoped to S11.4.
+
+### 2026-10-19 · Implementation · Soft-routing scalar synchronization reduction
+- **Context:** S11.3 on `perf/soft-routing-sync`: test-only red `9dfd31f`,
+  implementation green `5be4c2e` and approved uninstrumented-subprocess test
+  correction `ce4cd2d`.
+- **Observation:** The 74 Python `Tensor.item` reads in a six-layer soft ViT
+  forward came from `ViT.layer_expert_budgets` (8 reads: `isfinite`, `<= 0` and
+  six per-router `>= num_experts` checks) plus 11 reads per soft MoE layer: 5
+  in `soft_top_k` (`isfinite` on `logits`, `k`, `alpha` and range checks on `k`,
+  `alpha`), 1 in `SoftTopKRouter.forward` for `cap`, and 5 in
+  `MoEFFN._forward_gates` (`isfinite` and `< 0` on `gates`, `isfinite` and
+  range on `k`, and a second `k.detach().item()` for `capacity`). On MPS,
+  `aten::nonzero` also dispatches 1 internal `aten::item` per call (5 per
+  four-expert soft FFN forward), explaining the 16 profiler `aten::item` events
+  per soft FFN in the S11.1 baseline.
+- **Evidence / reasoning:** Red `9dfd31f` reproduced three expected scalar-read
+  assertion failures (`5 == 1` in `soft_top_k`, `(6, 5, 11, 11) == (2, 2, 3, 3)`
+  across `SoftTopKRouter` and `MoEFFN`, and `5 == 1` in a three-layer
+  `ViT.layer_expert_budgets`). Green `5be4c2e` combined `soft_top_k` and
+  `ViT.layer_expert_budgets` validity checks into single boolean reductions,
+  reused `budget = k.detach().item()` in `MoEFFN._forward_gates` alongside a
+  combined `gates` check, and dispatched router-validated sparse gates in
+  `MoEFFN._forward_soft` via `_dispatch_sparse_gates` without repeating
+  `_forward_gates` validation. Independent reviewer `s11-3-test-defect-review`
+  confirmed that an in-process rank-2 `MoEFFN._forward_soft` check hit
+  `BeartypeCallHintParamViolation` under pytest's `jaxtyping` hook; approved
+  correction `ce4cd2d` moved that rank-2 check to an uninstrumented subprocess.
+  In the MPS component benchmark (`configs/benchmarks/components.yaml`, seed 67,
+  5 warmups, 20 repetitions), profiler `aten::item` / `aten::_local_scalar_dense`
+  counts and forward / forward_backward median latencies improved against S11.1:
+  `soft-operator-start` (`5→1`, 2.24–2.32→1.50 ms / 2.42–2.54→1.78 ms),
+  `soft-operator-end` (`5→1`, 2.28–2.43→1.47 ms / 2.70–3.09→1.82 ms),
+  `soft-router` (`6→2`, 4.02–5.32→2.54 ms / 7.06–7.27→3.42 ms),
+  `soft-ffn-start-none` (`16→8`, 9.70–10.28→8.49 ms / 18.69–18.85→16.39 ms),
+  `soft-ffn-start-metrics` (`16→8`, 17.27–17.48→17.05 ms / 24.76–28.03→24.85 ms),
+  `soft-ffn-end-metrics` (`16→8`, 15.43–16.20→15.48 ms / 24.36–24.46→22.80 ms),
+  `dispatch-balanced` (`10→7`, 7.39–7.53→6.76 ms / 16.60–17.19→15.58 ms),
+  `dispatch-overloaded` (`10→7`, 5.47–5.80→4.72 ms / 11.80–14.63→10.89 ms),
+  `fixed-allocation` (`8→1`, 1.26–1.27→0.17 ms) and `learned-allocation`
+  (`8→1`, 1.29–1.34→0.25 ms / 1.63–1.67→0.44 ms). A six-layer soft ViT
+  `forward_with_soft_metrics` probe recorded 19 Python `Tensor.item` reads
+  (down from 74). All 226 CPU model/benchmark tests, 39 MPS soft/variable model
+  tests, Ruff lint/format and `ty` checks passed.
+- **Consequence:** Soft-routing validation and discrete cap/capacity decisions
+  no longer issue redundant device-to-host scalar reads, while public
+  signatures, invalid-input `ValueError` contracts, differentiable tensor
+  budgets and the MPS invalid-index safeguard in `load_balancing_stats` remain
+  intact. Remaining MPS `aten::item` calls inside `MoEFFN` come from
+  `aten::nonzero` and per-expert dispatch in `_dispatch_assignments`, which
+  belong to S11.4. Component timings do not establish whole-training speedups.
+
+### 2026-10-19 · Error · Soft router inputs do not guarantee finite gates
+- **Context:** S11.3 review maintenance for PR #23 on `perf/soft-routing-sync`;
+  approved test correction `873e7e3`, behavioral red `07e7040` and
+  implementation green `24183ed`.
+- **Observation:** Finite float32 logits `[0, 1, 2]`, budget `1.25` and
+  positive subnormal temperature `1e-45` produced NaN continuous and sparse
+  gates. Both soft FFN entry points returned NaN outputs instead of raising
+  `ValueError`, while supplied-gate dispatch rejected the same gates.
+  Dividing centered logits by the temperature can overflow; multiplying a
+  NaN by a false selection mask does not remove it.
+- **Evidence / reasoning:** A real-router CPU probe reproduced the issue.
+  Both public-entry-point regressions failed with `DID NOT RAISE ValueError`
+  before the fix. Independent reviewer `s11-3-gate-check-review` confirmed
+  the implementation defect and the need to correct the scalar-read
+  expectation. After restoring one combined finite/nonnegative gate check
+  before dispatch, the focused CPU selection passed, including the rejection
+  regressions, supplied-gate validation, dispatch/gradient references and
+  measured scalar counts `(2, 2, 4, 4)` for router, supplied-gate dispatch,
+  soft FFN and soft FFN with metrics. Six selected MPS soft-metrics and
+  variable-dispatch tests, Ruff lint/format and `ty` also passed.
+- **Consequence:** This corrects the preceding entry's claim that bypassing
+  all post-router gate validation preserves invalid-input behavior. Input
+  checks remain combined and detached budgets remain reused, but the output
+  validity check is necessary. Earlier timings and the six-layer scalar
+  count describe the pre-guard implementation, not the corrected path;
+  whole-model counts and benchmark timings were not remeasured here.
+  The solver's numerical limits and public interfaces are unchanged.

@@ -245,9 +245,17 @@ class MoEFFN(nn.Module):
     ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics | None]:
         if not isinstance(self.router, SoftTopKRouter):
             raise ValueError("Soft routing requires a soft router")
+        if x.ndim != 3:
+            raise ValueError("Invalid token, gate or budget shape")
         continuous, gates = self.router(x=x, k=k, alpha=alpha)
-        output, capacity, overflow, dropped = self._forward_gates(
-            x=x, gates=gates, k=k, with_metrics=with_metrics
+        # Finite router inputs can still overflow the soft gate computation.
+        if not (torch.isfinite(input=gates) & (gates >= 0)).all().item():
+            raise ValueError("Gates contain invalid values")
+        output, capacity, overflow, dropped = self._dispatch_sparse_gates(
+            x=x,
+            gates=gates,
+            budget=k.detach().item(),
+            with_metrics=with_metrics,
         )
         if not with_metrics:
             return output, None
@@ -365,13 +373,29 @@ class MoEFFN(nn.Module):
             raise ValueError(
                 "Tokens, gates and budget must match dtype/device"
             )
+        budget = k.detach().item()
         if (
-            not torch.isfinite(input=gates).all().item()
-            or (gates < 0).any().item()
-            or not torch.isfinite(input=k).item()
-            or not 0 < k.detach().item() < len(self.experts)
+            not 0 < budget < len(self.experts)
+            or not (torch.isfinite(input=gates) & (gates >= 0)).all().item()
         ):
             raise ValueError("Gates or budget contain invalid values")
+        return self._dispatch_sparse_gates(
+            x=x, gates=gates, budget=budget, with_metrics=with_metrics
+        )
+
+    def _dispatch_sparse_gates(
+        self,
+        *,
+        x: Float[Tensor, "B L D"],
+        gates: Float[Tensor, "B L E"],
+        budget: float,
+        with_metrics: bool,
+    ) -> tuple[
+        Float[Tensor, "B L D"],
+        int,
+        Int[Tensor, _EXPERT_SHAPE] | None,
+        Int[Tensor, ""] | None,
+    ]:
         flat_gates = gates.reshape(shape=(-1, len(self.experts)))  # (T, E)
         positions, indices = (flat_gates != 0).nonzero(as_tuple=True)
         return self._dispatch_assignments(
@@ -380,7 +404,7 @@ class MoEFFN(nn.Module):
             expert_indices=indices,
             gates=flat_gates[positions, indices],  # (A,)
             capacity=math.ceil(
-                k.detach().item()
+                budget
                 * flat_gates.shape[0]
                 / len(self.experts)
                 * self.capacity_factor
