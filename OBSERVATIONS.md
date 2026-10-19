@@ -2663,3 +2663,75 @@ for recipe provenance and baseline-count wording only.
   count describe the pre-guard implementation, not the corrected path;
   whole-model counts and benchmark timings were not remeasured here.
   The solver's numerical limits and public interfaces are unchanged.
+
+### 2026-10-19 · Implementation · Forward-local dispatch accumulation and token marking
+- **Context:** S11.4 on `perf/assignment-dispatch`, baseline `df68304`,
+  test-only maintenance `b8a86b8` and green `1fcc17e`. The owner approved a
+  red-stage waiver for behavior-preserving performance maintenance.
+- **Observation:** The smallest candidate met the approved performance criteria:
+  replace out-of-place `output.index_add` with `output.index_add_` on the
+  fresh forward-owned output, and `accepted[positions] = True` with
+  `accepted.index_fill_`. Per-expert assignment scans/nonzero extraction,
+  stable capacity sorting, gathers and expert execution remain unchanged.
+  Grouping assignments or batching experts was not needed and was not pursued.
+- **Evidence / reasoning:** Existing dispatch tests passed before changes.
+  The new ownership family also passed against unchanged code, then against the
+  candidate: consecutive discrete/supplied-gate forwards preserve retained
+  outputs and caller inputs, and their combined backward matches independent
+  per-token references. Existing raw-gate, stable-tie, overflow, noncontiguous,
+  zero-request, zero-weight discrete selection, rejected/unused-gradient and
+  seeded-dropout references remained unchanged and passed on CPU; selected
+  ownership, dispatch, capacity, dropout and gradient checks passed on MPS.
+  Ruff lint/format and `ty` passed, together with the model/benchmark suites and
+  related loss/module/optimization integration checks.
+
+  Four local reports in `artifacts/benchmarks/` contain the unchanged S11.1
+  workload (seed 67, 5 warmups, 20 repetitions, float32, MPS):
+  `s11-4-df68304-mps-baseline-{1,2}.json` and
+  `s11-4-b8a86b8-mps-candidate-{1,2}.json`. The candidate reports identify
+  test commit `b8a86b8` with the green source still dirty; that exact source
+  was then committed as `1fcc17e` (SHA256
+  `42145eef6d9a05de13eecf24a6da6f3ace59eefee5202f3ef5dc485d662cb35b`).
+  Baseline dirty state includes the owner's unrelated untracked compose file.
+  Environment, recipes, settings and requested/retained work match across
+  pairs; all 2,800 timing samples are finite and positive. Balanced dispatch
+  still requests/retains 16,640 assignments; overloaded dispatch retains
+  10,400 and rejects 6,240.
+
+  Overloaded dispatch forward medians improved 4.842 to 4.499 ms (7.1%) and
+  4.678 to 4.430 ms (5.3%), meeting the predefined 5% dispatch improvement
+  threshold in both pairs. Balanced dispatch forward improved only 3.4% and
+  2.6%. Metrics-enabled FFN forwards improved 44-59%, and their
+  forward/backward cases improved 30-40%. Other FFN/dispatch cases had no
+  regression above 5% in both pairs, although backward timings were variable:
+  top-2 auxiliary backward increased 2.2% and 14.4%, top-1 auxiliary backward
+  changed -0.9% and +8.1%, and soft start/no-metrics backward changed -2.3%
+  and +5.7%. These are paired component observations, not evidence that every
+  workload improves.
+
+  Separate CPU-visible forward profiles show four out-of-place `aten::index_add`
+  calls replaced with four `aten::index_add_` calls for four active experts
+  (two for overloaded dispatch). Metrics-enabled paths replace four indexed
+  mask writes with four `aten::index_fill_` calls. For top-2 metrics,
+  `aten::index_put_` falls 8 to 4 and `aten::copy_` falls 12 to 8; scans,
+  nonzero extraction, capacity sorting, gathers and expert linear/GELU counts
+  are unchanged. These counts are not MPS kernel durations.
+
+  Retained-memory comparisons repeat across both pairs: forward-only live
+  allocation is unchanged; top-1 forward/backward retained-forward allocation
+  is 65,536 bytes lower, while some top-2/soft cases retain 32,768 more bytes
+  after forward and 393,216 more bytes after backward. The latter is about
+  1.1% of the top-2 metrics post-backward baseline. Driver-allocation snapshots
+  are unchanged in affected cases. These synchronized allocator observations
+  establish a small retained-memory trade-off, not peak-memory savings.
+
+  Independent read-only reviewer `s11-4-dispatch-review` was required because
+  dispatch mutation and gradients are high risk. The reviewer found no
+  implementation defect, verified the source hash, stage separation and
+  performance evidence, and requested fuller disclosure of single-pair
+  backward regressions. All three affected cases are recorded above.
+- **Consequence:** Keep the forward-local allocation/marking changes without
+  a dispatch rewrite. Public interfaces, validation, precision, checkpoint
+  keys, raw gates, capacity/drop behavior, metrics and execution order remain
+  unchanged. No datasets, training runs or dependencies were needed; timings
+  establish neither whole-training speedups nor CUDA performance.

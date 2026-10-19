@@ -249,6 +249,11 @@ Task gradients use retained gates/expert outputs, not discrete selection;
 fully dropped tokens have no FFN task gradient. Identical experts without
 dropping produce `sum_selected(p)*DenseFFN(x)`; only K=E guarantees equivalence.
 
+The shared dispatch engine accumulates in place into a fresh, forward-local
+output buffer. Caller inputs, gates and outputs retained from earlier forwards
+are not mutated. Per-expert assignment scans, capacity ranking and expert
+execution order are unchanged.
+
 ### Continuous soft top-k operator
 
 The standalone `models/soft_top_k.py` interface is
