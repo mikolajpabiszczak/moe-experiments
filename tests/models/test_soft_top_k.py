@@ -234,6 +234,22 @@ def test_backend_gradients(device: torch.device) -> None:
         )
 
 
+def test_soft_top_k_combines_validation_scalar_read() -> None:
+    logits = torch.zeros(size=(4, 3))
+    k = torch.tensor(data=1.3)
+    alpha = torch.tensor(data=0.7)
+    with (
+        torch.inference_mode(),
+        torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU]
+        ) as profiler,
+    ):
+        soft_top_k(logits=logits, k=k, alpha=alpha)
+    counts = {event.key: event.count for event in profiler.key_averages()}
+    # Regression: separate finiteness and range checks read five scalars.
+    assert counts.get("aten::item", 0) == 1
+
+
 def test_runtime_validation_without_import_hook() -> None:
     code = """
 import torch
@@ -244,8 +260,12 @@ alpha = torch.tensor(data=0.7)
 cases = [
     (base, torch.tensor(data=0.0), alpha),
     (base, torch.tensor(data=3.0), alpha),
+    (base, torch.tensor(data=float('nan')), alpha),
+    (base, torch.tensor(data=float('inf')), alpha),
+    (base, torch.tensor(data=-float('inf')), alpha),
     (base, k, torch.tensor(data=0.0)),
     (base, k, torch.tensor(data=float('nan'))),
+    (base, k, torch.tensor(data=float('inf'))),
     (base * float('inf'), k, alpha),
     (base, k.expand(size=(2,)), alpha),
     (base.reshape(shape=(6,)), k, alpha),

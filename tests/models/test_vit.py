@@ -204,6 +204,26 @@ def test_soft_budget_fixed_degenerate_and_boundaries(
             expected_exception=ValueError, match="forward_with_soft_routing"
         ):
             forward(x=images)
+    with (
+        torch.inference_mode(),
+        torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU]
+        ) as profiler,
+    ):
+        soft.layer_expert_budgets()
+    counts = {event.key: event.count for event in profiler.key_averages()}
+    # Regression: per-layer budget validation read 2 + M scalars.
+    assert counts.get("aten::item", 0) == 1
+    block = soft.blocks[-1]
+    assert isinstance(block, TransformerBlock)
+    assert isinstance(block.ffn, MoEFFN)
+    assert isinstance(block.ffn.router, SoftTopKRouter)
+    block.ffn.router.num_experts = 1
+    with pytest.raises(
+        expected_exception=ValueError, match="Computed budgets"
+    ):
+        soft.layer_expert_budgets()
+    block.ffn.router.num_experts = 4
     with torch.no_grad():
         allocation_parameters(model=soft)[0].fill_(value=float("nan"))
     with pytest.raises(
