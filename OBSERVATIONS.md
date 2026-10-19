@@ -2753,3 +2753,319 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Existing obligations, exceptions, approval gates, review
   requirements, and experiment contracts remain unchanged. The split reduces
   always-loaded detail, not the policies required for implementation.
+
+### 2026-10-19 · Data · Isolated loader concurrency trade-offs
+- **Context:** S11.5 measurement-only investigation on
+  `perf/loader-concurrency`, using unchanged source at `0fd0939`. The owner
+  approved local training-data reads, a session-only harness, a red-stage
+  waiver and independent methodology review. No production, test, recipe,
+  dependency or specification changes were required; no green implementation
+  stage applies.
+- **Observation:** More workers improved delivery within the short
+  post-first-batch window, but startup, exhaustion/shutdown and process RSS
+  costs outweighed that benefit for this bounded workload. These observations
+  do not establish sustained throughput or the best worker count for full
+  training.
+
+  Each row below summarizes six epochs across two fresh-process trials, not
+  six independent trials. Latency/rate/RSS entries are medians; the rate range
+  shows the observed minimum and maximum. RSS sums include parent and loader
+  workers, double-count shared pages, and are neither unique nor peak memory.
+
+  | AutoAugment | Workers | First batch (ms) | Complete epoch (ms) | Post-first images/s (range) | RSS sum (MiB) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Off | 0 | 7.88 | 124.37 | 16,548 (16,384-16,758) | 887 |
+  | Off | 2 | 2,774.79 | 12,841.04 | 30,884 (30,212-31,757) | 2,187 |
+  | Off | 4 | 5,497.99 | 25,534.25 | 64,246 (63,183-66,831) | 3,350 |
+  | On | 0 | 20.57 | 309.24 | 6,673 (6,250-7,125) | 896 |
+  | On | 2 | 2,817.35 | 12,931.97 | 17,557 (16,978-17,753) | 2,196 |
+  | On | 4 | 5,477.31 | 25,537.60 | 37,168 (35,165-37,609) | 3,363 |
+
+  Iterator exhaustion/shutdown took approximately 10,003-10,004 ms with two
+  workers and 20,006-20,008 ms with four workers (medians), versus less than
+  0.1 ms without workers. The approximately five-second increment per worker
+  is an observation, not an established root cause. Complete-epoch ranges
+  without AutoAugment were 122-127, 12,805-12,914 and 25,453-25,589 ms for
+  zero/two/four workers; with AutoAugment they were 289-329, 12,889-12,995 and
+  25,505-25,590 ms.
+
+  Transform-only measurements on prepared PIL images took median
+  0.04974 ms/image without AutoAugment and 0.13621 ms/image with it, about
+  2.74 times as long. This establishes extra CPU transform work in this
+  isolated workload, not an accelerator bottleneck.
+
+  Exact image/label batch hashes replayed across fresh runs for each fixed
+  worker/augmentation setting and changed across successive epochs. Shuffled
+  label order matched across worker counts, but augmented image sequences
+  differed: changing worker count changes augmentation RNG streams even when
+  each setting is individually replayable.
+- **Evidence / reasoning:** The local, gitignored
+  [raw report](artifacts/benchmarks/s11-5-0fd0939-loader-concurrency.json)
+  records settings, source revision, split/harness hashes, tool versions, raw timings,
+  batch hashes and separate RSS probes. Its SHA256 is
+  `7cb6a1463bc29cdf3fc3c4a88b8792c8adb1c71182af62ccffb65b7be6a00136`;
+  the session-only harness SHA256 is
+  `f2ec1b818def3e7b6bd47201fd4c8c0bd3343ea5e897ab9e82b9d4647583e6f9`.
+  Source worktree provenance includes only the owner's unrelated untracked
+  compose file. The host used macOS 26.6.2 arm64, Python 3.14.3, torch 2.14.1,
+  torchvision 0.29.1, Lightning 2.6.6 and Pillow 12.3.0.
+
+  The unchanged real DataModule loaded the existing local CIFAR-100 training
+  pools using `data/cifar100`, `data/splits/cifar100.json` and the dense/AA
+  recipes. Iteration used only the first 2,048 persisted training indices,
+  seed 67, batch 128 and three epochs per trial. Pinning and persistent
+  workers stayed off; multiprocessing used native `spawn` and the existing
+  Lightning rank-0 worker seeding. The full train/validation pool allocations
+  remained resident, and workers received the full training dataset behind
+  the subset rather than a specially compacted benchmark dataset.
+
+  Timing and memory/hash passes ran separately, outside pytest instrumentation.
+  First-batch latency includes iterator creation. Complete epochs include
+  startup and exhaustion/shutdown, but exclude parent imports/dataset setup;
+  setup took approximately 0.45-0.54 seconds in the timing processes. The
+  post-first rate covers only the remaining 15 batches: default prefetching
+  can queue four/eight batches with two/four workers, so these rates must not
+  be presented as sustained steady-state throughput. Trial two reversed the
+  case order. RSS was sampled after batches one/eight, with no live loader
+  workers remaining after exhaustion; the multiprocessing resource tracker
+  was not included. Transform measurements excluded PIL construction and used
+  256 warmup images followed by three repetitions of the same 256 images.
+
+  One log timestamp gap for the second two-worker AutoAugment timing process
+  was approximately 254 seconds, while its `perf_counter`-based
+  `child_wall_ms` recorded 43.62 seconds and its epochs totaled 38.82 seconds.
+  These wall-clock log and monotonic elapsed observations disagree; the cause
+  was not established. Do not interpret the timestamp gap as an observed
+  254-second loader epoch or silently discard the discrepancy.
+
+  Existing DataModule/transform regressions passed, including zero/one-worker
+  augmentation replay. The separate probes verified batch shapes, dtypes and
+  finiteness. Report checks verified the complete approved workload, replay
+  hashes, epoch advancement, timing partitions/throughput units and RSS shapes.
+  Independent read-only reviewer `s11-5-loader-review` found no production/
+  test defect or contract ambiguity and supported bounded trade-off
+  documentation. The review classified sustained-throughput, shutdown-cause,
+  clock-discrepancy and unique/peak-memory interpretations as insufficiently
+  evidenced; those limitations are explicitly recorded above.
+- **Consequence:** Retain zero-worker, unpinned recipes consistently across
+  comparison variants. No persistent-worker lifecycle/seeding change is
+  authorized. Full-epoch worker selection would need a separately approved
+  measurement; these short, loader-only observations establish neither
+  accelerator idle time nor whole-training benefit. No downloads, model
+  execution, training, official-test image loading or accelerator measurements
+  were performed.
+
+### 2026-10-19 · Implementation · Retained component performance review
+- **Context:** S11.6 on the existing `perf/loader-concurrency` branch, with
+  unchanged production source at `cc0e052`. The owner approved reuse of
+  reviewed per-step evidence plus two fresh combined-state MPS runs, not
+  historical-source reruns or factorial ablations. This is verification and
+  documentation only: red was waived and no green implementation stage applies.
+- **Observation:** Retained routing/statistics/dispatch changes reduced many
+  component latencies, especially metrics-enabled forwards, soft operators
+  and budget allocation. They did not improve every measured path. The table
+  shows representative median latencies in milliseconds, with the two original
+  S11.1 repeats and the two current repeats in their recorded order. Percent
+  changes compare repeat one with one and two with two; these are historical
+  comparisons, not contemporaneous paired trials or causal estimates.
+
+  | Component / mode | S11.1 medians | Current medians | Latency changes |
+  | --- | --- | --- | --- |
+  | Dense FFN / forward | 1.710 / 1.765 | 1.654 / 1.787 | -3.2% / +1.2% |
+  | Soft operator, start / forward | 2.324 / 2.242 | 1.602 / 1.628 | -31.1% / -27.4% |
+  | Soft router / forward | 4.018 / 5.318 | 2.844 / 2.275 | -29.2% / -57.2% |
+  | Top-1 FFN, metrics / forward | 10.256 / 10.289 | 4.946 / 5.591 | -51.8% / -45.7% |
+  | Top-2 FFN, metrics / forward | 16.904 / 16.942 | 6.946 / 6.995 | -58.9% / -58.7% |
+  | Soft FFN, start, metrics / forward | 17.475 / 17.272 | 8.394 / 8.535 | -52.0% / -50.6% |
+  | Balanced dispatch / forward | 7.390 / 7.527 | 7.117 / 8.465 | -3.7% / +12.5% |
+  | Overloaded dispatch / forward | 5.471 / 5.802 | 4.595 / 4.768 | -16.0% / -17.8% |
+  | Fixed allocation / forward | 1.272 / 1.263 | 0.193 / 0.191 | -84.8% / -84.9% |
+  | Top-1 FFN, no diagnostics / forward-backward | 10.804 / 10.577 | 12.979 / 13.011 | +20.1% / +23.0% |
+  | Top-1 FFN, auxiliary / forward-backward | 10.992 / 10.789 | 12.293 / 12.071 | +11.8% / +11.9% |
+  | Top-1 FFN, metrics / forward-backward | 15.183 / 16.512 | 11.581 / 11.960 | -23.7% / -27.6% |
+  | Top-2 FFN, metrics / forward-backward | 25.624 / 25.635 | 16.856 / 16.265 | -34.2% / -36.6% |
+  | Soft FFN, start, metrics / forward-backward | 28.029 / 24.762 | 15.576 / 15.735 | -44.4% / -36.5% |
+
+  Both top-1 backward increases exceed the predefined 5% reporting trigger in
+  both comparisons. Investigation of the archived S11.4 candidate reports
+  found no-diagnostics medians 9.892/9.882 ms and auxiliary medians
+  9.585/11.794 ms. The entire production package has no source diff between
+  reviewed green `1fcc17e` and `cc0e052`; the MoE source SHA256 remains
+  `42145eef6d9a05de13eecf24a6da6f3ace59eefee5202f3ef5dc485d662cb35b`.
+  These differences therefore do not establish a newly introduced code
+  regression or its cause, and they are not grounds for claiming no regression.
+  The measured increases remain unresolved observations, not failed
+  mathematical assertions or an approved rollback.
+
+  Variability also affects other paths: top-2 auxiliary forward changed
+  +7.7%/-11.5%, while balanced dispatch forward changed -3.7%/+12.5%.
+  Current no-diagnostics top-1 backward sample standard deviations were
+  0.859/1.556 ms, versus 0.496/0.733 ms originally. Unchanged dense/router
+  controls show that identical recorded environments do not eliminate timing
+  drift. Raw samples, minimum/maximum/standard deviation, and token throughput
+  remain available for every row, not only the favorable examples.
+
+  Forward-only live tensor allocation snapshots were unchanged. In backward
+  workloads, retained-forward allocations decreased by about 64 KiB for top-1
+  FFNs and increased by about 32 KiB for some top-2/soft/dispatch cases.
+  Some top-2 and soft FFNs retained 384 KiB more after backward. Driver-memory
+  differences ranged from zero to 2 MiB before/after forward and zero to
+  16 KiB after backward; caches and case order affect those values. These are
+  retained-state snapshots, not peaks or demonstrated memory savings.
+- **Evidence / reasoning:** Fresh local, gitignored reports are
+  [combined repeat one](artifacts/benchmarks/s11-6-cc0e052-mps-combined-1.json)
+  (SHA256 `a61cbf4332a79e55a285deb646525bf3fb488a3a047fecd440350310298c83fd`)
+  and [combined repeat two](artifacts/benchmarks/s11-6-cc0e052-mps-combined-2.json)
+  (SHA256 `1c5cc6ca11cda50f1893179cece203c89272c31d795a3636b283f1670bb6d898`).
+  Both identify `cc0e052` with dirty state from the owner's unrelated untracked
+  compose file. They use the unchanged eighteen-case, thirty-five-row
+  `configs/benchmarks/components.yaml` workload: native MPS, seed 67, float32,
+  batch 128, 65 tokens, five warmups and twenty measured samples per row.
+  Timing, operator counting and synchronized memory observations are separate.
+  No correctness tests ran concurrently with the timed benchmark commands.
+
+  The session-only typed comparison checker validated all rows in the two
+  S11.1 reports, four S11.4 baseline/candidate reports and two fresh reports:
+  identical configurations, environments, resolved recipes, settings and
+  controlled-dispatch counts; 5,600 positive finite samples; recomputed
+  summaries/throughput; and memory observation shapes. Controlled balanced
+  dispatch requested/retained 16,640 assignments. Overloaded dispatch requested
+  16,640, retained 10,400 and rejected 6,240 in every report. FFN rows do not
+  record executed assignment counts, so do not describe their realized work
+  as independently measured or infer gains from expert count alone.
+
+  Per-candidate attribution uses distinct evidence levels, not additive
+  speedup claims. S11.2's shared-statistic and isolated logging measurements
+  are retained as the reviewed historical findings above; their raw reports
+  are not in the local benchmark directory. Fresh top-1/top-2 metric profiles
+  retain `aten::mean` 8-to-3 and `aten::eq` 8-to-4 reductions against S11.1.
+  S11.3's independently benchmarked soft operator/router/allocation components
+  retain `aten::item` reductions 5-to-1, 6-to-2 and 8-to-1. Corrected soft FFNs
+  record 16-to-9, not the earlier pre-guard 16-to-8: the necessary finite/
+  nonnegative computed-gate check remains in place. S11.4's incremental
+  baseline/candidate reports isolate its dispatch changes after S11.2/S11.3;
+  fresh metric forwards retain four `index_fill_` and four `index_add_` calls
+  instead of repeated indexed marking and out-of-place accumulation.
+  Operator counts are CPU-visible dispatch events, not MPS kernel durations.
+
+  Existing CPU model/benchmark and loss/metric integration regressions passed,
+  covering reference mathematics, raw gates/ties, capacity/dropping, separate
+  gradients, output ownership, current diagnostics, token-weighted reductions
+  and stage/epoch resets. Selected native-MPS routing, dispatch, budget,
+  dropout and gradient references also passed. No tests, expectations or
+  numerical tolerances changed. The comparison checker passed Ruff lint,
+  formatting and `ty`. MPS nondeterministic scatter/indexing warnings remained
+  visible; exact MoE replay is not newly established.
+
+  Independent read-only reviewer `s11-6-performance-review` verified the
+  report hashes, arithmetic, memory/dispatch/operator claims and existing
+  reference assertions. No implementation defect, test defect, contract
+  ambiguity or must-fix misleading claim was found within scope. The reviewer
+  classified the cause of the two top-1 backward increases as insufficiently
+  evidenced; those increases remain explicitly unresolved above.
+- **Consequence:** Keep the reviewed production code and zero-worker recipes
+  unchanged, with the reported latency increases and memory trade-offs visible.
+  Grouped/batched expert execution remains unimplemented, bypassing computed-
+  gate validation remains rejected, and persistent workers remain unauthorized.
+  Do not extrapolate these component measurements to whole-training speedups,
+  model-quality equivalence, peak memory, sustained loader throughput or CUDA.
+  Isolating the cause of the unresolved timing increases would require further
+  approved measurements rather than speculative code changes.
+
+### 2026-10-19 · Implementation · Fresh top-1 backward comparisons
+- **Context:** S11.6 follow-up after the owner requested investigation of the
+  two slower top-1 forward/backward cases. The owner approved source-isolated
+  historical comparisons, bounded full-context/phase diagnostics if needed,
+  numerical equivalence checks and independent review. Production code,
+  tests, recipes and the branch were not changed for measurement.
+- **Observation:** The earlier 20-23% no-diagnostics and approximately 12%
+  auxiliary-loss increases were not consistently reproduced in fresh,
+  counterbalanced comparisons. Current no-diagnostics execution was faster in
+  every focused round. Auxiliary execution was faster twice and slower once;
+  that slower round must not be discarded. Round medians below are
+  milliseconds for the complete forward/objective/backward workload.
+
+  | Case | Fresh S11.1 baseline | Before dispatch optimization | Current |
+  | --- | --- | --- | --- |
+  | No diagnostics | 9.317 / 9.348 / 9.272 | 9.291 / 9.247 / 9.284 | 8.895 / 8.942 / 8.857 |
+  | Auxiliary loss | 9.701 / 9.683 / 9.720 | 9.691 / 9.654 / 9.702 | 9.430 / 9.365 / 10.745 |
+
+  Current no-diagnostics latency was 4.35-4.53% lower than the fresh baseline.
+  Auxiliary latency changed -2.79%, -3.28% and +10.54%; its median of round
+  medians was 9.430 ms versus 9.701 ms. The unchanged dense forward/backward
+  control varied between -0.31% and +0.25%, while its forward-only medians
+  varied more. These are three process-level rounds, not sixty independent
+  trials obtained by pooling each round's twenty samples.
+
+  A fresh baseline/current pair in the original full-suite context also
+  failed to reproduce either increase: no-diagnostics measured 9.449 versus
+  8.927 ms (-5.53%), auxiliary measured 9.705 versus 9.271 ms (-4.47%).
+  This pair reproduced the original case order, not the CLI's complete import/
+  startup context. It cannot isolate case-order or driver-initialization
+  effects. Because no persistent slowdown was reproduced, the conditional
+  extra-barrier phase diagnostics were not run.
+
+  The original slower measurements remain valid observations from that
+  session, but their comparison against historical baselines does not
+  establish a consistent code regression. Timings vary across runs/contexts;
+  the new driver and session do not isolate the original discrepancy's cause.
+  A specific physical cause such as thermal/power state, contention or backend
+  scheduling was not measured and must not be asserted.
+  This result neither proves universal performance improvement nor justifies
+  silently removing the auxiliary outlier.
+- **Evidence / reasoning:** The session-only harness exported package sources
+  at `0296cbe` (S11.1), `df68304` (before S11.4) and `94cb161` (current).
+  Every export used the same benchmark package from `94cb161`. All forty-five
+  Python files per resulting snapshot were checked against the declared Git
+  blobs; SHA256 manifests and loaded-module paths were recorded, rejecting
+  imports from the editable worktree. Source and harness revisions are
+  separate provenance fields, not the driver's repository revision.
+  Between `df68304` and `94cb161`, the production delta is only the three
+  dispatch accumulation/marking line replacements.
+
+  Three fresh-process rounds rotated source order as baseline/pre/current,
+  pre/current/baseline and current/baseline/pre. All used the unchanged
+  recipe dimensions, native MPS, seed 67, float32, five warmups and twenty
+  samples, with no concurrent correctness tests. Focused cases were dense,
+  top-1 without diagnostics and top-1 auxiliary, each in forward and
+  forward/backward modes. Inputs, objective weights and initial parameters
+  had identical hashes across all versions and the full-context pair.
+
+  Untimed hooks on real experts verified identical retained token counts
+  `[2251, 1961, 2099, 2009]` in both top-1 cases: all 8,320 requested
+  assignments executed, with zero overflow and capacity 2,600. No behavior
+  under test was replaced. Before collecting timings, a hook smoke found an
+  instrumentation error counting the singleton batch axis instead of token
+  positions; counting all non-feature elements corrected that harness error,
+  not a production implementation or expected-value change.
+
+  Separate CPU probes used batch two with the same recipe model dimensions
+  and seed. Outputs, auxiliary values, input/router/expert gradients and
+  gradient connectivity matched the baseline with `rtol=1e-5`, `atol=1e-6`;
+  the observed maximum absolute difference was zero. This is CPU numerical
+  evidence, not exact deterministic MPS replay. Existing independent top-k,
+  output-ownership and analytical balancing-gradient references passed on CPU
+  and native MPS without changing tests or tolerances.
+
+  The local, gitignored
+  [analysis report](artifacts/benchmarks/s11-6-ab-analysis.json) records
+  source/workload validation, numerical results, all rounds and hashes of the
+  nine `s11-6-ab-r{1,2,3}-{baseline,pre-dispatch,current}.json` reports and
+  the two `s11-6-ab-full-{baseline,current}.json` reports in the same directory.
+  The typed analysis checked all 2,480 positive finite timing samples and
+  recomputed their summary statistics. Both session scripts passed Ruff
+  lint/format and `ty`; source snapshots never became repository changes.
+
+  Independent read-only reviewer `top1-ab-review` verified the source/blob
+  manifests, common harness and import isolation, report hashes, timing
+  arithmetic, CPU bundles and post-timing hook boundaries. No must-fix defect
+  or overclaim was found. The reviewer classified the original physical/
+  driver cause and universal absence of regression as insufficient evidence,
+  not an implementation defect, test defect or contract ambiguity. The
+  conclusion remains bounded accordingly; the auxiliary outlier and CLI
+  startup limitation remain explicit.
+- **Consequence:** Do not roll back or alter dispatch based on the original
+  cross-session increases. Keep the code unchanged and qualify those initial
+  findings with the fresh results and remaining auxiliary variability.
+  Further explanation of the original session's physical timing cause would
+  require new evidence, not a speculative implementation fix.
