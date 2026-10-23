@@ -717,6 +717,13 @@ validation/test use zero. Omitted legacy AutoAugment/smoothing fields resolve
 to false/zero. Both entry points supply required implementation settings;
 smoothing adds no state-dict keys.
 
+Training and final test evaluation share
+[build_classification_module](../src/moe_experiments/training/build.py), which
+assembles the ViT and classification module from resolved configuration.
+Only ViT construction runs inside the configured device context; classification
+module construction follows outside it. Callers retain configuration loading,
+early rejection, device checks, seeding, data, tracking and checkpoint lifecycle.
+
 Top-k MoE training minimizes `cross_entropy + aux_loss_weight * mean(layer_aux_losses)`,
 weighted once in the module. Zero-weight MoE still collects diagnostics.
 Dense/soft training and all validation/test objectives are classification-only.

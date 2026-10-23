@@ -3089,3 +3089,29 @@ for recipe provenance and baseline-count wording only.
   Historical plan entries retain their original paths; current documentation
   points to the new package. Accelerator behavior was not rerun in this
   structural-only step.
+
+### 2026-10-23 · Architecture · Shared production classification assembly
+- **Context:** Approved unnumbered maintenance on
+  `refactor/share-production-assembly`; implementation `9164ab2`, focused
+  verification `491b8f2`. The owner approved a behavior-preserving red-stage
+  waiver, baseline checks and separate implementation/test/documentation stages.
+- **Observation:** Training and final test evaluation now use
+  [build_classification_module](src/moe_experiments/training/build.py) for
+  coupled ViT and classification-module construction from resolved configuration.
+  Model construction still occurs inside the configured device context, followed
+  by classification-module construction outside it. Early soft auxiliary-loss
+  guards remain in both callers so rejection ordering is unchanged.
+- **Evidence / reasoning:** Existing CPU training, evaluation, classification,
+  tracking and ViT tests pass before and after extraction without changes to
+  their expectations. A tiny real fixed-soft check passes on CPU and MPS:
+  parameters start on the requested device, fixed budgets introduce no learned
+  allocation, and strict state loading preserves a selected temperature distinct
+  from the configured endpoints and reproduces finite logits.
+- **Consequence:** Keep recipe interpretation for the two cooperating model
+  objects in one orchestration module, not a constructor-argument dictionary or
+  a generic factory. Configuration loading, seeding, device checks, data,
+  tracking, selected-state restoration and once-only evaluation remain caller
+  responsibilities. Benchmarks, numerical implementations, state keys and
+  dependencies are unchanged. No owner datasets or full training runs were used;
+  this verification does not establish CUDA behavior or accelerator training
+  reproducibility.
