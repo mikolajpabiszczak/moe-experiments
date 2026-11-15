@@ -109,6 +109,7 @@ class RandomReference(Checkpoint):
 
 @dataclass
 class StagingCase:
+    config: ExperimentConfig
     data: CIFAR100DataModule
     module: ClassificationModule
     tracking: MLFlowLogger
@@ -199,6 +200,7 @@ def make_case(
     )
     seed_everything(seed=config.seed, workers=True)
     return StagingCase(
+        config=config,
         data=make_module(data=data, seed=config.seed, root=cifar_archive.root),
         module=build_classification_module(config=config),
         tracking=tracking,
@@ -217,14 +219,20 @@ def fit_case(
 ) -> None:
     with device_advisories(device=case.device), loader_advisory(stage="train"):
         trainer = Trainer(
-            accelerator=case.device.type,
+            accelerator=case.config.runtime.device,
             devices=1,
-            max_epochs=3,
-            limit_train_batches=2,
-            limit_val_batches=2,
+            max_epochs=case.config.optim.epochs,
+            limit_train_batches=case.config.runtime.limit_train_batches,
+            limit_val_batches=case.config.runtime.limit_val_batches,
+            precision=case.config.runtime.precision,
+            accumulate_grad_batches=(
+                case.config.optim.accumulate_grad_batches
+            ),
+            gradient_clip_val=case.config.optim.gradient_clip_val,
+            gradient_clip_algorithm="norm",
             val_check_interval=val_check_interval,
             num_sanity_val_steps=sanity_steps,
-            log_every_n_steps=1,
+            log_every_n_steps=case.config.runtime.log_every_n_steps,
             logger=case.tracking,
             callbacks=[*callbacks, case.boundary],
             enable_checkpointing=True,
