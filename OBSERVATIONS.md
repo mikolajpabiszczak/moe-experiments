@@ -3115,3 +3115,59 @@ for recipe provenance and baseline-count wording only.
   dependencies are unchanged. No owner datasets or full training runs were used;
   this verification does not establish CUDA behavior or accelerator training
   reproducibility.
+
+### 2026-11-15 · Architecture · MLflow-owned outputs with recoverable staging
+- **Context:** Documentation-only storage contract; no experiment, dataset or
+  training run. Resume execution is a separately planned contract.
+- **Observation:** The owner chose MLflow as the permanent home for run outputs,
+  persistent staging for working files, and indefinite retention of incomplete
+  staging until an explicit discard decision. Successful runs retain both the
+  selected best and latest full checkpoints. Existing runs need no compatibility
+  or migration. A fingerprint of material inputs identifies repeated jobs.
+- **Evidence / reasoning:** The current best checkpoint can precede the final
+  training epoch, so it is not necessarily a useful latest recovery point.
+  Lightning currently uploads retained checkpoints at finalization; failed
+  publication or abrupt interruption can leave staging as the only local
+  recovery material. A configuration-only fingerprint could mistake changed
+  code or a changed split for an unchanged job. Evaluation reserves its source
+  before inference, so publishing a safely staged result must not rerun inference.
+- **Consequence:** The future storage contract requires integrity-checked
+  publication, separate best/latest roles, epoch-boundary recovery state and
+  explicit handling of matching failed jobs. Database and artifact backups remain
+  necessary. Fingerprint canonicalization, implementation interfaces and the
+  complete cross-attempt resume workflow need separate Plan approvals; this
+  documentation does not claim that storage or resume has been implemented.
+
+### 2026-11-15 · Architecture · Recover a failed final evaluation
+- **Context:** Storage-contract review; no test evaluation was run.
+- **Observation:** The owner chose to permit an explicitly requested full-test
+  retry when a failed or interrupted evaluation has no complete staged result.
+  A complete staged payload is published without repeating inference.
+- **Evidence / reasoning:** An infrastructure failure during inference can
+  otherwise leave a successfully trained model without a final test result.
+  The retry is a deliberate exception to the current once-only inference rule;
+  previous partial test exposure is not erased by the retry.
+- **Consequence:** Preserve the source reservation and prior attempt records,
+  use the same checkpoint and evaluation settings, and disclose retries. Do not
+  retry automatically, repeat a successful evaluation or tune on test results.
+  The current implemented reservation remains unchanged until the future storage
+  contract is implemented.
+
+### 2026-11-15 · Architecture · Resume interrupted training as a linked attempt
+- **Context:** Documentation-only resume contract after the MLflow-owned storage
+  design; no training or test evaluation. Resume remains unimplemented.
+- **Observation:** The owner chose explicit resume of interrupted/failed runs
+  toward the original budget, a new linked MLflow attempt, and same-stack replay
+  verification on supported deterministic configurations. Extending completed
+  runs is outside this contract.
+- **Evidence / reasoning:** Best-validation and latest recovery checkpoints can
+  represent different epochs. A failed attempt can also contain metrics from
+  work after its last valid recovery point; retaining every record as if it were
+  part of the resumed trajectory could corrupt best-checkpoint selection.
+  Current loader generators advance across epochs and require restoration; a
+  fresh seed alone does not recover their previous state.
+- **Consequence:** Reconstruct the committed history across attempts, preserve
+  prior records and staging, and redo uncommitted work. Verify full state and
+  data/augmentation replay where supported; do not promise exact MPS MoE replay.
+  Defining concrete interfaces, checkpoint mechanics and numerical criteria
+  remains subject to future implementation Plan gates.

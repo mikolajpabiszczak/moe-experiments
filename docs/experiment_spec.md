@@ -951,6 +951,194 @@ was exercised; the optional additional family smoke was skipped.
 
 These requirements remain approved but are not claims of implemented behavior.
 
+### Future MLflow-owned storage and recovery
+
+This contract describes a future replacement for the current training,
+tracking, evaluation and Task output rules above; those rules remain in force
+until this contract is implemented. No compatibility or migration of existing
+runs is required. Implementing this storage contract does not itself enable
+training resume or authorize extending a completed run.
+
+Use the existing local SQLite database and local MLflow artifact store as the
+permanent run record. Keep shared dataset files and the persisted training
+split as external inputs; record their identities with the run. The resolved
+configuration, provenance, metrics, selected checkpoint, latest full recovery
+checkpoint and final evaluation results belong to MLflow. The database and
+artifact directory must be backed up together; neither staging nor local
+MLflow storage is an off-machine backup.
+
+Create a persistent per-run workspace under the configured tracking directory,
+separate from MLflow's permanent artifacts. Use run IDs to avoid collisions.
+Do not require permanent checkpoint or evaluation JSON files in `models/`.
+Temporary artifact downloads for evaluation may be removed after use. Once
+publication and run status are verified, remove successful-run staging. Retain
+staging for incomplete, interrupted or failed training and evaluation runs
+indefinitely until the owner explicitly decides to discard it. Never silently
+delete existing run data or treat a surviving checkpoint as proof of success.
+
+At each completed training epoch, after validation, preserve two distinct roles:
+
+- **Best:** the full checkpoint selected by maximum validation accuracy,
+  retaining the earliest epoch on ties. This remains the evaluation checkpoint.
+- **Latest:** a full recovery checkpoint at the most recent committed epoch
+  boundary, even when that epoch is not the best. This is future resume input,
+  not a substitute for best-validation selection.
+
+The recovery record must identify the run, epoch, update, checkpoint integrity,
+configuration, exact split and other material inputs. Preserve model, optimizer,
+scheduler, callback and relevant soft temperature state, plus the random,
+loader and augmentation state needed to continue from that boundary. Record
+sufficient toolchain and environment provenance to assess compatibility. The
+checkpoint and its recovery record must be mutually consistent; interrupted
+writes must leave a previously committed valid recovery point intact. Do not
+claim exact replay on unsupported or nondeterministic backends.
+
+After training completes, publish **both** best and latest full checkpoints
+and required selection/recovery metadata as MLflow artifacts. Verify artifact
+integrity against the staged files before recording successful completion and
+before deleting staging. If training, publication or status recording fails,
+retain the working files and surface the failure. A crash can leave a running
+or partially published run; inspection or recovery must not invent successful
+completion. Recovery may retry publication of a provably completed run without
+retraining; it must not automatically resume training or promote an incomplete
+run to successful. Repeating cleanup after a crash must not damage artifacts.
+
+Evaluation continues to require a successful source and its selected best
+weights. Maintain a source-level reservation and a linked record for each
+evaluation attempt. Stage a completed results payload before publication; store
+metrics and `evaluation/results.json` in the evaluation run. No permanent local
+JSON is required. If publication fails after a complete payload is safely staged,
+recovery publishes that payload without inference. If inference fails or is
+interrupted and no complete payload survives, an explicit recovery command may
+retry the full test evaluation. Do not retry automatically. This is an
+intentional exception to the current once-only inference rule, not permission to
+repeat a successfully completed evaluation or tune on test results.
+
+Each retry uses the same verified source checkpoint, configuration, official
+test data and evaluation settings. Retain the reservation and all prior attempt
+records; link each retry to its source and preceding attempts rather than erasing
+failures. A crash may leave an attempt apparently running; inspect it before
+starting another, under the existing sequential single-owner policy. Publish a
+complete result only after the full test set has been evaluated. Preserve source
+artifacts, metrics and status; record the retry and disclose it in reporting.
+
+Replace local-output-based Task freshness with a versioned fingerprint of all
+material training inputs: resolved numerical configuration, exact ordered split,
+dataset identity, relevant source and orchestration code, toolchain and runtime
+environment. Include actual relevant working-tree content, not only the Git
+commit or dirty flag; do not make directory locations or timestamps stand in
+for content. Store the fingerprint and its input identities in MLflow. Specify
+canonicalization and the exact input inventory before implementation so that
+unchanged inputs have a stable identity and material changes cannot silently
+reuse a prior run. The fingerprint identifies a logical job, distinct from an
+MLflow attempt ID; it does not promise identical numerical results.
+
+Within the selected tracking store and experiment, an unchanged invocation with
+a successful matching job checks its required artifacts and skips training. A
+missing or invalid artifact is an error, not permission to retrain. With no
+successful match, an incomplete, failed or interrupted matching job stops for
+inspection rather than starting automatically. A new fingerprint starts a new
+job; intentionally repeating identical inputs requires an explicit new-attempt
+action. Define deterministic selection if several successful attempts share a
+fingerprint. Never use `--force` or Task freshness to bypass recovery or the
+source-level evaluation reservation and successful-result guard.
+
+Implementation must verify with small real local checkpoint/MLflow lifecycles:
+best versus latest selection, epoch-boundary state, failed and interrupted
+retention, crash-safe replacement, byte-identical publication, incomplete
+publication recovery, fingerprint changes and unchanged-job skipping, missing
+artifacts, explicit repeated attempts, evaluation publication without repeated
+inference, and explicit full-test retry after an incomplete evaluation. Tests use
+synthetic inputs; no official test evaluation or full run is needed. Any new
+boundary double or numerical replay criterion requires its own Plan approval.
+Resume execution and its cross-attempt history follow the separate future
+contract below.
+
+### Future interrupted-training resume
+
+This contract depends on the future MLflow-owned storage and recovery contract;
+neither is implemented yet. It applies to an interrupted or failed training
+attempt continuing toward its **original** configured epoch and update budget.
+It does not extend a successfully completed run, change its schedule, perform
+fine-tuning or authorize model selection using test results. A failure after
+training completed but before successful publication uses publication recovery,
+not training resume.
+
+Resume is an explicit action, provisionally exposed as `moe-experiments resume`
+and `task resume RUN_ID=...`; repeated ordinary training commands do not resume
+or retry implicitly. The source is an identified interrupted/failed training
+attempt with a complete, verified epoch-boundary recovery point and compatible
+best checkpoint and selection history. An apparently running attempt after a
+crash must be inspected to establish that no process is still writing before
+resume; concurrent or distributed resume is unsupported. Reject successful
+training runs, evaluation runs, missing/corrupt recovery points and checkpoints
+at or beyond the original completed budget. A failure before the first valid
+recovery point cannot be resumed; starting fresh is a separate explicit action.
+
+Before creating a new attempt or modifying retained files, validate the recovery
+record, checkpoint integrity and original material-input fingerprint against the
+resolved saved configuration, exact ordered split, dataset identity, relevant
+code and toolchain/runtime environment. Paths may differ if the validated inputs
+are identical. Reject mismatches and unsupported restoration explicitly; no
+`--force`, current recipe override or silent fallback changes the experiment.
+The original persisted split remains an external required input. The resume
+interface must identify the source run and provide the paths needed to verify
+that data, tracking and repository inputs match; exact options are decided before
+implementation.
+
+Create a new MLflow training attempt linked to its immediate predecessor and
+logical job. Preserve the predecessor's status, metrics, artifacts and retained
+staging; never erase failed work or turn the predecessor into a successful run.
+Use a separate new staging workspace, with the verified recovery state and the
+best-selection state from the committed boundary. Preserve earlier attempt
+lineage across multiple interruptions. A new failure retains the new staging
+indefinitely; a successful attempt follows the storage contract's verified
+publication and cleanup rules. The owner alone decides whether to discard each
+incomplete attempt's retained staging.
+
+Restore the full epoch-boundary state: model parameters and buffers, optimizer,
+learning-rate scheduler, progress and callback state, and soft-routing
+allocation/temperature state when applicable. Restore all saved random and
+loader/augmentation state required for the next epoch, including independent
+loader generators. The next update, original total-step budget, learning-rate
+and soft-temperature schedules must continue from that checkpoint; do not
+substitute reseeding for restored random state or recompute a different schedule
+as if training had just begun. Redo work after the committed boundary; do not
+claim mid-epoch resume.
+
+Reconstruct one authoritative logical validation history across the committed
+prefix of each attempt and the new continuation. Exclude metrics written after
+a recovery boundary if that work is redone; preserve those original metrics as
+historical records rather than deleting them. Select the maximum validation
+accuracy across the full history, retaining the earliest epoch on ties. A best
+checkpoint from an earlier attempt remains eligible and must be published under
+the successful continuation if it wins. Successful publication includes both
+best and latest full checkpoints, the source/checkpoint identities and enough
+lineage/history evidence to validate the selection without relying on failed
+staging that the owner might later discard. Do not mark the continuation
+successful unless its original budget and complete selection history are
+verified. Final evaluation uses the successful continuation's selected best
+weights and the future evaluation reservation/retry rules above.
+
+Same-stack replay must be verified for supported deterministic configurations:
+compare uninterrupted training with an interrupted epoch-boundary continuation,
+including next-epoch sample/augmentation sequences, optimizer/schedule progress,
+model state, validation selection and tracked history. Restore random state even
+when exact numerical replay is unavailable. Existing backend limits remain:
+MPS MoE indexing is nondeterministic, so do not claim exact MoE replay there or
+silently fall back to another device. Record the actual device/toolchain and
+clearly distinguish verified configurations from unsupported ones. Numerical
+comparison criteria and the exact implementation/test boundaries require their
+own approved Plan before implementation.
+
+Use small real synthetic training, checkpoints and local MLflow integration to
+verify restoration, source preservation, multi-attempt lineage, earlier-best and
+tie selection, discarded post-boundary metrics, fingerprint mismatches,
+corrupt/missing checkpoints and failed resumed attempts. Also verify the
+successful continuation remains evaluable after retained failed staging is
+explicitly discarded. Do not download data, run full training or repeatedly
+evaluate official test data as verification.
+
 ### Deferred alignment work
 
 The reference's attention scaling, second FFN GELU and token initialization

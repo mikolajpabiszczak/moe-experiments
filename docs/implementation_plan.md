@@ -813,3 +813,22 @@ comparisons remain owner-launched.
     Independent read-only reviews supported the bounded conclusions; the owner
     approved the renewed Review. See the [initial review](../OBSERVATIONS.md#2026-10-19--implementation--retained-component-performance-review)
     and [fresh top-1 comparisons](../OBSERVATIONS.md#2026-10-19--implementation--fresh-top-1-backward-comparisons).
+
+## Phase 12: Experiment storage and recovery
+
+The [future storage contract](experiment_spec.md#future-mlflow-owned-storage-and-recovery)
+replaces the current local-output lifecycle only after implementation. It does
+not implement resume or require migration of existing runs. Failed/incomplete
+staging remains until the owner explicitly decides to discard it.
+
+The separate [future resume contract](experiment_spec.md#future-interrupted-training-resume)
+continues an interrupted attempt toward its original budget in a linked MLflow
+attempt. It does not extend successfully completed runs. Resume depends on the
+storage contract and is not currently implemented.
+
+Candidate implementation concepts are fingerprinting, persistent staging and
+checkpoint state, verified MLflow publication/recovery, evaluation-result
+recovery, Task integration, epoch-boundary restoration and cross-attempt history.
+Split and order these into small numbered steps at future Plan gates, including
+their intermediate compatibility boundaries; this roadmap does not approve their
+code, interfaces, tests or execution.
