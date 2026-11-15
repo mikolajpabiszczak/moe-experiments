@@ -830,7 +830,7 @@ Resume steps are scheduled only after this storage contract is implemented.
 Each step below raises its listed open decisions at its own Plan gate; this
 roadmap does not approve their code, interfaces, tests or execution.
 
-- [ ] **S12.1** Storage contracts (documentation only).
+- [x] **S12.1** Storage contracts (documentation only).
   - Number these steps; specify the fingerprint inventory, canonical form and
     attempt selection, the staging layout, recovery records and provisional
     command names in the specification.
