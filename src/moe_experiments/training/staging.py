@@ -177,15 +177,21 @@ class EpochBoundaryCheckpoint(Checkpoint):
     def on_fit_start(
         self, trainer: Trainer, pl_module: LightningModule
     ) -> None:
-        """Reject schedulers that advance after this callback's save point.
+        """Reject unsupported devices and epoch-interval schedulers.
 
         Args:
             trainer: Trainer with its configured learning-rate schedulers.
-            pl_module: Module attached to the Trainer.
+            pl_module: Module attached to the Trainer on its active device.
 
         Raises:
-            ValueError: If a scheduler advances at epoch end.
+            ValueError: If the device is unsupported or a scheduler advances
+                at epoch end.
         """
+        if pl_module.device.type not in {"cpu", "mps", "cuda"}:
+            raise ValueError(
+                f"Unsupported device for checkpoint staging: "
+                f"{pl_module.device.type}"
+            )
         if any(
             scheduler.interval != "step"
             for scheduler in trainer.lr_scheduler_configs
