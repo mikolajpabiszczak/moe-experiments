@@ -3296,3 +3296,16 @@ for recipe provenance and baseline-count wording only.
   snapshots. Applying global RNG state at the correct continuation point and
   verifying cross-attempt replay remain future resume work. Accelerator RNG
   capture and exact accelerator replay were not exercised in this step.
+  Superseded by [the MPS staging RNG snapshot check](#2026-11-15--verification--mps-staging-rng-snapshot).
+
+### 2026-11-15 · Verification · MPS staging RNG snapshot
+- **Context:** S12.3, green commit `5277c5a`; selected synthetic dense MPS test.
+- **Observation:** The selected staging lifecycle passed on MPS, including the
+  active-device RNG snapshot comparison. This corrects the earlier statement
+  that accelerator RNG capture was not exercised in this step.
+- **Evidence / reasoning:** `uv run pytest --no-cov --device=mps
+  'tests/training/test_staging.py::test_epoch_records_bind_best_and_full_latest_state[worsening]'`
+  compared staged state and RNG snapshots with independently captured epoch
+  state using a short local synthetic fit.
+- **Consequence:** This does not verify interrupted-training replay or exact MPS
+  MoE behavior. CUDA and the other MPS staging cases remain unexecuted.
