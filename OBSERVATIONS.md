@@ -3335,3 +3335,24 @@ for recipe provenance and baseline-count wording only.
   restore semantics remain a resume requirement. Controlled checkpoint-path
   failures do not exercise record-replacement or cleanup failures, and these
   tests do not establish physical power-loss durability.
+
+### 2026-11-16 · Implementation · Fail closed on incomplete Trainer fingerprints
+- **Context:** S12.3 follow-up; specification commit `79691bd`, red commit
+  `d6bf0d6`, green commit `f04d0c4`; no full training run.
+- **Observation:** Staging now requires each compared Trainer setting to be
+  present in the fingerprint configuration and validates the runtime and
+  optimization sections with their existing Pydantic schemas. Only explicit
+  null train/validation caps are accepted as full-loader settings; missing keys
+  are not treated as null. Fingerprint and recovery schema versions are
+  unchanged.
+- **Evidence / reasoning:** Independent review showed that an omitted epoch,
+  clipping or batch-limit key could otherwise match a Trainer's `None` or
+  full-loader setting. Eight red regressions reproduced these cases and invalid
+  schema values; the final preflight and related CPU tests passed, as did a
+  selected dense MPS staging check. Normal `compute_fingerprint` output is
+  already complete, but the callback accepts a `FingerprintResult` directly.
+- **Consequence:** Malformed direct inputs fail closed without expanding S12.3
+  into full model, optimizer, data, split, dataset, repository or environment
+  identity validation. Independent review also noted that the Latest checkpoint
+  test does not yet assert serialized selection state; that coverage item remains
+  a separate follow-up.
