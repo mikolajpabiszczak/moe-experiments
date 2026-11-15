@@ -3137,3 +3137,18 @@ for recipe provenance and baseline-count wording only.
   necessary. Fingerprint canonicalization, implementation interfaces and the
   complete cross-attempt resume workflow need separate Plan approvals; this
   documentation does not claim that storage or resume has been implemented.
+
+### 2026-11-15 · Architecture · Recover a failed final evaluation
+- **Context:** Storage-contract review; no test evaluation was run.
+- **Observation:** The owner chose to permit an explicitly requested full-test
+  retry when a failed or interrupted evaluation has no complete staged result.
+  A complete staged payload is published without repeating inference.
+- **Evidence / reasoning:** An infrastructure failure during inference can
+  otherwise leave a successfully trained model without a final test result.
+  The retry is a deliberate exception to the current once-only inference rule;
+  previous partial test exposure is not erased by the retry.
+- **Consequence:** Preserve the source reservation and prior attempt records,
+  use the same checkpoint and evaluation settings, and disclose retries. Do not
+  retry automatically, repeat a successful evaluation or tune on test results.
+  The current implemented reservation remains unchanged until the future storage
+  contract is implemented.

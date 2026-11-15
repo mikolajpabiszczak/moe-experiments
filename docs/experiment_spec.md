@@ -1003,14 +1003,24 @@ completion. Recovery may retry publication of a provably completed run without
 retraining; it must not automatically resume training or promote an incomplete
 run to successful. Repeating cleanup after a crash must not damage artifacts.
 
-Evaluation continues to require a successful source, its selected best weights
-and the existing once-only reservation. Stage a completed results payload before
-publication; store metrics and `evaluation/results.json` in the evaluation run.
-No permanent local JSON is required. If publication fails after a complete
-payload is safely staged, recovery may publish that payload without inference.
-If inference has started but no complete payload survives, retain the source
-reservation and require owner-approved recovery; never automatically repeat test
-inference. Preserve source artifacts, metrics and status.
+Evaluation continues to require a successful source and its selected best
+weights. Maintain a source-level reservation and a linked record for each
+evaluation attempt. Stage a completed results payload before publication; store
+metrics and `evaluation/results.json` in the evaluation run. No permanent local
+JSON is required. If publication fails after a complete payload is safely staged,
+recovery publishes that payload without inference. If inference fails or is
+interrupted and no complete payload survives, an explicit recovery command may
+retry the full test evaluation. Do not retry automatically. This is an
+intentional exception to the current once-only inference rule, not permission to
+repeat a successfully completed evaluation or tune on test results.
+
+Each retry uses the same verified source checkpoint, configuration, official
+test data and evaluation settings. Retain the reservation and all prior attempt
+records; link each retry to its source and preceding attempts rather than erasing
+failures. A crash may leave an attempt apparently running; inspect it before
+starting another, under the existing sequential single-owner policy. Publish a
+complete result only after the full test set has been evaluated. Preserve source
+artifacts, metrics and status; record the retry and disclose it in reporting.
 
 Replace local-output-based Task freshness with a versioned fingerprint of all
 material training inputs: resolved numerical configuration, exact ordered split,
@@ -1031,17 +1041,17 @@ inspection rather than starting automatically. A new fingerprint starts a new
 job; intentionally repeating identical inputs requires an explicit new-attempt
 action. Define deterministic selection if several successful attempts share a
 fingerprint. Never use `--force` or Task freshness to bypass recovery or the
-once-only evaluation reservation.
+source-level evaluation reservation and successful-result guard.
 
 Implementation must verify with small real local checkpoint/MLflow lifecycles:
 best versus latest selection, epoch-boundary state, failed and interrupted
 retention, crash-safe replacement, byte-identical publication, incomplete
 publication recovery, fingerprint changes and unchanged-job skipping, missing
-artifacts, explicit repeated attempts, and evaluation recovery without repeated
-inference. Tests use synthetic inputs; no official test evaluation or full run
-is needed. Any new boundary double or numerical replay criterion requires its
-own Plan approval. Resume execution and its cross-attempt history are a separate
-future contract.
+artifacts, explicit repeated attempts, evaluation publication without repeated
+inference, and explicit full-test retry after an incomplete evaluation. Tests use
+synthetic inputs; no official test evaluation or full run is needed. Any new
+boundary double or numerical replay criterion requires its own Plan approval.
+Resume execution and its cross-attempt history are a separate future contract.
 
 ### Deferred alignment work
 
