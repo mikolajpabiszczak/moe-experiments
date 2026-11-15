@@ -3257,3 +3257,42 @@ for recipe provenance and baseline-count wording only.
   predecessor records and original checkpoint provenance; exact lineage
   serialization remains for the future resume Plan gate. This clarification
   does not enable resume or change either schema version.
+
+### 2026-11-15 · Implementation · Epoch-boundary staging and durability
+- **Context:** S12.3, green commit `5277c5a`; synthetic CPU tests and local
+  MLflow only. The existing training command is not wired to the new callback.
+- **Observation:** The standalone callback records validation at validation-end
+  and saves at train-epoch-end. It accepts the project's update-indexed scheduler
+  and a single end-of-epoch validation, but rejects unsupported scheduling.
+  Best commits before Latest on improvement; old checkpoint removal follows the
+  durable Latest record replacement.
+- **Evidence / reasoning:** Installed Lightning 2.6.6 runs validation inside its
+  training batch loop; validation-end alone can also mean sanity or mid-epoch
+  validation. Its local checkpoint writer uses a filesystem transaction but
+  does not explicitly sync checkpoint bytes or directory entries. The callback
+  syncs both, syncs a temporary record before replacing the target and syncs its
+  directory afterwards. On macOS, regular files use `F_FULLFSYNC`; other local
+  platforms use `fsync`. Controlled filesystem failures and independent
+  checkpoint/hash checks passed; these are not power-loss tests.
+- **Consequence:** The staged Latest embeds Best and protects the validation
+  history. Publication, a completion marker, CLI integration and actual resume
+  remain later work. Filesystem and hardware guarantees remain prerequisites;
+  the tests do not establish crash durability on every storage device.
+
+### 2026-11-15 · Implementation · Loader and process RNG snapshots
+- **Context:** S12.3, green commit `5277c5a`; no full training or resume run.
+- **Observation:** The DataModule now saves all three independent loader
+  generator states in Lightning checkpoints. The staging callback additionally
+  captures Python, PyTorch CPU and active-accelerator RNG state; soft temperature
+  remains a model buffer. NumPy RNG state is not captured under the approved
+  scope, although Lightning seeds it when available.
+- **Evidence / reasoning:** Lightning's full checkpoint includes DataModule and
+  callback state, but does not itself capture process RNG state. Existing
+  generators advance between epochs; a new seed is not their saved state. Real
+  temporary loader tests restored the next augmented CPU batches with zero and
+  one worker, including a capped preceding iterator. The staging tests inspect
+  full checkpoints and the independently observed CPU RNG state.
+- **Consequence:** Do not infer end-to-end interrupted-training replay from these
+  snapshots. Applying global RNG state at the correct continuation point and
+  verifying cross-attempt replay remain future resume work. Accelerator RNG
+  capture and exact accelerator replay were not exercised in this step.
