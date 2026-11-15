@@ -277,7 +277,7 @@ def test_fit_start_rejects_unsupported_active_device() -> None:
         fingerprint=fingerprint,
     )
     trainer = make_trainer(settings=settings_from_config(config=config))
-    module = LinearModule(device="meta")
+    module = LinearModule().to(device="meta")
 
     with pytest.raises(
         expected_exception=ValueError, match="Unsupported device"
