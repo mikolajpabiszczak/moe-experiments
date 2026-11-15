@@ -240,7 +240,15 @@ def test_name_paths_and_commit_metadata_do_not_change_fingerprint(
         data_root=second_data,
         repository=second_repository,
     )
+    expected = expected_payload(
+        config=first_config,
+        split=valid_split,
+        data_root=first_data,
+        repository=first_repository,
+    )
 
+    assert first.payload == expected
+    assert first.digest == expected_digest(payload=expected)
     assert first.digest == second.digest
     assert second.digest == after_empty_commit.digest
 
@@ -393,7 +401,17 @@ def test_ignored_repository_file_does_not_change_fingerprint(
         data_root=data_root,
         repository=repository,
     )
+    expected = expected_payload(
+        config=valid_config,
+        split=valid_split,
+        data_root=data_root,
+        repository=repository,
+    )
 
+    assert baseline.payload == expected
+    assert baseline.digest == expected_digest(payload=expected)
+    assert ignored_added.payload == expected
+    assert ignored_added.digest == expected_digest(payload=expected)
     assert baseline.digest == ignored_added.digest
 
 
