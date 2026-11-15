@@ -3115,3 +3115,25 @@ for recipe provenance and baseline-count wording only.
   dependencies are unchanged. No owner datasets or full training runs were used;
   this verification does not establish CUDA behavior or accelerator training
   reproducibility.
+
+### 2026-11-15 · Architecture · MLflow-owned outputs with recoverable staging
+- **Context:** Documentation-only storage contract; no experiment, dataset or
+  training run. Resume execution is a separately planned contract.
+- **Observation:** The owner chose MLflow as the permanent home for run outputs,
+  persistent staging for working files, and indefinite retention of incomplete
+  staging until an explicit discard decision. Successful runs retain both the
+  selected best and latest full checkpoints. Existing runs need no compatibility
+  or migration. A fingerprint of material inputs identifies repeated jobs.
+- **Evidence / reasoning:** The current best checkpoint can precede the final
+  training epoch, so it is not necessarily a useful latest recovery point.
+  Lightning currently uploads retained checkpoints at finalization; failed
+  publication or abrupt interruption can leave staging as the only local
+  recovery material. A configuration-only fingerprint could mistake changed
+  code or a changed split for an unchanged job. Evaluation reserves its source
+  before inference, so publishing a safely staged result must not rerun inference.
+- **Consequence:** The future storage contract requires integrity-checked
+  publication, separate best/latest roles, epoch-boundary recovery state and
+  explicit handling of matching failed jobs. Database and artifact backups remain
+  necessary. Fingerprint canonicalization, implementation interfaces and the
+  complete cross-attempt resume workflow need separate Plan approvals; this
+  documentation does not claim that storage or resume has been implemented.

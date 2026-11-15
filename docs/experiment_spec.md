@@ -951,6 +951,98 @@ was exercised; the optional additional family smoke was skipped.
 
 These requirements remain approved but are not claims of implemented behavior.
 
+### Future MLflow-owned storage and recovery
+
+This contract describes a future replacement for the current training,
+tracking, evaluation and Task output rules above; those rules remain in force
+until this contract is implemented. No compatibility or migration of existing
+runs is required. Implementing this storage contract does not itself enable
+training resume or authorize extending a completed run.
+
+Use the existing local SQLite database and local MLflow artifact store as the
+permanent run record. Keep shared dataset files and the persisted training
+split as external inputs; record their identities with the run. The resolved
+configuration, provenance, metrics, selected checkpoint, latest full recovery
+checkpoint and final evaluation results belong to MLflow. The database and
+artifact directory must be backed up together; neither staging nor local
+MLflow storage is an off-machine backup.
+
+Create a persistent per-run workspace under the configured tracking directory,
+separate from MLflow's permanent artifacts. Use run IDs to avoid collisions.
+Do not require permanent checkpoint or evaluation JSON files in `models/`.
+Temporary artifact downloads for evaluation may be removed after use. Once
+publication and run status are verified, remove successful-run staging. Retain
+staging for incomplete, interrupted or failed training and evaluation runs
+indefinitely until the owner explicitly decides to discard it. Never silently
+delete existing run data or treat a surviving checkpoint as proof of success.
+
+At each completed training epoch, after validation, preserve two distinct roles:
+
+- **Best:** the full checkpoint selected by maximum validation accuracy,
+  retaining the earliest epoch on ties. This remains the evaluation checkpoint.
+- **Latest:** a full recovery checkpoint at the most recent committed epoch
+  boundary, even when that epoch is not the best. This is future resume input,
+  not a substitute for best-validation selection.
+
+The recovery record must identify the run, epoch, update, checkpoint integrity,
+configuration, exact split and other material inputs. Preserve model, optimizer,
+scheduler, callback and relevant soft temperature state, plus the random,
+loader and augmentation state needed to continue from that boundary. Record
+sufficient toolchain and environment provenance to assess compatibility. The
+checkpoint and its recovery record must be mutually consistent; interrupted
+writes must leave a previously committed valid recovery point intact. Do not
+claim exact replay on unsupported or nondeterministic backends.
+
+After training completes, publish **both** best and latest full checkpoints
+and required selection/recovery metadata as MLflow artifacts. Verify artifact
+integrity against the staged files before recording successful completion and
+before deleting staging. If training, publication or status recording fails,
+retain the working files and surface the failure. A crash can leave a running
+or partially published run; inspection or recovery must not invent successful
+completion. Recovery may retry publication of a provably completed run without
+retraining; it must not automatically resume training or promote an incomplete
+run to successful. Repeating cleanup after a crash must not damage artifacts.
+
+Evaluation continues to require a successful source, its selected best weights
+and the existing once-only reservation. Stage a completed results payload before
+publication; store metrics and `evaluation/results.json` in the evaluation run.
+No permanent local JSON is required. If publication fails after a complete
+payload is safely staged, recovery may publish that payload without inference.
+If inference has started but no complete payload survives, retain the source
+reservation and require owner-approved recovery; never automatically repeat test
+inference. Preserve source artifacts, metrics and status.
+
+Replace local-output-based Task freshness with a versioned fingerprint of all
+material training inputs: resolved numerical configuration, exact ordered split,
+dataset identity, relevant source and orchestration code, toolchain and runtime
+environment. Include actual relevant working-tree content, not only the Git
+commit or dirty flag; do not make directory locations or timestamps stand in
+for content. Store the fingerprint and its input identities in MLflow. Specify
+canonicalization and the exact input inventory before implementation so that
+unchanged inputs have a stable identity and material changes cannot silently
+reuse a prior run. The fingerprint identifies a logical job, distinct from an
+MLflow attempt ID; it does not promise identical numerical results.
+
+Within the selected tracking store and experiment, an unchanged invocation with
+a successful matching job checks its required artifacts and skips training. A
+missing or invalid artifact is an error, not permission to retrain. With no
+successful match, an incomplete, failed or interrupted matching job stops for
+inspection rather than starting automatically. A new fingerprint starts a new
+job; intentionally repeating identical inputs requires an explicit new-attempt
+action. Define deterministic selection if several successful attempts share a
+fingerprint. Never use `--force` or Task freshness to bypass recovery or the
+once-only evaluation reservation.
+
+Implementation must verify with small real local checkpoint/MLflow lifecycles:
+best versus latest selection, epoch-boundary state, failed and interrupted
+retention, crash-safe replacement, byte-identical publication, incomplete
+publication recovery, fingerprint changes and unchanged-job skipping, missing
+artifacts, explicit repeated attempts, and evaluation recovery without repeated
+inference. Tests use synthetic inputs; no official test evaluation or full run
+is needed. Any new boundary double or numerical replay criterion requires its
+own Plan approval. Resume execution and its cross-attempt history are a separate
+future contract.
+
 ### Deferred alignment work
 
 The reference's attention scaling, second FFN GELU and token initialization
