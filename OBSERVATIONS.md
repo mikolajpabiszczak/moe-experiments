@@ -3171,3 +3171,22 @@ for recipe provenance and baseline-count wording only.
   data/augmentation replay where supported; do not promise exact MPS MoE replay.
   Defining concrete interfaces, checkpoint mechanics and numerical criteria
   remains subject to future implementation Plan gates.
+
+### 2026-11-15 · Architecture · Fingerprint inventory and commit-by-record staging
+- **Context:** S12.1 (documentation only); no code, training or evaluation.
+- **Observation:** The fingerprint covers the resolved configuration without
+  `name`, the parsed ordered split, SHA-256 digests of the three dataset
+  archives, working-tree bytes of the package sources, `pyproject.toml`,
+  `uv.lock`, `.python-version` and `Taskfile.yml`, and installed toolchain
+  versions. Staged checkpoints are committed by atomically replacing a small
+  recovery record after the uniquely named checkpoint is verified.
+- **Evidence / reasoning:** Hashing the parsed split rather than its file bytes
+  keeps formatting from changing job identity. Content hashes, not Git commit
+  or dirty flag, detect uncommitted edits. Including all package sources and
+  `Taskfile.yml` is conservative: an unrelated edit starts a new job instead of
+  letting a changed behavior reuse a prior run, as the current Task checksums
+  already do. A checkpoint and record are two files, so only an atomic record
+  replacement after the checkpoint is durable leaves the previous pair valid.
+- **Consequence:** Later steps implement this inventory as schema version 1; any
+  inventory change increments the version. Exact CLI options, MLflow artifact
+  layout and generator-state capture are decided at their own Plan gates.

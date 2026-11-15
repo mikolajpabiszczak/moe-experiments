@@ -1027,11 +1027,11 @@ material training inputs: resolved numerical configuration, exact ordered split,
 dataset identity, relevant source and orchestration code, toolchain and runtime
 environment. Include actual relevant working-tree content, not only the Git
 commit or dirty flag; do not make directory locations or timestamps stand in
-for content. Store the fingerprint and its input identities in MLflow. Specify
-canonicalization and the exact input inventory before implementation so that
-unchanged inputs have a stable identity and material changes cannot silently
-reuse a prior run. The fingerprint identifies a logical job, distinct from an
-MLflow attempt ID; it does not promise identical numerical results.
+for content. Store the fingerprint and its input identities in MLflow. The
+inventory and canonical form below give unchanged inputs a stable identity, so
+material changes cannot silently reuse a prior run. The fingerprint identifies
+a logical job, distinct from an MLflow attempt ID; it does not promise
+identical numerical results.
 
 Within the selected tracking store and experiment, an unchanged invocation with
 a successful matching job checks its required artifacts and skips training. A
@@ -1039,8 +1039,9 @@ missing or invalid artifact is an error, not permission to retrain. With no
 successful match, an incomplete, failed or interrupted matching job stops for
 inspection rather than starting automatically. A new fingerprint starts a new
 job; intentionally repeating identical inputs requires an explicit new-attempt
-action. Define deterministic selection if several successful attempts share a
-fingerprint. Never use `--force` or Task freshness to bypass recovery or the
+action. If several successful attempts share a fingerprint, select the one
+with the greatest MLflow `end_time`, breaking ties by the lexicographically
+greatest run ID. Never use `--force` or Task freshness to bypass recovery or the
 source-level evaluation reservation and successful-result guard.
 
 Implementation must verify with small real local checkpoint/MLflow lifecycles:
@@ -1053,6 +1054,74 @@ synthetic inputs; no official test evaluation or full run is needed. Any new
 boundary double or numerical replay criterion requires its own Plan approval.
 Resume execution and its cross-attempt history follow the separate future
 contract below.
+
+Provisional interface names, with exact options decided at each implementing
+Plan gate: `moe-experiments train --new-attempt`, `moe-experiments recover
+publish` for training publication, `moe-experiments recover evaluation` for
+evaluation publication or explicit retry, and the Task variable `NEW_ATTEMPT`.
+
+#### Fingerprint inventory and canonical form (schema version 1)
+
+The fingerprint is the lowercase SHA-256 hex digest of the canonical encoding
+of one JSON object with exactly these keys:
+
+| Key | Content |
+| --- | --- |
+| `schema_version` | Integer `1`. Any change to the inventory or canonical form increments it; digests of different versions never match. |
+| `config` | Validated `ExperimentConfig` as `model_dump(mode="json")` without `name`, which is a label, not an input. Includes seed, model, data, optimization and runtime settings. |
+| `split` | `split_seed`, `train_indices` and `val_indices` of the validated `DataSplit` in persisted order. File path, formatting and timestamps do not participate. |
+| `dataset` | SHA-256 hex digest of the bytes of `cifar-100-python/train`, `test` and `meta` under the data root, keyed by those relative names. |
+| `code` | SHA-256 hex digest of the working-tree bytes of every `*.py` file under `src/moe_experiments/` plus `pyproject.toml`, `uv.lock`, `.python-version` and `Taskfile.yml`, keyed by repository-relative POSIX path. A missing or unreadable file is an error. |
+| `environment` | `python` (`platform.python_version()`), `python_implementation`, `system` and `machine` from `platform`, and the installed versions of the direct runtime dependencies `jaxtyping`, `lightning`, `loguru`, `mlflow`, `pydantic`, `pyyaml`, `torch`, `torchmetrics`, `torchvision` and `typer`. |
+
+Canonical encoding: UTF-8 JSON with object keys sorted at every depth,
+separators `,` and `:` without whitespace, `ensure_ascii=False` and
+`allow_nan=False`. Lists keep their order; booleans and integers are never
+converted to floats; floats use Python's shortest round-trip representation,
+because the validated configuration already normalizes numeric types. Files are
+hashed as raw bytes.
+
+These are not inputs: `config.name`, paths, timestamps, host names, the Git
+commit and dirty flag (still recorded as provenance), tracking store and
+experiment names (they scope matching), MLflow IDs, tests, documentation,
+recipe files themselves (the resolved configuration represents them) and
+generated or ignored files such as `__pycache__`.
+
+Each training attempt stores the run tags `fingerprint` (the digest) and
+`fingerprint_schema_version`, and the complete payload as the artifact
+`fingerprint/inputs.json`, so a mismatch can be attributed to a specific input.
+Matching compares the `fingerprint` tag within the selected experiment only;
+run ID, name and Git provenance do not participate.
+
+#### Run staging and recovery records
+
+The staging workspace for a training attempt is
+`<tracking directory>/staging/<run_id>/`, where the tracking directory is the
+one holding `mlflow.db` and `artifacts/`. An evaluation attempt uses its own
+evaluation run ID beneath the same `staging/` directory.
+
+| Path | Role |
+| --- | --- |
+| `fingerprint.json` | Full fingerprint payload and digest, written before training starts. |
+| `checkpoints/best-<epoch>.ckpt`, `checkpoints/latest-<epoch>.ckpt` | Full checkpoints; `<epoch>` is the zero-padded zero-based epoch index. |
+| `best.json`, `latest.json` | Recovery records, each naming its current checkpoint. Replacing a record is the commit point for that role. |
+| `completion.json` | Written once, after all configured epochs are committed and before publication starts. Publication recovery requires it; it does not prove publication. |
+
+A recovery record is JSON with `schema_version` (`1`), `role` (`best` or
+`latest`), `run_id`, `fingerprint`, `epoch` (the completed epoch's zero-based
+index), `global_step` (completed optimizer updates), `val_accuracy`,
+`checkpoint` (path relative to the staging directory), `checkpoint_sha256` and
+`checkpoint_bytes`. Configuration, exact split and environment are identified
+through `fingerprint` and `fingerprint.json`. `completion.json` holds
+`schema_version`, `run_id`, `fingerprint`, the configured epoch count, the
+selected best epoch and both checkpoint digests.
+
+Commit order for each role: write the new checkpoint under its unique name and
+flush it to disk; verify its digest; write the new record to a temporary file
+in the same directory, flush it and atomically replace the old record; remove
+the superseded checkpoint only afterwards. A crash before the replacement leaves
+the previous record and checkpoint intact. A checkpoint file that no record
+names is never evidence of a committed point.
 
 ### Future interrupted-training resume
 

@@ -826,9 +826,41 @@ continues an interrupted attempt toward its original budget in a linked MLflow
 attempt. It does not extend successfully completed runs. Resume depends on the
 storage contract and is not currently implemented.
 
-Candidate implementation concepts are fingerprinting, persistent staging and
-checkpoint state, verified MLflow publication/recovery, evaluation-result
-recovery, Task integration, epoch-boundary restoration and cross-attempt history.
-Split and order these into small numbered steps at future Plan gates, including
-their intermediate compatibility boundaries; this roadmap does not approve their
-code, interfaces, tests or execution.
+Resume steps are scheduled only after this storage contract is implemented.
+Each step below raises its listed open decisions at its own Plan gate; this
+roadmap does not approve their code, interfaces, tests or execution.
+
+- [ ] **S12.1** Storage contracts (documentation only).
+  - Number these steps; specify the fingerprint inventory, canonical form and
+    attempt selection, the staging layout, recovery records and provisional
+    command names in the specification.
+- [ ] **S12.2** Fingerprint computation from explicit config, split, data root
+  and repository inputs, following the S12.1 payload.
+  - Open: module and function interface; error behavior for unreadable inputs.
+- [ ] **S12.3** Staging and epoch-boundary checkpoints (depends on S12.2).
+  - Crash-safe best/latest commits with recovery records, and full latest state
+    including model, optimizer, scheduler, callbacks, soft temperature and
+    random/loader/augmentation state.
+  - Open: how generator state is captured; whether Lightning's
+    `ModelCheckpoint` is kept for best selection; flushing mechanics.
+- [ ] **S12.4** Verified publication and recovery (depends on S12.3).
+  - Publish both checkpoints and metadata, verify integrity against staging,
+    record success only afterwards, clean successful staging and recover an
+    incomplete publication without retraining.
+  - Open: MLflow artifact layout; status/tag vocabulary for partial publication;
+    recovery command options; proof that training completed.
+- [ ] **S12.5** Training integration and Task freshness (depends on S12.2,
+  S12.4).
+  - Replace `--checkpoint`/`models/` outputs with staging, and match jobs by
+    fingerprint: skip a verified success, stop for inspection, or start a new job.
+  - Open: how the tracking directory is supplied; `--new-attempt` options and
+    whether it may override an incomplete or unpublished match; skip output.
+- [ ] **S12.6** Evaluation storage and recovery (depends on S12.4).
+  - Source download from MLflow, reservation and linked per-attempt records,
+    staged results payload, publication recovery and explicit full-test retry;
+    Task evaluation freshness replaced.
+  - Open: evaluation-attempt record format; retry command options; evaluation
+    artifact layout.
+- [ ] **S12.7** Convert the storage contract and README from future to
+  implemented behavior and remove the obsolete local-output rules (documentation
+  only; depends on S12.1-S12.6).
