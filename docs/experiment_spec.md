@@ -1125,11 +1125,14 @@ Trainer settings against the corresponding values in `fingerprint.json`'s
 configuration: device, precision, logging cadence, epoch budget, train and
 validation batch limits, gradient accumulation and clipping threshold. It also
 requires the fixed norm-clipping policy, a single supported CPU, MPS or CUDA
-device, per-epoch validation and an update-indexed scheduler boundary. A null
-batch limit maps to Lightning's full-loader setting (`1.0`); an integer cap
-(including `1`) remains a batch count and must not be treated as the float
-fraction `1.0`. Reject mismatches rather than storing a recovery record under a
-fingerprint that identifies different inspectable Trainer settings.
+device, per-epoch validation and an update-indexed scheduler boundary. Every
+listed configuration field must be present and have its schema-valid type and
+domain; only the train and validation batch limits may be null. A missing limit
+is not equivalent to explicit null. A null batch limit maps to Lightning's
+full-loader setting (`1.0`); an integer cap (including `1`) remains a batch
+count and must not be treated as the float fraction `1.0`. Reject missing,
+invalid or mismatched settings rather than storing a recovery record under a
+fingerprint that does not identify the effective Trainer.
 
 This is a partial consistency check, not full fingerprint verification. It does
 not establish that the model, optimizer parameters, data module, persisted split,
