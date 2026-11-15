@@ -159,8 +159,10 @@ class EpochBoundaryCheckpoint(Checkpoint):
 
     def _validate_trainer(self, *, trainer: Trainer) -> None:
         interval = getattr(trainer, "val_check_interval", None)
+        device = trainer.strategy.root_device.type
         if (
             trainer.world_size != 1
+            or device not in {"cpu", "mps", "cuda"}
             or trainer.max_steps != -1
             or trainer.check_val_every_n_epoch != 1
             or not isinstance(interval, float)
@@ -169,9 +171,83 @@ class EpochBoundaryCheckpoint(Checkpoint):
             or trainer.limit_val_batches == 0
         ):
             raise ValueError(
-                "Staging requires one complete validation per training epoch "
-                "on a single device"
+                "Staging requires one supported device and one complete "
+                "validation per training epoch"
             )
+        self._validate_fingerprinted_settings(trainer=trainer)
+
+    def _validate_fingerprinted_settings(self, *, trainer: Trainer) -> None:
+        configuration = self.fingerprint.payload.get("config")
+        if not isinstance(configuration, dict):
+            raise ValueError("Fingerprint payload lacks its configuration")
+        runtime = configuration.get("runtime")
+        optimization = configuration.get("optim")
+        if not isinstance(runtime, dict) or not isinstance(optimization, dict):
+            raise ValueError(
+                "Fingerprint configuration lacks Trainer settings"
+            )
+
+        configured_device = runtime.get("device")
+        if not isinstance(configured_device, str) or configured_device not in {
+            "cpu",
+            "mps",
+            "cuda",
+        }:
+            raise ValueError("Fingerprint config has an unsupported device")
+        train_limit = self._configured_batch_limit(
+            value=runtime.get("limit_train_batches"),
+            name="limit_train_batches",
+        )
+        val_limit = self._configured_batch_limit(
+            value=runtime.get("limit_val_batches"),
+            name="limit_val_batches",
+        )
+        expected: dict[str, object] = {
+            "device": configured_device,
+            "precision": runtime.get("precision"),
+            "log_every_n_steps": runtime.get("log_every_n_steps"),
+            "max_epochs": optimization.get("epochs"),
+            "limit_train_batches": train_limit,
+            "limit_val_batches": val_limit,
+            "accumulate_grad_batches": optimization.get(
+                "accumulate_grad_batches"
+            ),
+            "gradient_clip_val": optimization.get("gradient_clip_val"),
+            "gradient_clip_algorithm": "norm",
+        }
+        clip_algorithm = trainer.gradient_clip_algorithm
+        actual: dict[str, object] = {
+            "device": trainer.strategy.root_device.type,
+            "precision": trainer.precision,
+            "log_every_n_steps": getattr(trainer, "log_every_n_steps", None),
+            "max_epochs": trainer.max_epochs,
+            "limit_train_batches": trainer.limit_train_batches,
+            "limit_val_batches": trainer.limit_val_batches,
+            "accumulate_grad_batches": trainer.accumulate_grad_batches,
+            "gradient_clip_val": trainer.gradient_clip_val,
+            "gradient_clip_algorithm": getattr(
+                clip_algorithm, "value", clip_algorithm
+            ),
+        }
+        for name, expected_value in expected.items():
+            actual_value = actual[name]
+            if (
+                type(actual_value) is not type(expected_value)
+                or actual_value != expected_value
+            ):
+                raise ValueError(
+                    f"Trainer {name} does not match fingerprint configuration"
+                )
+
+    @staticmethod
+    def _configured_batch_limit(*, value: object, name: str) -> int | float:
+        if value is None:
+            return 1.0
+        if type(value) is int and value > 0:
+            return value
+        raise ValueError(
+            f"Fingerprint {name} must be null or a positive integer"
+        )
 
     @override
     def on_fit_start(
