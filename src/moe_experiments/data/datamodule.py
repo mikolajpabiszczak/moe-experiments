@@ -1,6 +1,6 @@
 from functools import partial
 from pathlib import Path
-from typing import Literal, override
+from typing import Any, Literal, override
 
 import torch
 from jaxtyping import Float
@@ -108,6 +108,35 @@ class CIFAR100DataModule(LightningDataModule):
             stage: torch.Generator().manual_seed(seed)
             for stage in ("train", "val", "test")
         }
+
+    @override
+    def state_dict(self) -> dict[str, Any]:
+        """Capture the independent loader generators for a checkpoint.
+
+        Returns:
+            Generator state tensors keyed by training, validation and test.
+        """
+        return {
+            "generators": {
+                stage: generator.get_state()
+                for stage, generator in self._generators.items()
+            }
+        }
+
+    @override
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Restore the generator objects already shared with the loaders.
+
+        Args:
+            state_dict: DataModule state captured by `state_dict`.
+
+        Raises:
+            KeyError: If a generator state is missing.
+            RuntimeError: If PyTorch rejects a generator state.
+        """
+        states = state_dict["generators"]
+        for stage, generator in self._generators.items():
+            generator.set_state(states[stage])
 
     @override
     def prepare_data(self) -> None:
