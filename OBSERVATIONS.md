@@ -3206,3 +3206,15 @@ for recipe provenance and baseline-count wording only.
   repository's tree object ID. Dataset, split, resolved configuration and
   environment inputs remain independently represented; ignored files are not
   part of the tree.
+
+### 2026-11-15 · Architecture · Flat fingerprint environment payload
+- **Context:** S12.1 documentation maintenance; no code, training or evaluation.
+- **Observation:** The schema-version-2 `environment` value is a flat JSON
+  object. Platform values and each runtime dependency version use direct keys;
+  dependency keys match the lowercase names in the fingerprint inventory.
+- **Evidence / reasoning:** Direct keys make every environment value explicit
+  without adding a nested wrapper that was not specified in the inventory.
+  This completes the payload shape before any schema-version-2 fingerprint is
+  implemented or produced.
+- **Consequence:** S12.2 must emit this flat environment object. The schema
+  remains version 2; canonical JSON sorting applies to all of its direct keys.

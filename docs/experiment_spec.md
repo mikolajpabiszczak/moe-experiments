@@ -1072,7 +1072,7 @@ of one JSON object with exactly these keys:
 | `split` | `split_seed`, `train_indices` and `val_indices` of the validated `DataSplit` in persisted order. File path, formatting and timestamps do not participate. |
 | `dataset` | SHA-256 hex digest of the bytes of `cifar-100-python/train`, `test` and `meta` under the data root, keyed by those relative names. |
 | `code` | Full Git tree object ID from `git rev-parse HEAD^{tree}` for the explicit repository. Before fingerprinting, require a clean worktree: `git -C <repository> status --porcelain --untracked-files=all` must return no output. Staged, unstaged or untracked non-ignored changes fail explicitly; Git errors propagate. The tree ID covers every tracked repository file, including source, tests, documentation and recipes. |
-| `environment` | `python` (`platform.python_version()`), `python_implementation`, `system` and `machine` from `platform`, and the installed versions of the direct runtime dependencies `jaxtyping`, `lightning`, `loguru`, `mlflow`, `pydantic`, `pyyaml`, `torch`, `torchmetrics`, `torchvision` and `typer`. |
+| `environment` | Flat JSON object with direct keys `python` (`platform.python_version()`), `python_implementation`, `system` and `machine` from `platform`; `jaxtyping`, `lightning`, `loguru`, `mlflow`, `pydantic`, `pyyaml`, `torch`, `torchmetrics`, `torchvision` and `typer` are direct keys mapped to their installed versions. |
 
 Canonical encoding: UTF-8 JSON with object keys sorted at every depth,
 separators `,` and `:` without whitespace, `ensure_ascii=False` and
