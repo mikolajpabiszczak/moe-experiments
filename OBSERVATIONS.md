@@ -3218,3 +3218,42 @@ for recipe provenance and baseline-count wording only.
   implemented or produced.
 - **Consequence:** S12.2 must emit this flat environment object. The schema
   remains version 2; canonical JSON sorting applies to all of its direct keys.
+
+### 2026-11-15 · Architecture · Latest binds a recoverable Best selection
+- **Context:** S12.3 pre-implementation contract clarification; no code, training
+  or evaluation.
+- **Observation:** The future Latest record binds a complete Best recovery-record
+  snapshot for its epoch boundary. The latest full checkpoint preserves the
+  ordered validation-history prefix and corresponding best-selection state.
+  Recovery-record schema remains version 1; fingerprint schema remains version 2.
+- **Evidence / reasoning:** Independent record replacements alone leave a crash
+  window: Best may advance at an improving epoch while Latest still names the
+  previous boundary. Deleting the previous Best then destroys the compatible
+  selection needed by that boundary. Copilot Fusion High's read-only contract
+  review confirmed the ambiguity. An embedded immutable Best snapshot, together
+  with retaining the previous Best checkpoint until Latest commits, preserves
+  the old recovery pair without introducing a third mutable manifest. History
+  also supports checking the earliest maximum rather than trusting a filename.
+- **Consequence:** Commit Best first on improvement, but defer removal of its
+  superseded checkpoint until Latest is durably committed. Recover from Latest's
+  bound Best even if `best.json` is ahead, and require agreement before writing
+  completion. S12.3's implementation, generator capture and flushing mechanics
+  remain subject to a separate Plan gate.
+
+### 2026-11-15 · Architecture · Inherited Best has attempt-local ownership
+- **Context:** Approved extension of the S12.3 documentation clarification;
+  no resume implementation, training or evaluation.
+- **Observation:** Future resume copies the predecessor's selected Best
+  checkpoint bytes unchanged into the new staging workspace and creates a
+  Best record owned by the new attempt. Its source run ID and complete source
+  recovery record remain immutable lineage metadata.
+- **Evidence / reasoning:** The same-run Latest/Best binding would conflict with
+  literally copying a predecessor-owned record into a new attempt. Copilot
+  Fusion High identified this cross-attempt ambiguity. Separate record ownership
+  and checkpoint origin preserve the same-run binding while retaining the
+  selected epoch, update, score, fingerprint and byte identity. Attempt-local
+  copies also support publication without depending on failed-run staging.
+- **Consequence:** New Latest binds the attempt-local Best record. Preserve
+  predecessor records and original checkpoint provenance; exact lineage
+  serialization remains for the future resume Plan gate. This clarification
+  does not enable resume or change either schema version.

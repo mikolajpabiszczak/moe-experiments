@@ -838,8 +838,9 @@ roadmap does not approve their code, interfaces, tests or execution.
   and repository inputs, following the S12.1 payload.
   - Open: module and function interface; error behavior for unreadable inputs.
 - [ ] **S12.3** Staging and epoch-boundary checkpoints (depends on S12.2).
-  - Crash-safe best/latest commits with recovery records, and full latest state
-    including model, optimizer, scheduler, callbacks, soft temperature and
+  - Crash-safe best/latest commits with recovery records, bound best-selection
+    state and committed validation history, and full latest state including
+    model, optimizer, scheduler, callbacks, soft temperature and
     random/loader/augmentation state.
   - Open: how generator state is captured; whether Lightning's
     `ModelCheckpoint` is kept for best selection; flushing mechanics.

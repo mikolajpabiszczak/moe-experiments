@@ -989,9 +989,11 @@ configuration, exact split and other material inputs. Preserve model, optimizer,
 scheduler, callback and relevant soft temperature state, plus the random,
 loader and augmentation state needed to continue from that boundary. Record
 sufficient toolchain and environment provenance to assess compatibility. The
-checkpoint and its recovery record must be mutually consistent; interrupted
-writes must leave a previously committed valid recovery point intact. Do not
-claim exact replay on unsupported or nondeterministic backends.
+checkpoint and its recovery record must be mutually consistent. A valid recovery
+boundary consists of the committed Latest and its bound Best checkpoint and
+selection history, as defined below. Interrupted writes must preserve the
+previous valid boundary, even if the independent Best record advances first.
+Do not claim exact replay on unsupported or nondeterministic backends.
 
 After training completes, publish **both** best and latest full checkpoints
 and required selection/recovery metadata as MLflow artifacts. Verify artifact
@@ -1106,24 +1108,57 @@ evaluation run ID beneath the same `staging/` directory.
 | --- | --- |
 | `fingerprint.json` | Full fingerprint payload and digest, written before training starts. |
 | `checkpoints/best-<epoch>.ckpt`, `checkpoints/latest-<epoch>.ckpt` | Full checkpoints; `<epoch>` is the zero-padded zero-based epoch index. |
-| `best.json`, `latest.json` | Recovery records, each naming its current checkpoint. Replacing a record is the commit point for that role. |
-| `completion.json` | Written once, after all configured epochs are committed and before publication starts. Publication recovery requires it; it does not prove publication. |
+| `best.json`, `latest.json` | Recovery records, each naming its current checkpoint. Replacing a record commits that role; durable replacement of `latest.json` commits the recoverable epoch boundary, including its bound Best. |
+| `completion.json` | Written once, after all configured epochs are committed and Best agrees with Latest's bound Best, before publication starts. Publication recovery requires it; it does not prove publication. |
 
-A recovery record is JSON with `schema_version` (`1`), `role` (`best` or
+Both recovery records are JSON with `schema_version` (`1`), `role` (`best` or
 `latest`), `run_id`, `fingerprint`, `epoch` (the completed epoch's zero-based
 index), `global_step` (completed optimizer updates), `val_accuracy`,
 `checkpoint` (path relative to the staging directory), `checkpoint_sha256` and
 `checkpoint_bytes`. Configuration, exact split and environment are identified
-through `fingerprint` and `fingerprint.json`. `completion.json` holds
-`schema_version`, `run_id`, `fingerprint`, the configured epoch count, the
-selected best epoch and both checkpoint digests.
+through `fingerprint` and `fingerprint.json`. A record's `run_id` identifies its
+owning attempt, not necessarily the attempt that produced its checkpoint bytes;
+inherited Best checkpoint origin is preserved separately as lineage metadata.
 
-Commit order for each role: write the new checkpoint under its unique name and
-flush it to disk; verify its digest; write the new record to a temporary file
-in the same directory, flush it and atomically replace the old record; remove
-the superseded checkpoint only afterwards. A crash before the replacement leaves
-the previous record and checkpoint intact. A checkpoint file that no record
-names is never evidence of a committed point.
+Only `latest.json` additionally contains `best`: a complete, immutable snapshot
+of the Best recovery record applicable at Latest's boundary, including its
+checkpoint path, digest, size, epoch, update and score. It is not a reference to
+the mutable `best.json` file. The snapshot has role `best`, the same `run_id`
+and `fingerprint` as Latest, and an epoch no later than Latest's epoch.
+
+The latest full checkpoint's callback state preserves the ordered logical
+validation-history prefix through its epoch, with `epoch`, `global_step` and
+`val_accuracy` for each point, and the corresponding best-selection state.
+Require one point per completed epoch, increasing epochs and update counts,
+and agreement with Latest's epoch, update and score. Its earliest maximum must
+match the bound Best record's epoch, update and score. The latest checkpoint's
+digest protects this history alongside the model and recovery state. Future
+resume reconstructs the cross-attempt prefix under the separate contract below;
+metrics from work beyond a committed boundary remain historical, not eligible
+selection points.
+
+For each role, write the new checkpoint under its unique name and flush it to
+disk; verify its digest; write the new record to a temporary file in the same
+directory, flush it and atomically replace the old record. At an improving
+epoch, commit Best first but retain its superseded checkpoint. Then write and
+verify Latest with the updated history and best-selection state, and durably
+replace `latest.json` with its exact Best snapshot. Without an improvement,
+Latest binds the unchanged Best record. Only after Latest is durably committed
+may superseded checkpoints no longer needed by the committed boundary be
+removed; never remove a checkpoint named by Latest or its bound Best.
+
+A crash before Latest commits leaves the previous Latest record, its full
+checkpoint and its bound Best checkpoint valid. Recovery uses that bound Best
+even if `best.json` is ahead; the ahead Best does not make its epoch committed
+or eligible for the recovered trajectory. A checkpoint file named by neither
+a committed role record nor Latest's embedded Best record is never evidence
+of a committed point.
+
+`completion.json` holds `schema_version`, `run_id`, `fingerprint`, the configured
+epoch count, the selected best epoch and both checkpoint digests. Before writing
+it, verify that every configured epoch is committed and `best.json` agrees with
+Latest's bound Best snapshot. Completion uses those verified checkpoint
+identities and does not establish successful publication.
 
 ### Future interrupted-training resume
 
@@ -1162,12 +1197,23 @@ implementation.
 Create a new MLflow training attempt linked to its immediate predecessor and
 logical job. Preserve the predecessor's status, metrics, artifacts and retained
 staging; never erase failed work or turn the predecessor into a successful run.
-Use a separate new staging workspace, with the verified recovery state and the
-best-selection state from the committed boundary. Preserve earlier attempt
-lineage across multiple interruptions. A new failure retains the new staging
-indefinitely; a successful attempt follows the storage contract's verified
-publication and cleanup rules. The owner alone decides whether to discard each
-incomplete attempt's retained staging.
+Use a separate new staging workspace, with the verified recovery state and
+best-selection history established from the predecessor's committed Latest and
+its bound Best, not an ahead `best.json`. Copy that selected Best checkpoint
+without changing its bytes into the new workspace and create an attempt-local
+Best recovery record. Only its owning `run_id` and staging-relative checkpoint
+path change; preserve the selected epoch, update, score, fingerprint, digest and
+size. New Latest records bind this attempt-local Best record, so both records
+belong to the new attempt even when its selected checkpoint originated earlier.
+
+Preserve the predecessor run ID and complete source Best recovery record as
+immutable lineage metadata; do not rewrite the copied checkpoint's original
+provenance or modify the predecessor's records. Retain earlier attempt lineage
+across multiple interruptions. Exact lineage serialization is decided before
+resume implementation. A new failure retains the new staging indefinitely; a
+successful attempt follows the storage contract's verified publication and
+cleanup rules. The owner alone decides whether to discard each incomplete
+attempt's retained staging.
 
 Restore the full epoch-boundary state: model parameters and buffers, optimizer,
 learning-rate scheduler, progress and callback state, and soft-routing
