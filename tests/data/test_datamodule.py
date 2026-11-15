@@ -1,6 +1,7 @@
 import json
 import shutil
 from collections.abc import Callable, Sized
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -415,6 +416,74 @@ def test_seed_67_replays_augmented_batches_across_epochs(
     assert not torch.equal(
         input=replays[0][0][0][0], other=replays[0][1][0][0]
     )
+
+
+@pytest.mark.parametrize(argnames="num_workers", argvalues=[0, 1])
+def test_loader_state_restores_next_augmented_batches(
+    make_module: Callable[..., CIFAR100DataModule], num_workers: int
+) -> None:
+    # Regression: reseeding loses the loader generators' advancing epoch state.
+    data = DataConfig(
+        train_size=6,
+        val_size=49994,
+        batch_size=2,
+        num_workers=num_workers,
+        autoaugment=True,
+    )
+    torch.manual_seed(seed=67)
+    reference = make_module(data=data, seed=67)
+    reference.setup(stage="fit")
+    reference.setup(stage="test")
+    for loader in (
+        reference.train_dataloader(),
+        reference.val_dataloader(),
+        reference.test_dataloader(),
+    ):
+        next(iter(loader))
+
+    saved = deepcopy(x=reference.state_dict())
+    assert saved, "Loader generator states must be saved"
+    restored = make_module(data=data, seed=8)
+    restored.setup(stage="fit")
+    restored.setup(stage="test")
+    restored.load_state_dict(state_dict=saved)
+    for expected_loader, actual_loader in zip(
+        (
+            reference.train_dataloader(),
+            reference.val_dataloader(),
+            reference.test_dataloader(),
+        ),
+        (
+            restored.train_dataloader(),
+            restored.val_dataloader(),
+            restored.test_dataloader(),
+        ),
+        strict=True,
+    ):
+        assert expected_loader.generator is not None
+        assert actual_loader.generator is not None
+        torch.testing.assert_close(
+            actual=actual_loader.generator.get_state(),
+            expected=expected_loader.generator.get_state(),
+            rtol=0.0,
+            atol=0.0,
+        )
+
+    global_state = torch.get_rng_state()
+    expected_batches = list(reference.train_dataloader())
+    torch.set_rng_state(new_state=global_state)
+    actual_batches = list(restored.train_dataloader())
+    assert len(actual_batches) == len(expected_batches)
+    for actual, expected in zip(actual_batches, expected_batches, strict=True):
+        for actual_tensor, expected_tensor in zip(
+            actual, expected, strict=True
+        ):
+            torch.testing.assert_close(
+                actual=actual_tensor,
+                expected=expected_tensor,
+                rtol=0.0,
+                atol=0.0,
+            )
 
 
 def test_autoaugment_changes_training_but_not_validation_or_test(
