@@ -3309,3 +3309,29 @@ for recipe provenance and baseline-count wording only.
   state using a short local synthetic fit.
 - **Consequence:** This does not verify interrupted-training replay or exact MPS
   MoE behavior. CUDA and the other MPS staging cases remain unexecuted.
+
+### 2026-11-15 · Implementation · Staging preflight and consistency limits
+- **Context:** S12.3 follow-up; implementation commit `09205ab` and separately
+  approved staging-test corrections; no full training run.
+- **Observation:** Staging now rejects unsupported active devices and compares
+  the effective Trainer's device, precision, logging cadence, epoch budget,
+  batch limits, accumulation and clipping settings with the corresponding
+  fingerprint configuration. Integer batch caps remain distinct from float
+  fractions. The check is intentionally partial; S12.5 must bind the model,
+  optimizer parameters, data, split, dataset, repository and environment.
+- **Evidence / reasoning:** Independent review found that an unsupported device
+  could otherwise omit accelerator RNG state and that the staging integration
+  fixture fingerprinted gradient clipping at 1.0 while Lightning's Trainer had
+  clipping disabled. The fixture now sources Trainer settings from the same
+  ExperimentConfig; the production entrypoint already passed its configured
+  clipping settings. A separate test correction uses `.to(device="meta")` so
+  Lightning's module-device metadata reaches the unsupported-device branch.
+  The preflight tests, related CPU tests and selected dense MPS staging test
+  passed. The meta device is a test sentinel, not unsupported accelerator
+  hardware.
+- **Consequence:** S12.3 remains standalone; the existing CLI, publication and
+  resume flows are unchanged. Lightning saves the checkpoint inside
+  `on_train_epoch_end` before its fit-loop completed-epoch counter advances, so
+  restore semantics remain a resume requirement. Controlled checkpoint-path
+  failures do not exercise record-replacement or cleanup failures, and these
+  tests do not establish physical power-loss durability.
