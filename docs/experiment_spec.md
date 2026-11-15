@@ -1120,6 +1120,23 @@ through `fingerprint` and `fingerprint.json`. A record's `run_id` identifies its
 owning attempt, not necessarily the attempt that produced its checkpoint bytes;
 inherited Best checkpoint origin is preserved separately as lineage metadata.
 
+Before committing recovery records, S12.3 staging validates the effective
+Trainer settings against the corresponding values in `fingerprint.json`'s
+configuration: device, precision, logging cadence, epoch budget, train and
+validation batch limits, gradient accumulation and clipping threshold. It also
+requires the fixed norm-clipping policy, a single supported CPU, MPS or CUDA
+device, per-epoch validation and an update-indexed scheduler boundary. A null
+batch limit maps to Lightning's full-loader setting (`1.0`); an integer cap
+(including `1`) remains a batch count and must not be treated as the float
+fraction `1.0`. Reject mismatches rather than storing a recovery record under a
+fingerprint that identifies different inspectable Trainer settings.
+
+This is a partial consistency check, not full fingerprint verification. It does
+not establish that the model, optimizer parameters, data module, persisted split,
+dataset bytes, repository tree or runtime environment match the fingerprint.
+S12.5 must construct the fingerprint and training components from the same
+validated configuration and establish those remaining identities.
+
 Only `latest.json` additionally contains `best`: a complete, immutable snapshot
 of the Best recovery record applicable at Latest's boundary, including its
 checkpoint path, digest, size, epoch, update and score. It is not a reference to
