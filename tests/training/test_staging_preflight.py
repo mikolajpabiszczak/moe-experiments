@@ -1,0 +1,285 @@
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+from typing import Literal
+
+import pytest
+import torch
+from lightning.pytorch import LightningModule, Trainer
+from torch.nn import Linear
+
+from moe_experiments.config.data import DataConfig
+from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.data.split import create_split
+from moe_experiments.training.fingerprint import (
+    FingerprintResult,
+    JsonValue,
+    _canonical_json_bytes,
+)
+from moe_experiments.training.staging import EpochBoundaryCheckpoint
+from tests.training.conftest import device_advisories
+
+
+@dataclass(frozen=True)
+class TrainerSettings:
+    accelerator: str
+    max_epochs: int
+    limit_train_batches: int | float
+    limit_val_batches: int | float
+    precision: Literal["32-true", "64-true"]
+    accumulate_grad_batches: int
+    gradient_clip_val: float | None
+    gradient_clip_algorithm: Literal["norm", "value"] | None
+    log_every_n_steps: int
+
+
+class LinearModule(LightningModule):
+    def __init__(self, *, device: str = "cpu") -> None:
+        super().__init__()
+        self.layer = Linear(in_features=1, out_features=1, device=device)
+
+
+def make_fingerprint(
+    *,
+    device: Literal["cpu", "mps", "cuda"] = "cpu",
+    limit_train_batches: int | None = 2,
+    limit_val_batches: int | None = 2,
+) -> tuple[ExperimentConfig, FingerprintResult]:
+    data = DataConfig(train_size=6, val_size=49994, batch_size=2)
+    config = ExperimentConfig.model_validate(
+        obj={
+            "name": "staging-preflight",
+            "seed": 67,
+            "model": {
+                "patch_size": 16,
+                "d_model": 8,
+                "num_layers": 1,
+                "num_heads": 2,
+                "ffn_hidden_dim": 16,
+            },
+            "data": data.model_dump(mode="json"),
+            "optim": {"epochs": 3, "warmup_epochs": 1},
+            "runtime": {
+                "device": device,
+                "precision": "32-true",
+                "log_every_n_steps": 1,
+                "limit_train_batches": limit_train_batches,
+                "limit_val_batches": limit_val_batches,
+            },
+        }
+    )
+    split = create_split(
+        train_size=data.train_size,
+        val_size=data.val_size,
+        split_seed=data.split_seed,
+    )
+    payload: dict[str, JsonValue] = {
+        "schema_version": 2,
+        "config": config.model_dump(mode="json", exclude={"name"}),
+        "split": split.model_dump(mode="json"),
+        "dataset": {
+            "cifar-100-python/train": "0" * 64,
+            "cifar-100-python/test": "1" * 64,
+            "cifar-100-python/meta": "2" * 64,
+        },
+        "code": "a" * 40,
+        "environment": {
+            "python": "test",
+            "python_implementation": "test",
+            "system": "test",
+            "machine": "test",
+        },
+    }
+    digest = sha256(_canonical_json_bytes(payload=payload)).hexdigest()
+    return config, FingerprintResult(digest=digest, payload=payload)
+
+
+def settings_from_config(
+    *, config: ExperimentConfig, accelerator: str = "cpu"
+) -> TrainerSettings:
+    train_batches = config.runtime.limit_train_batches
+    val_batches = config.runtime.limit_val_batches
+    return TrainerSettings(
+        accelerator=accelerator,
+        max_epochs=config.optim.epochs,
+        limit_train_batches=(1.0 if train_batches is None else train_batches),
+        limit_val_batches=(1.0 if val_batches is None else val_batches),
+        precision=config.runtime.precision,
+        accumulate_grad_batches=config.optim.accumulate_grad_batches,
+        gradient_clip_val=config.optim.gradient_clip_val,
+        gradient_clip_algorithm="norm",
+        log_every_n_steps=config.runtime.log_every_n_steps,
+    )
+
+
+def make_trainer(*, settings: TrainerSettings) -> Trainer:
+    with device_advisories(device=torch.device("cpu")):
+        return Trainer(
+            accelerator=settings.accelerator,
+            devices=1,
+            max_epochs=settings.max_epochs,
+            limit_train_batches=settings.limit_train_batches,
+            limit_val_batches=settings.limit_val_batches,
+            precision=settings.precision,
+            accumulate_grad_batches=settings.accumulate_grad_batches,
+            gradient_clip_val=settings.gradient_clip_val,
+            gradient_clip_algorithm=settings.gradient_clip_algorithm,
+            log_every_n_steps=settings.log_every_n_steps,
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+
+
+def invoke_setup(
+    *,
+    tmp_path: Path,
+    fingerprint: FingerprintResult,
+    trainer: Trainer,
+) -> None:
+    tracking_directory = tmp_path / "tracking"
+    tracking_directory.mkdir()
+    callback = EpochBoundaryCheckpoint(
+        tracking_directory=tracking_directory,
+        run_id="preflight",
+        fingerprint=fingerprint,
+    )
+    callback.setup(
+        trainer=trainer,
+        pl_module=LinearModule(),
+        stage="fit",
+    )
+
+
+@pytest.mark.parametrize(
+    argnames="mismatch",
+    argvalues=[
+        "device",
+        "epochs",
+        "train_limit",
+        "val_limit",
+        "precision",
+        "accumulation",
+        "clip_threshold",
+        "clip_disabled",
+        "clip_algorithm",
+        "logging_cadence",
+    ],
+)
+def test_setup_rejects_trainer_fingerprint_mismatches(
+    tmp_path: Path, mismatch: str
+) -> None:
+    # Regression: do not claim a different execution setup.
+    config, fingerprint = make_fingerprint(
+        device="mps" if mismatch == "device" else "cpu"
+    )
+    settings = settings_from_config(config=config, accelerator="cpu")
+    if mismatch == "epochs":
+        settings = replace(settings, max_epochs=settings.max_epochs + 1)
+    elif mismatch == "train_limit":
+        settings = replace(settings, limit_train_batches=1)
+    elif mismatch == "val_limit":
+        settings = replace(settings, limit_val_batches=1)
+    elif mismatch == "precision":
+        settings = replace(settings, precision="64-true")
+    elif mismatch == "accumulation":
+        settings = replace(settings, accumulate_grad_batches=2)
+    elif mismatch == "clip_threshold":
+        settings = replace(settings, gradient_clip_val=0.5)
+    elif mismatch == "clip_disabled":
+        settings = replace(settings, gradient_clip_val=None)
+    elif mismatch == "clip_algorithm":
+        settings = replace(settings, gradient_clip_algorithm="value")
+    elif mismatch == "logging_cadence":
+        settings = replace(settings, log_every_n_steps=2)
+
+    with pytest.raises(expected_exception=ValueError, match="fingerprint"):
+        invoke_setup(
+            tmp_path=tmp_path,
+            fingerprint=fingerprint,
+            trainer=make_trainer(settings=settings),
+        )
+
+
+@pytest.mark.parametrize(
+    argnames=("field", "configured_cap"),
+    argvalues=[
+        ("limit_train_batches", None),
+        ("limit_train_batches", 1),
+        ("limit_val_batches", None),
+        ("limit_val_batches", 1),
+    ],
+)
+def test_setup_accepts_matching_full_loader_and_integer_caps(
+    tmp_path: Path,
+    field: Literal["limit_train_batches", "limit_val_batches"],
+    configured_cap: int | None,
+) -> None:
+    # Regression: full-loader and one-batch limits are distinct.
+    train_cap = configured_cap if field == "limit_train_batches" else 2
+    val_cap = configured_cap if field == "limit_val_batches" else 2
+    config, fingerprint = make_fingerprint(
+        limit_train_batches=train_cap,
+        limit_val_batches=val_cap,
+    )
+    invoke_setup(
+        tmp_path=tmp_path,
+        fingerprint=fingerprint,
+        trainer=make_trainer(settings=settings_from_config(config=config)),
+    )
+
+
+@pytest.mark.parametrize(
+    argnames=("field", "configured_cap", "trainer_cap"),
+    argvalues=[
+        ("limit_train_batches", None, 1),
+        ("limit_train_batches", 1, 1.0),
+        ("limit_train_batches", 2, 0.5),
+        ("limit_val_batches", None, 1),
+        ("limit_val_batches", 1, 1.0),
+        ("limit_val_batches", 2, 0.5),
+    ],
+)
+def test_setup_rejects_batch_limit_type_and_value_mismatches(
+    tmp_path: Path,
+    field: Literal["limit_train_batches", "limit_val_batches"],
+    configured_cap: int | None,
+    trainer_cap: int | float,
+) -> None:
+    # Regression: integer and float batch limits have different meanings.
+    train_cap = configured_cap if field == "limit_train_batches" else 2
+    val_cap = configured_cap if field == "limit_val_batches" else 2
+    config, fingerprint = make_fingerprint(
+        limit_train_batches=train_cap,
+        limit_val_batches=val_cap,
+    )
+    settings = settings_from_config(config=config)
+    if field == "limit_train_batches":
+        settings = replace(settings, limit_train_batches=trainer_cap)
+    else:
+        settings = replace(settings, limit_val_batches=trainer_cap)
+
+    with pytest.raises(expected_exception=ValueError, match="fingerprint"):
+        invoke_setup(
+            tmp_path=tmp_path,
+            fingerprint=fingerprint,
+            trainer=make_trainer(settings=settings),
+        )
+
+
+def test_fit_start_rejects_unsupported_active_device() -> None:
+    # Regression: do not save CPU-only state for an unsupported device.
+    config, fingerprint = make_fingerprint()
+    callback = EpochBoundaryCheckpoint(
+        tracking_directory=Path("unused"),
+        run_id="preflight",
+        fingerprint=fingerprint,
+    )
+    trainer = make_trainer(settings=settings_from_config(config=config))
+    module = LinearModule(device="meta")
+
+    with pytest.raises(
+        expected_exception=ValueError, match="Unsupported device"
+    ):
+        callback.on_fit_start(trainer=trainer, pl_module=module)
