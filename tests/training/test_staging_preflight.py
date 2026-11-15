@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -23,7 +24,7 @@ from tests.training.conftest import device_advisories
 @dataclass(frozen=True)
 class TrainerSettings:
     accelerator: str
-    max_epochs: int
+    max_epochs: int | None
     limit_train_batches: int | float
     limit_val_batches: int | float
     precision: Literal["32-true", "64-true"]
@@ -92,6 +93,27 @@ def make_fingerprint(
     }
     digest = sha256(_canonical_json_bytes(payload=payload)).hexdigest()
     return config, FingerprintResult(digest=digest, payload=payload)
+
+
+def change_config_setting(
+    *,
+    fingerprint: FingerprintResult,
+    section: Literal["optim", "runtime"],
+    setting: str,
+    value: JsonValue,
+    remove: bool,
+) -> FingerprintResult:
+    payload = deepcopy(fingerprint.payload)
+    config = payload["config"]
+    assert isinstance(config, dict)
+    values = config[section]
+    assert isinstance(values, dict)
+    if remove:
+        del values[setting]
+    else:
+        values[setting] = value
+    digest = sha256(_canonical_json_bytes(payload=payload)).hexdigest()
+    return FingerprintResult(digest=digest, payload=payload)
 
 
 def settings_from_config(
@@ -176,6 +198,7 @@ def test_setup_rejects_trainer_fingerprint_mismatches(
     )
     settings = settings_from_config(config=config, accelerator="cpu")
     if mismatch == "epochs":
+        assert settings.max_epochs is not None
         settings = replace(settings, max_epochs=settings.max_epochs + 1)
     elif mismatch == "train_limit":
         settings = replace(settings, limit_train_batches=1)
@@ -261,6 +284,112 @@ def test_setup_rejects_batch_limit_type_and_value_mismatches(
         settings = replace(settings, limit_val_batches=trainer_cap)
 
     with pytest.raises(expected_exception=ValueError, match="fingerprint"):
+        invoke_setup(
+            tmp_path=tmp_path,
+            fingerprint=fingerprint,
+            trainer=make_trainer(settings=settings),
+        )
+
+
+@pytest.mark.parametrize(
+    argnames=("section", "setting"),
+    argvalues=[
+        ("optim", "epochs"),
+        ("optim", "gradient_clip_val"),
+        ("runtime", "limit_train_batches"),
+        ("runtime", "limit_val_batches"),
+    ],
+)
+def test_setup_rejects_missing_trainer_fingerprint_fields(
+    tmp_path: Path,
+    section: Literal["optim", "runtime"],
+    setting: str,
+) -> None:
+    # Regression: a missing key must not inherit a matching Trainer default.
+    config, fingerprint = make_fingerprint()
+    fingerprint = change_config_setting(
+        fingerprint=fingerprint,
+        section=section,
+        setting=setting,
+        value=None,
+        remove=True,
+    )
+    settings = settings_from_config(config=config)
+    if setting == "epochs":
+        settings = replace(settings, max_epochs=None)
+    elif setting == "gradient_clip_val":
+        settings = replace(settings, gradient_clip_val=None)
+    elif setting == "limit_train_batches":
+        settings = replace(settings, limit_train_batches=1.0)
+    else:
+        settings = replace(settings, limit_val_batches=1.0)
+
+    with pytest.raises(expected_exception=ValueError, match="missing"):
+        invoke_setup(
+            tmp_path=tmp_path,
+            fingerprint=fingerprint,
+            trainer=make_trainer(settings=settings),
+        )
+
+
+@pytest.mark.parametrize(
+    argnames="setting", argvalues=["epochs", "gradient_clip_val"]
+)
+def test_setup_rejects_null_required_trainer_settings(
+    tmp_path: Path, setting: str
+) -> None:
+    # Regression: explicit null is valid only for the two batch-limit fields.
+    config, fingerprint = make_fingerprint()
+    fingerprint = change_config_setting(
+        fingerprint=fingerprint,
+        section="optim",
+        setting=setting,
+        value=None,
+        remove=False,
+    )
+    settings = settings_from_config(config=config)
+    if setting == "epochs":
+        settings = replace(settings, max_epochs=None)
+    else:
+        settings = replace(settings, gradient_clip_val=None)
+
+    with pytest.raises(expected_exception=ValueError, match="invalid"):
+        invoke_setup(
+            tmp_path=tmp_path,
+            fingerprint=fingerprint,
+            trainer=make_trainer(settings=settings),
+        )
+
+
+@pytest.mark.parametrize(
+    argnames=("section", "setting", "value"),
+    argvalues=[
+        ("runtime", "precision", "64-true"),
+        ("runtime", "log_every_n_steps", 0),
+    ],
+)
+def test_setup_rejects_schema_invalid_trainer_settings(
+    tmp_path: Path,
+    section: Literal["optim", "runtime"],
+    setting: str,
+    value: JsonValue,
+) -> None:
+    # Regression: matching an invalid setting does not validate its schema.
+    config, fingerprint = make_fingerprint()
+    fingerprint = change_config_setting(
+        fingerprint=fingerprint,
+        section=section,
+        setting=setting,
+        value=value,
+        remove=False,
+    )
+    settings = settings_from_config(config=config)
+    if setting == "precision":
+        settings = replace(settings, precision="64-true")
+    else:
+        settings = replace(settings, log_every_n_steps=0)
+
+    with pytest.raises(expected_exception=ValueError, match="invalid"):
         invoke_setup(
             tmp_path=tmp_path,
             fingerprint=fingerprint,
