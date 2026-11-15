@@ -3190,3 +3190,19 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Later steps implement this inventory as schema version 1; any
   inventory change increments the version. Exact CLI options, MLflow artifact
   layout and generator-state capture are decided at their own Plan gates.
+
+### 2026-11-15 · Architecture · Git-tree fingerprint identity
+- **Context:** S12.1 documentation maintenance; no code, training or evaluation.
+- **Observation:** The approved fingerprint contract now uses the Git tree object
+  ID for code identity and requires a clean worktree before computation. This
+  supersedes the initial schema-version-1 selected-file content inventory;
+  the fingerprint payload is now schema version 2.
+- **Evidence / reasoning:** A tree object identifies the complete committed
+  repository content without depending on commit metadata. Requiring no staged,
+  unstaged or non-ignored untracked changes ensures the executed tracked files
+  match that tree. The trade-off is conservative invalidation: tracked changes
+  to tests, documentation or recipes also produce a new fingerprint.
+- **Consequence:** S12.2 must verify clean Git state and use the explicit
+  repository's tree object ID. Dataset, split, resolved configuration and
+  environment inputs remain independently represented; ignored files are not
+  part of the tree.
