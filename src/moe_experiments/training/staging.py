@@ -12,7 +12,10 @@ import torch
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.callbacks import Checkpoint
 from lightning.pytorch.trainer.states import TrainerFn
+from pydantic import ValidationError
 
+from moe_experiments.config.optimization.optim import OptimConfig
+from moe_experiments.config.runtime import RuntimeConfig
 from moe_experiments.training.fingerprint import FingerprintResult
 
 
@@ -187,32 +190,60 @@ class EpochBoundaryCheckpoint(Checkpoint):
                 "Fingerprint configuration lacks Trainer settings"
             )
 
-        configured_device = runtime.get("device")
-        if not isinstance(configured_device, str) or configured_device not in {
-            "cpu",
-            "mps",
-            "cuda",
-        }:
-            raise ValueError("Fingerprint config has an unsupported device")
-        train_limit = self._configured_batch_limit(
-            value=runtime.get("limit_train_batches"),
-            name="limit_train_batches",
-        )
-        val_limit = self._configured_batch_limit(
-            value=runtime.get("limit_val_batches"),
-            name="limit_val_batches",
-        )
-        expected: dict[str, object] = {
-            "device": configured_device,
-            "precision": runtime.get("precision"),
-            "log_every_n_steps": runtime.get("log_every_n_steps"),
-            "max_epochs": optimization.get("epochs"),
-            "limit_train_batches": train_limit,
-            "limit_val_batches": val_limit,
-            "accumulate_grad_batches": optimization.get(
-                "accumulate_grad_batches"
+        required_fields = {
+            "runtime": (
+                "device",
+                "precision",
+                "log_every_n_steps",
+                "limit_train_batches",
+                "limit_val_batches",
             ),
-            "gradient_clip_val": optimization.get("gradient_clip_val"),
+            "optim": (
+                "epochs",
+                "accumulate_grad_batches",
+                "gradient_clip_val",
+            ),
+        }
+        missing = [
+            f"{section}.{field}"
+            for section, values in (
+                ("runtime", runtime),
+                ("optim", optimization),
+            )
+            for field in required_fields[section]
+            if field not in values
+        ]
+        if missing:
+            raise ValueError(
+                "Fingerprint configuration is missing required Trainer "
+                f"settings: {', '.join(missing)}"
+            )
+
+        try:
+            runtime_config = RuntimeConfig.model_validate(obj=runtime)
+            optim_config = OptimConfig.model_validate(obj=optimization)
+        except ValidationError as error:
+            raise ValueError(
+                "Fingerprint configuration has invalid Trainer settings"
+            ) from error
+
+        expected: dict[str, object] = {
+            "device": runtime_config.device,
+            "precision": runtime_config.precision,
+            "log_every_n_steps": runtime_config.log_every_n_steps,
+            "max_epochs": optim_config.epochs,
+            "limit_train_batches": (
+                1.0
+                if runtime_config.limit_train_batches is None
+                else runtime_config.limit_train_batches
+            ),
+            "limit_val_batches": (
+                1.0
+                if runtime_config.limit_val_batches is None
+                else runtime_config.limit_val_batches
+            ),
+            "accumulate_grad_batches": optim_config.accumulate_grad_batches,
+            "gradient_clip_val": optim_config.gradient_clip_val,
             "gradient_clip_algorithm": "norm",
         }
         clip_algorithm = trainer.gradient_clip_algorithm
@@ -238,16 +269,6 @@ class EpochBoundaryCheckpoint(Checkpoint):
                 raise ValueError(
                     f"Trainer {name} does not match fingerprint configuration"
                 )
-
-    @staticmethod
-    def _configured_batch_limit(*, value: object, name: str) -> int | float:
-        if value is None:
-            return 1.0
-        if type(value) is int and value > 0:
-            return value
-        raise ValueError(
-            f"Fingerprint {name} must be null or a positive integer"
-        )
 
     @override
     def on_fit_start(
