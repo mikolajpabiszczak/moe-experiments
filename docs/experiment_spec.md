@@ -1051,7 +1051,93 @@ artifacts, explicit repeated attempts, evaluation publication without repeated
 inference, and explicit full-test retry after an incomplete evaluation. Tests use
 synthetic inputs; no official test evaluation or full run is needed. Any new
 boundary double or numerical replay criterion requires its own Plan approval.
-Resume execution and its cross-attempt history are a separate future contract.
+Resume execution and its cross-attempt history follow the separate future
+contract below.
+
+### Future interrupted-training resume
+
+This contract depends on the future MLflow-owned storage and recovery contract;
+neither is implemented yet. It applies to an interrupted or failed training
+attempt continuing toward its **original** configured epoch and update budget.
+It does not extend a successfully completed run, change its schedule, perform
+fine-tuning or authorize model selection using test results. A failure after
+training completed but before successful publication uses publication recovery,
+not training resume.
+
+Resume is an explicit action, provisionally exposed as `moe-experiments resume`
+and `task resume RUN_ID=...`; repeated ordinary training commands do not resume
+or retry implicitly. The source is an identified interrupted/failed training
+attempt with a complete, verified epoch-boundary recovery point and compatible
+best checkpoint and selection history. An apparently running attempt after a
+crash must be inspected to establish that no process is still writing before
+resume; concurrent or distributed resume is unsupported. Reject successful
+training runs, evaluation runs, missing/corrupt recovery points and checkpoints
+at or beyond the original completed budget. A failure before the first valid
+recovery point cannot be resumed; starting fresh is a separate explicit action.
+
+Before creating a new attempt or modifying retained files, validate the recovery
+record, checkpoint integrity and original material-input fingerprint against the
+resolved saved configuration, exact ordered split, dataset identity, relevant
+code and toolchain/runtime environment. Paths may differ if the validated inputs
+are identical. Reject mismatches and unsupported restoration explicitly; no
+`--force`, current recipe override or silent fallback changes the experiment.
+The original persisted split remains an external required input. The resume
+interface must identify the source run and provide the paths needed to verify
+that data, tracking and repository inputs match; exact options are decided before
+implementation.
+
+Create a new MLflow training attempt linked to its immediate predecessor and
+logical job. Preserve the predecessor's status, metrics, artifacts and retained
+staging; never erase failed work or turn the predecessor into a successful run.
+Use a separate new staging workspace, with the verified recovery state and the
+best-selection state from the committed boundary. Preserve earlier attempt
+lineage across multiple interruptions. A new failure retains the new staging
+indefinitely; a successful attempt follows the storage contract's verified
+publication and cleanup rules. The owner alone decides whether to discard each
+incomplete attempt's retained staging.
+
+Restore the full epoch-boundary state: model parameters and buffers, optimizer,
+learning-rate scheduler, progress and callback state, and soft-routing
+allocation/temperature state when applicable. Restore all saved random and
+loader/augmentation state required for the next epoch, including independent
+loader generators. The next update, original total-step budget, learning-rate
+and soft-temperature schedules must continue from that checkpoint; do not
+substitute reseeding for restored random state or recompute a different schedule
+as if training had just begun. Redo work after the committed boundary; do not
+claim mid-epoch resume.
+
+Reconstruct one authoritative logical validation history across the committed
+prefix of each attempt and the new continuation. Exclude metrics written after
+a recovery boundary if that work is redone; preserve those original metrics as
+historical records rather than deleting them. Select the maximum validation
+accuracy across the full history, retaining the earliest epoch on ties. A best
+checkpoint from an earlier attempt remains eligible and must be published under
+the successful continuation if it wins. Successful publication includes both
+best and latest full checkpoints, the source/checkpoint identities and enough
+lineage/history evidence to validate the selection without relying on failed
+staging that the owner might later discard. Do not mark the continuation
+successful unless its original budget and complete selection history are
+verified. Final evaluation uses the successful continuation's selected best
+weights and the future evaluation reservation/retry rules above.
+
+Same-stack replay must be verified for supported deterministic configurations:
+compare uninterrupted training with an interrupted epoch-boundary continuation,
+including next-epoch sample/augmentation sequences, optimizer/schedule progress,
+model state, validation selection and tracked history. Restore random state even
+when exact numerical replay is unavailable. Existing backend limits remain:
+MPS MoE indexing is nondeterministic, so do not claim exact MoE replay there or
+silently fall back to another device. Record the actual device/toolchain and
+clearly distinguish verified configurations from unsupported ones. Numerical
+comparison criteria and the exact implementation/test boundaries require their
+own approved Plan before implementation.
+
+Use small real synthetic training, checkpoints and local MLflow integration to
+verify restoration, source preservation, multi-attempt lineage, earlier-best and
+tie selection, discarded post-boundary metrics, fingerprint mismatches,
+corrupt/missing checkpoints and failed resumed attempts. Also verify the
+successful continuation remains evaluable after retained failed staging is
+explicitly discarded. Do not download data, run full training or repeatedly
+evaluate official test data as verification.
 
 ### Deferred alignment work
 

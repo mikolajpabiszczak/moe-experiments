@@ -3152,3 +3152,22 @@ for recipe provenance and baseline-count wording only.
   retry automatically, repeat a successful evaluation or tune on test results.
   The current implemented reservation remains unchanged until the future storage
   contract is implemented.
+
+### 2026-11-15 · Architecture · Resume interrupted training as a linked attempt
+- **Context:** Documentation-only resume contract after the MLflow-owned storage
+  design; no training or test evaluation. Resume remains unimplemented.
+- **Observation:** The owner chose explicit resume of interrupted/failed runs
+  toward the original budget, a new linked MLflow attempt, and same-stack replay
+  verification on supported deterministic configurations. Extending completed
+  runs is outside this contract.
+- **Evidence / reasoning:** Best-validation and latest recovery checkpoints can
+  represent different epochs. A failed attempt can also contain metrics from
+  work after its last valid recovery point; retaining every record as if it were
+  part of the resumed trajectory could corrupt best-checkpoint selection.
+  Current loader generators advance across epochs and require restoration; a
+  fresh seed alone does not recover their previous state.
+- **Consequence:** Reconstruct the committed history across attempts, preserve
+  prior records and staging, and redo uncommitted work. Verify full state and
+  data/augmentation replay where supported; do not promise exact MPS MoE replay.
+  Defining concrete interfaces, checkpoint mechanics and numerical criteria
+  remains subject to future implementation Plan gates.

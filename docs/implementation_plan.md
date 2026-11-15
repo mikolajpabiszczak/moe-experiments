@@ -821,10 +821,14 @@ replaces the current local-output lifecycle only after implementation. It does
 not implement resume or require migration of existing runs. Failed/incomplete
 staging remains until the owner explicitly decides to discard it.
 
+The separate [future resume contract](experiment_spec.md#future-interrupted-training-resume)
+continues an interrupted attempt toward its original budget in a linked MLflow
+attempt. It does not extend successfully completed runs. Resume depends on the
+storage contract and is not currently implemented.
+
 Candidate implementation concepts are fingerprinting, persistent staging and
 checkpoint state, verified MLflow publication/recovery, evaluation-result
-recovery and Task integration. Split and order these into small numbered steps
-at future Plan gates, including their intermediate compatibility boundaries;
-this roadmap does not approve their code, interfaces, tests or execution.
-A separate resume-workflow contract and implementation plan remain to be
-specified.
+recovery, Task integration, epoch-boundary restoration and cross-attempt history.
+Split and order these into small numbered steps at future Plan gates, including
+their intermediate compatibility boundaries; this roadmap does not approve their
+code, interfaces, tests or execution.
