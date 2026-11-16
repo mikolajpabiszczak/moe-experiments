@@ -3586,3 +3586,19 @@ for recipe provenance and baseline-count wording only.
   confirmed the diagnosis, and the owner approved the correction.
 - **Consequence:** When changing a shared test helper, verify every module
   that imports it (`grep` the helper name), not only the edited files.
+
+### 2026-11-16 · Implementation · Orphan evaluation attempts stop evaluation
+- **Context:** S12.6 independent review finding, commits `b34df88`, `71d4b93`
+  and the following fix.
+- **Observation:** `_reserve` creates attempt 1 before setting the source's
+  `evaluation_run_id` reservation. An error or Ctrl-C between those writes
+  leaves a FAILED orphan attempt and an apparently unreserved source.
+  Previously, a rerun created a second attempt 1, after which attempt-chain
+  validation failed permanently for both evaluate and recover.
+- **Evidence / reasoning:** The code-review agent traced the window. A red
+  test that builds the orphan state with the real MLflow client showed
+  evaluate exiting successfully with a new attempt. After the fix, the test
+  passes.
+- **Consequence:** An unreserved source with runs tagged with its
+  `source_run_id` stops before inference, naming the orphans. The owner
+  resolves orphans manually; no automatic adoption or retry exists.
