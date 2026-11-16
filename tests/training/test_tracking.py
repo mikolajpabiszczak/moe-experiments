@@ -9,6 +9,7 @@ from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from typing import Literal, override
+from urllib.parse import quote
 
 import pytest
 import torch
@@ -1159,3 +1160,44 @@ def test_deferred_publication_rejects_another_runs_artifact_directory(
     second_run = second_logger.experiment.get_run(run_id=second_id)
     assert second_run.info.status == "RUNNING"
     assert "storage_protocol" not in second_run.data.tags
+
+
+def test_tracking_uris_preserve_reserved_path_characters(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    # Regression: a URL query character must not redirect SQLite to a sibling.
+    tracking_directory = tmp_path / "tracking?query#fragment"
+    artifact_root = tracking_directory / "artifacts"
+    artifact_root.mkdir(parents=True)
+    database_path = tracking_directory / "mlflow.db"
+    tracking_uri = (
+        f"sqlite:///{quote(string=database_path.as_posix(), safe='/')}"
+    )
+    client = MlflowClient(tracking_uri=tracking_uri)
+    experiment_id = client.create_experiment(
+        name="reserved-path",
+        artifact_location=artifact_root.as_uri(),
+    )
+    run = client.create_run(experiment_id=experiment_id)
+    run_id = run.info.run_id
+    assert database_path.is_file()
+    assert not (tmp_path / "tracking").exists()
+
+    DeferredPublicationMLFlowLogger(
+        tracking_directory=tracking_directory, run_id=run_id
+    )
+    assert client.get_run(run_id=run_id).data.tags["storage_protocol"] == (
+        "staged-v1"
+    )
+
+    tracking_logger = build_mlflow_logger(
+        database_path=database_path,
+        artifact_root=artifact_root,
+        experiment_name="reserved-path",
+        run_name="native-run",
+        repository_path=_REPOSITORY_PATH,
+        resolved_config=resolved_config,
+    )
+    native_run_id = get_run_id(logger=tracking_logger)
+    assert client.get_run(run_id=native_run_id).info.status == "RUNNING"
+    assert not (tmp_path / "tracking").exists()

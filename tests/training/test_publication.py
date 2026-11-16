@@ -96,6 +96,7 @@ def make_publication_case(
         fail_at_fit_end: bool = False,
         interrupt_fit: bool = False,
         attach_interrupt_callback: bool = True,
+        fail_during_prepare: bool = False,
     ) -> PublicationCase:
         case = make_case(
             tmp_path=tmp_path,
@@ -148,6 +149,8 @@ def make_publication_case(
         case.tracking = DeferredPublicationMLFlowLogger(
             tracking_directory=tracking_directory, run_id=run_id
         )
+        if fail_during_prepare:
+            case.data.root = tmp_path / "missing-data"
         validation = FitValidation(correct_epochs=(True, False, False))
         callbacks: list[Callback] = [validation]
         if attach_interrupt_callback:
@@ -198,9 +201,15 @@ def make_publication_case(
                         signalnum=signal.SIGINT, handler=previous_handler
                     )
                 assert exit_info.value.code == 1
+            elif fail_during_prepare:
+                with pytest.raises(
+                    RuntimeError, match="CIFAR-100 files missing or corrupt"
+                ):
+                    trainer.fit(model=case.module, datamodule=case.data)
             else:
                 trainer.fit(model=case.module, datamodule=case.data)
-        assert dataset_boundary.calls == [True, True]
+        expected_dataset_calls = [] if fail_during_prepare else [True, True]
+        assert dataset_boundary.calls == expected_dataset_calls
         assert not cifar_archive.requests
         return PublicationCase(
             staged=case,
@@ -343,6 +352,15 @@ def test_fit_interruption_is_killed_without_optional_callback(
     assert run.info.status == "KILLED"
     assert case.staged.workspace.exists()
     assert not (case.staged.workspace / "completion.json").exists()
+
+
+def test_early_fit_failure_terminates_uninitialized_deferred_run(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: Lightning may finalize before initializing its MLflow logger.
+    case = make_publication_case(fail_during_prepare=True)
+    run = case.client.get_run(run_id=case.run_id)
+    assert run.info.status == "FAILED"
 
 
 def test_publication_verifies_artifacts_before_success_and_cleans_staging(
