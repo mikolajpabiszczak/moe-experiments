@@ -238,6 +238,7 @@ def train(
                     fingerprint=fingerprint,
                 ),
             ],
+            # The custom callback prevents Lightning's default checkpoint.
             enable_checkpointing=True,
             enable_progress_bar=True,
             enable_model_summary=True,
