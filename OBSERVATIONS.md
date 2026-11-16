@@ -3407,6 +3407,7 @@ for recipe provenance and baseline-count wording only.
   test exercises an injected cleanup failure, not a physical power failure.
 
 ### 2026-11-16 · Implementation · Close S12.4 tracking-isolation gaps
+- **Superseded by:** the second S12.4 review evidence entry below.
 - **Context:** S12.4 review follow-up; red commit `ee6b4e5`, green commit
   `392ce94`. Real local MLflow and synthetic CPU Trainer fixtures only; no
   owner training run or dataset download.
@@ -3428,3 +3429,25 @@ for recipe provenance and baseline-count wording only.
   resolved tracking directory, preserve MLflow's per-run artifact isolation,
   and do not make standalone S12.4 status correctness depend on CLI callback
   wiring. Training-command integration remains S12.5.
+
+### 2026-11-16 · Error · Second S12.4 review evidence
+- **Context:** Checkpoint before the approved S12.4 test correction; current
+  commits `ee6b4e5`, `392ce94` and `9f6a446`. No new test or implementation
+  edits, dataset downloads or training runs have occurred in this follow-up.
+- **Observation:** A second independent review found that a fit failure before
+  Lightning initializes its MLflow logger can leave a deferred run `RUNNING`.
+  It also found that the new artifact-repair test used the wrong checkpoint
+  filename, and that raw SQLite URI interpolation misparses tracking paths with
+  `?`, potentially selecting a database outside the configured directory.
+- **Evidence / reasoning:** The reviewer traced Lightning's early finalization
+  return and `prepare_data` ordering; the existing interruption test fails at
+  epoch start, after logger initialization. The repair test uploads
+  `mismatched-checkpoint.ckpt`, not the required `latest-<epoch>.ckpt`. A local
+  SQLAlchemy/MLflow probe confirmed raw `?` truncates the database path, while a
+  percent-encoded path selects the intended temporary database. The preceding
+  208-test training suite passed, but these findings show its early-failure and
+  artifact-repair assertions were insufficient.
+- **Consequence:** Correct the artifact test at the required path, cover failure
+  before logger initialization and reserved-character paths, then revise
+  deferred finalization and SQLite URI construction. S12.4 remains unapproved;
+  CLI integration and full experiment runs stay out of scope.
