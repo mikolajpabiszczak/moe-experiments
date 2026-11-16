@@ -879,6 +879,6 @@ approve their code, interfaces, tests or execution.
     <latest attempt> --confirm-not-running [--retry-inference]`.
   - Purges the legacy evaluator, its Task target and `build_mlflow_logger`;
     tests that used that logger as a fixture move to the staged-v1 store.
-- [ ] **S12.7** Convert the storage contract and README from future to
+- [x] **S12.7** Convert the storage contract and README from future to
   implemented behavior and remove the obsolete local-output rules (documentation
   only; depends on S12.1-S12.6).
