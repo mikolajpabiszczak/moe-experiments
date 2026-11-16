@@ -69,7 +69,7 @@ def test_root_help_does_not_start_work(
         (["data", "verify"], "--root"),
         (["data", "split"], "--output"),
         (["train"], "--tracking-dir"),
-        (["evaluate"], "--resolve-output"),
+        (["evaluate"], "--tracking-dir"),
         (["benchmark"], "--output"),
     ],
 )

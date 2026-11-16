@@ -880,6 +880,52 @@ def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
         raise
 
 
+@dataclass(frozen=True)
+class PublishedTraining:
+    """Verified published training evidence selected for evaluation.
+
+    Attributes:
+        run_id: FINISHED staged-v1 training run identifier.
+        fingerprint: Verified training fingerprint digest.
+        config: Published resolved training configuration.
+        best_artifact: Run-relative Best checkpoint artifact path.
+        best_checkpoint: Downloaded, verified Best checkpoint file.
+        best_sha256: Best checkpoint SHA-256 digest.
+        best_epoch: Zero-based epoch that produced Best.
+        best_global_step: Optimizer updates completed at Best.
+    """
+
+    run_id: str
+    fingerprint: str
+    config: ExperimentConfig
+    best_artifact: str
+    best_checkpoint: Path
+    best_sha256: str
+    best_epoch: int
+    best_global_step: int
+
+
+def verify_published_training(
+    *, tracking_directory: Path, run_id: str, destination: Path
+) -> PublishedTraining:
+    """Read-only verification of a FINISHED staged-v1 training publication.
+
+    Training staging is never modified.
+
+    Args:
+        tracking_directory: Local directory containing the tracking store.
+        run_id: FINISHED staged-v1 training run identifier.
+        destination: Existing directory receiving verified downloads.
+
+    Returns:
+        The verified Best checkpoint and its published configuration.
+
+    Raises:
+        NotImplementedError: Always; verification is not implemented.
+    """
+    raise NotImplementedError("Published training verification is missing")
+
+
 def publish_training(*, tracking_directory: Path, run_id: str) -> None:
     """Verify and publish a completed staged training attempt.
 
