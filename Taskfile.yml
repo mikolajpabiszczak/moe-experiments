@@ -6,7 +6,6 @@ vars:
   ROOT: data/cifar100
   SPLIT: data/splits/cifar100.json
   EXPERIMENT: cifar100-comparison
-  CHECKPOINT_ARTIFACT: best/best.ckpt
 
 tasks:
   default:
@@ -122,43 +121,17 @@ tasks:
 
   evaluate:
     desc: Evaluate a successful run's best checkpoint once on the full test set
-    vars:
-      OUTPUT:
-        sh: >-
-          {{if .OUTPUT}}printf '%s\n' "{{.OUTPUT}}"
-          {{else if .RUN_ID}}
-          uv run moe-experiments evaluate
-          --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
-          --run-id "{{.RUN_ID}}" --checkpoint-artifact "{{.CHECKPOINT_ARTIFACT}}"
-          --root "{{.ROOT}}" --repository "{{.TASKFILE_DIR}}"
-          {{if .DIR}}--dir "{{.DIR}}"{{end}} --resolve-output
-          {{else}}true{{end}}
-    label: >-
-      evaluate:{{printf "%q:%q:%q:%q" .RUN_ID .CHECKPOINT_ARTIFACT .OUTPUT .TRACKING_DIR | sha256sum}}
     requires:
       vars: [RUN_ID]
     preconditions:
       - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
         msg: TRACKING_DIR must be an absolute local directory
-    method: checksum
-    sources:
-      - '{{.ROOT}}/cifar-100-python/train'
-      - '{{.ROOT}}/cifar-100-python/test'
-      - '{{.ROOT}}/cifar-100-python/meta'
-      - src/moe_experiments/**/*.py
-      - pyproject.toml
-      - uv.lock
-      - .python-version
-      - Taskfile.yml
-    generates:
-      - '{{.OUTPUT}}'
     cmds:
       - >-
         uv run moe-experiments evaluate
-        --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
+        --tracking-dir "{{.TRACKING_DIR}}"
         --run-id "{{.RUN_ID}}"
-        --checkpoint-artifact "{{.CHECKPOINT_ARTIFACT}}"
-        --root "{{.ROOT}}" --output "{{.OUTPUT}}"
+        --root "{{.ROOT}}"
         --repository "{{.TASKFILE_DIR}}"
 
   tracking:ui:

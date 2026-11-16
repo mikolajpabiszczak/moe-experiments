@@ -921,9 +921,39 @@ def verify_published_training(
         The verified Best checkpoint and its published configuration.
 
     Raises:
-        NotImplementedError: Always; verification is not implemented.
+        FileNotFoundError: If the tracking directory does not exist.
+        ValueError: If the run is not a FINISHED staged-v1 training run or
+            its published evidence is invalid.
+        OSError: If local files or storage operations fail.
+        RuntimeError: If a checkpoint cannot be loaded.
+        MlflowException: If a tracking or artifact operation fails.
     """
-    raise NotImplementedError("Published training verification is missing")
+    directory, client, run = _local_training_run(
+        tracking_directory=tracking_directory, run_id=run_id
+    )
+    if (
+        run.info.status != "FINISHED"
+        or run.data.tags.get("storage_protocol") != "staged-v1"
+    ):
+        raise ValueError("Source must be a FINISHED staged-v1 training run")
+    bundle = _published_bundle(
+        client=client, run=run, directory=directory, temporary=destination
+    )
+    config = ExperimentConfig.model_validate_json(
+        json_data=bundle.paths["config/resolved.json"].read_text(
+            encoding="utf-8"
+        )
+    )
+    return PublishedTraining(
+        run_id=run_id,
+        fingerprint=bundle.fingerprint.digest,
+        config=config,
+        best_artifact=bundle.best.checkpoint,
+        best_checkpoint=bundle.paths[bundle.best.checkpoint],
+        best_sha256=bundle.best.checkpoint_sha256,
+        best_epoch=bundle.best.epoch,
+        best_global_step=bundle.best.global_step,
+    )
 
 
 def publish_training(*, tracking_directory: Path, run_id: str) -> None:

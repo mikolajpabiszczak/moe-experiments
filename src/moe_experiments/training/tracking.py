@@ -46,9 +46,7 @@ class MLFlowLogger(NativeMLFlowLogger):
         super().finalize(status=status)
 
 
-def _local_training_run(
-    *, tracking_directory: Path, run_id: str
-) -> tuple[Path, MlflowClient, Run]:
+def _validate_run_id(*, run_id: str) -> None:
     if (
         not run_id
         or run_id in (".", "..")
@@ -56,6 +54,11 @@ def _local_training_run(
         or "\\" in run_id
     ):
         raise ValueError("Run ID must be a single path component")
+
+
+def _local_store(
+    *, tracking_directory: Path
+) -> tuple[Path, MlflowClient, Path]:
     directory = tracking_directory.resolve(strict=True)
     database = directory / "mlflow.db"
     artifacts = directory / "artifacts"
@@ -90,24 +93,44 @@ def _local_training_run(
     client = MlflowClient(
         tracking_uri=_sqlite_tracking_uri(database_path=database_path)
     )
+    return directory, client, artifact_root
+
+
+def _isolated_local_run(
+    *, client: MlflowClient, artifact_root: Path, run_id: str
+) -> Run:
+    _validate_run_id(run_id=run_id)
     run = client.get_run(run_id=run_id)
-    if (
-        run.info.lifecycle_stage != "active"
-        or "source_run_id" in run.data.tags
-        or "mlflow.parentRunId" in run.data.tags
-    ):
-        raise ValueError("Run must be an active training attempt")
+    if run.info.lifecycle_stage != "active":
+        raise ValueError("Run must be active")
     uri = urlparse(url=run.info.artifact_uri)
     if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
-        raise ValueError("Training artifacts must use local storage")
+        raise ValueError("Run artifacts must use local storage")
     artifact_directory = Path(unquote(string=uri.path)).resolve()
     # MLflow's local layout gives each run its own artifact directory.
     expected_artifact_directory = artifact_root / run_id / "artifacts"
     if artifact_directory != expected_artifact_directory:
         raise ValueError(
-            "Training run artifact location does not match its isolated "
+            "Run artifact location does not match its isolated "
             "artifact directory"
         )
+    return run
+
+
+def _local_training_run(
+    *, tracking_directory: Path, run_id: str
+) -> tuple[Path, MlflowClient, Run]:
+    _validate_run_id(run_id=run_id)
+    directory, client, artifact_root = _local_store(
+        tracking_directory=tracking_directory
+    )
+    run = _isolated_local_run(
+        client=client, artifact_root=artifact_root, run_id=run_id
+    )
+    if "source_run_id" in run.data.tags or "mlflow.parentRunId" in (
+        run.data.tags
+    ):
+        raise ValueError("Run must be an active training attempt")
     return directory, client, run
 
 
@@ -383,145 +406,3 @@ def _git_output(*, repository_path: Path, arguments: list[str]) -> str:
         capture_output=True,
         text=True,
     ).stdout.strip()
-
-
-def build_mlflow_logger(
-    *,
-    database_path: Path,
-    artifact_root: Path,
-    experiment_name: str,
-    run_name: str,
-    repository_path: Path,
-    resolved_config: dict[str, JsonValue],
-    source_run_id: str | None = None,
-) -> MLFlowLogger:
-    """Start a local MLflow run with resolved configuration and git provenance.
-
-    Initialization errors after run creation mark the run failed. If cleanup
-    also fails, log that error without replacing the original exception.
-
-    Args:
-        database_path: Explicit SQLite metadata file. Relative paths resolve
-            against the caller's working directory; parents are created.
-        artifact_root: Explicit local experiment artifact directory, resolved
-            against the caller's working directory and created as needed.
-        experiment_name: Named experiment to create or reuse with the same
-            artifact location.
-        run_name: Descriptive label for a new run, not a path selector.
-        repository_path: Repository directory for read-only commit and status
-            queries. Untracked non-ignored files count as dirty.
-        resolved_config: Complete JSON-compatible configuration payload to
-            preserve as the run's `config/resolved.json` artifact.
-        source_run_id: Successful training run to link and reserve for one
-            final evaluation. None creates an ordinary training run.
-            Evaluation does not upload additional checkpoints.
-
-    Returns:
-        Interruption-aware Lightning logger for the new run, with synchronous
-        metric writes and, for training runs, retained checkpoint artifact
-        upload during finalization.
-
-    Raises:
-        ValueError: If an existing experiment uses another artifact location,
-            or the source run is unsuccessful, an evaluation child, reserved
-            or in another experiment.
-        IsADirectoryError: If database_path points to a directory.
-        OSError: If storage paths cannot be created or git cannot be executed.
-        subprocess.CalledProcessError: If git cannot resolve the repository,
-            its HEAD commit or its status.
-        MlflowException: If MLflow rejects experiment, run or artifact writes.
-    """
-    commit = _git_output(
-        repository_path=repository_path, arguments=["rev-parse", "HEAD"]
-    )
-    dirty = bool(
-        _git_output(
-            repository_path=repository_path,
-            arguments=["status", "--porcelain=v1", "--untracked-files=all"],
-        )
-    )
-    database_path = database_path.resolve()
-    artifact_root = artifact_root.resolve()
-    if database_path.is_dir():
-        raise IsADirectoryError(
-            f"Database path is a directory: {database_path}"
-        )
-    database_path.parent.mkdir(parents=True, exist_ok=True)
-    artifact_root.mkdir(parents=True, exist_ok=True)
-    tracking_uri = _sqlite_tracking_uri(database_path=database_path)
-    artifact_uri = artifact_root.as_uri()
-    client = MlflowClient(tracking_uri=tracking_uri)
-    experiment = client.get_experiment_by_name(name=experiment_name)
-    if experiment is None:
-        experiment_id = client.create_experiment(
-            name=experiment_name, artifact_location=artifact_uri
-        )
-    else:
-        if experiment.artifact_location != artifact_uri:
-            raise ValueError(
-                f"Experiment {experiment_name!r} artifact location "
-                f"{experiment.artifact_location!r} does not match "
-                f"{artifact_uri!r}"
-            )
-        experiment_id = experiment.experiment_id
-    tags = {
-        "git_commit": commit,
-        "git_dirty": "true" if dirty else "false",
-    }
-    if source_run_id is not None:
-        source = client.get_run(run_id=source_run_id)
-        if (
-            source.info.status != "FINISHED"
-            or "source_run_id" in source.data.tags
-        ):
-            raise ValueError(
-                "Source must be a successful FINISHED training run"
-            )
-        if "evaluation_run_id" in source.data.tags:
-            raise ValueError(
-                "Source run already has an evaluation reservation"
-            )
-        if source.info.experiment_id != experiment_id:
-            raise ValueError("Evaluation must use the source experiment")
-        tags.update(
-            {
-                "mlflow.parentRunId": source_run_id,
-                "source_run_id": source_run_id,
-            }
-        )
-    run = client.create_run(
-        experiment_id=experiment_id,
-        run_name=run_name,
-        tags=tags,
-    )
-    try:
-        if source_run_id is not None:
-            client.set_tag(
-                run_id=source_run_id,
-                key="evaluation_run_id",
-                value=run.info.run_id,
-            )
-        client.log_dict(
-            run_id=run.info.run_id,
-            dictionary=resolved_config,
-            artifact_file="config/resolved.json",
-        )
-        return MLFlowLogger(
-            experiment_name=experiment_name,
-            tracking_uri=tracking_uri,
-            artifact_location=artifact_uri,
-            run_id=run.info.run_id,
-            synchronous=True,
-            log_model=source_run_id is None,
-        )
-    except Exception:
-        try:
-            client.set_terminated(run_id=run.info.run_id, status="FAILED")
-        except Exception as cleanup_error:
-            logger.exception(
-                "Failed to terminate MLflow run {} after initialization "
-                "error: {}",
-                run.info.run_id,
-                cleanup_error,
-            )
-        raise
