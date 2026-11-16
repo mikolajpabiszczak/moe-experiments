@@ -854,15 +854,20 @@ roadmap does not approve their code, interfaces, tests or execution.
     proof are specified in the experiment contract.
   - Verified: all 210 training tests pass on CPU; Ruff, formatting, `ty`, diff
     checks and commit hooks pass. Independent review found no remaining issue.
-- [ ] **S12.5** Training integration and Task freshness (depends on S12.2,
+- [x] **S12.5** Training integration and Task freshness (depends on S12.2,
   S12.4).
-  - Replace `--checkpoint`/`models/` outputs with staging, and match jobs by
-    fingerprint: skip a verified success, stop for inspection, or start a new job.
-  - Use required `--tracking-dir`; optional `--new-attempt` may repeat only a
-    verified successful match and never overrides incomplete or invalid work.
-    A skip exits successfully with an informational log.
-  - Task always invokes the training CLI; MLflow fingerprint matching owns
-    training freshness. New staged-v1 runs cannot be evaluated until S12.6.
+  - Training validates and fingerprints material inputs before creating an
+    MLflow run, verifies staged-v1 publication before skipping, and permits
+    `--new-attempt` only for verified matches without unresolved attempts. New
+    runs stage Best/Latest and finish only after verified publication. Task
+    always invokes `train` with `TRACKING_DIR`; MLflow matching owns freshness
+    while data verification/split dependencies remain. New staged-v1 runs
+    cannot be evaluated until S12.6.
+  - Verified: focused train/Task/CLI checks and the broader training/pipeline/
+    CLI suite pass on CPU; selected dense, top-2 and soft MPS CLI checks pass.
+    Ruff lint/format, `ty`, and diff checks pass. Independent review found no
+    implementation defect after bounded MPS replay evidence was supplied. No
+    downloads, official-test evaluation or full training runs.
 - [ ] **S12.6** Evaluation storage and recovery (depends on S12.4).
   - Source download from MLflow, reservation and linked per-attempt records,
     staged results payload, publication recovery and explicit full-test retry;
