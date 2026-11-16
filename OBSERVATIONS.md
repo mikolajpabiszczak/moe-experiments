@@ -3521,3 +3521,68 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Capture application Loguru messages through a narrowly scoped
   real sink in CLI tests. Do not route production logs to stdout or create a
   stdout result contract.
+
+### 2026-11-16 · Library · beartype rejects `typing.Self` in hooked modules
+- **Context:** S12.6 green stage, `staged_evaluation._Results`.
+- **Observation:** Test collection failed with
+  `BeartypeDecorHintPep673Exception` because a pydantic `model_validator`
+  returned `typing.Self`. The jaxtyping pytest hook decorates every
+  `moe_experiments` function with beartype, and beartype accepts `Self` only
+  inside a beartype-decorated class. Annotating with the class name instead
+  then failed with `NameError` under eager evaluation.
+- **Evidence / reasoning:** The collection error named the method and PEP 673.
+  The config models already use `from __future__ import annotations` with the
+  class name as the validator return type; following that convention let 80
+  CLI, Task, tracking and staging tests collect and pass.
+- **Consequence:** In package modules, annotate pydantic validators with the
+  class name under `from __future__ import annotations`, not `typing.Self`.
+  `ty` and `ruff` do not catch this; only hooked test collection does.
+
+### 2026-11-16 · Implementation · S12.6 evaluation records and recovery
+- **Context:** S12.6 staged evaluation, commits `c5119a3` to `a5a58b5`.
+- **Observation:** Each evaluation attempt is an MLflow child run whose tags
+  form its record. The source's `evaluation_run_id` tag is the permanent
+  reservation, naming the first attempt. The only artifact is
+  `evaluation/results.json`, with its digest in `results_sha256`; there is no
+  manifest and no local result file. Recovery publishes a valid staged payload
+  without inference. A new inference attempt requires explicit
+  `--retry-inference` on the latest unfinished attempt with no staged payload.
+- **Evidence / reasoning:** The owner chose tags over a separate record
+  artifact and a single results artifact over a manifest at the Plan gate.
+  The tests show:
+  - preflight failures leave no reservation;
+  - reruns of a verified attempt skip inference;
+  - tampered results fail evaluate and both recovery forms;
+  - a failed upload is published from staged bytes without inference;
+  - a failed inference needs explicit retry, which yields a linked attempt 2.
+- **Consequence:** Keep the reservation tag immutable and every attempt
+  retained, so any repeated test-set inference stays visible through
+  `evaluation_attempt` and `previous_evaluation_run_id`. Legacy evaluation
+  artifacts and `build_mlflow_logger` were removed rather than migrated.
+
+### 2026-11-16 · Error · Red test repeated the Loguru capture defect
+- **Context:** S12.6 red commit `61ccfb1`, test correction `a5a58b5`.
+- **Observation:** The verified-skip rerun again asserted the IDs in
+  `CliRunner` output, although the evaluator logs them through Loguru. This is
+  the defect already recorded for S12.5.
+- **Evidence / reasoning:** Both parametrizations failed only at that
+  assertion. The run log showed the skip message with both IDs. After
+  independent review and owner approval, a scoped Loguru sink fixed the test,
+  and all eight staged-evaluation tests passed.
+- **Consequence:** When writing red CLI tests for log messages, use the scoped
+  Loguru sink from the start.
+
+### 2026-11-16 · Error · Test maintenance broke an unverified shared fixture
+- **Context:** S12.6 maintenance commit `f6aee40`, correction `d79cabc`.
+- **Observation:** Moving `make_case` to the staged-v1 store meant its run was
+  already attached to a `DeferredPublicationMLFlowLogger`. The publication
+  fixture built a second deferred logger on that run, and the lifecycle guard
+  correctly rejected it. All 30 publication tests failed. The maintenance
+  commit's verification covered only the edited test files, not
+  `test_publication.py`, which imports `make_case`.
+- **Evidence / reasoning:** The broad suite gave 212 passed and 30 failed,
+  all with `Run is not a new running training attempt`. Removing the
+  redundant logger passed all 30 in a scratch copy. Independent review
+  confirmed the diagnosis, and the owner approved the correction.
+- **Consequence:** When changing a shared test helper, verify every module
+  that imports it (`grep` the helper name), not only the edited files.
