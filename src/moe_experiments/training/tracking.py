@@ -1,10 +1,12 @@
 import subprocess
 from pathlib import Path
 from typing import override
+from urllib.parse import unquote, urlparse
 
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.loggers import MLFlowLogger as NativeMLFlowLogger
 from loguru import logger
+from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
 type JsonValue = (
@@ -33,22 +35,108 @@ class MLFlowLogger(NativeMLFlowLogger):
         super().finalize(status=status)
 
 
-class DeferredPublicationMLFlowLogger(MLFlowLogger):
-    """Provide the interface for a publication-aware MLflow logger.
+def _local_training_run(
+    *, tracking_directory: Path, run_id: str
+) -> tuple[Path, MlflowClient, Run]:
+    if (
+        not run_id
+        or run_id in (".", "..")
+        or Path(run_id).name != run_id
+        or "\\" in run_id
+    ):
+        raise ValueError("Run ID must be a single path component")
+    directory = tracking_directory.resolve(strict=True)
+    database = directory / "mlflow.db"
+    artifacts = directory / "artifacts"
+    if (
+        not directory.is_dir()
+        or not database.is_file()
+        or not artifacts.is_dir()
+    ):
+        raise ValueError("Tracking directory lacks its database or artifacts")
+    client = MlflowClient(tracking_uri=f"sqlite:///{database}")
+    run = client.get_run(run_id=run_id)
+    if (
+        run.info.lifecycle_stage != "active"
+        or "source_run_id" in run.data.tags
+        or "mlflow.parentRunId" in run.data.tags
+    ):
+        raise ValueError("Run must be an active training attempt")
+    uri = urlparse(url=run.info.artifact_uri)
+    if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
+        raise ValueError("Training artifacts must use local storage")
+    artifact_directory = Path(unquote(string=uri.path)).resolve()
+    if not artifact_directory.is_relative_to(other=artifacts.resolve()):
+        raise ValueError(
+            "Training artifacts are outside the tracking directory"
+        )
+    return directory, client, run
 
-    This scaffold retains the existing logger's finalization behavior.
+
+class DeferredPublicationMLFlowLogger(MLFlowLogger):
+    """Log an existing staged training run without premature success.
 
     Args:
-        tracking_directory: Directory containing the local tracking store.
-        run_id: Existing training attempt identifier.
+        tracking_directory: Local directory containing `mlflow.db` and
+            `artifacts` for the existing run.
+        run_id: Existing, running training attempt identifier.
+
+    Raises:
+        ValueError: If the store, run or artifact location is incompatible, or
+            the run already belongs to a publication lifecycle.
+        OSError: If the tracking directory cannot be resolved.
+        MlflowException: If the run cannot be read or its tags cannot be set.
     """
 
     def __init__(self, *, tracking_directory: Path, run_id: str) -> None:
+        directory, client, run = _local_training_run(
+            tracking_directory=tracking_directory, run_id=run_id
+        )
+        if run.info.status != "RUNNING" or (
+            "storage_protocol" in run.data.tags
+            or "publication_state" in run.data.tags
+        ):
+            raise ValueError("Run is not a new running training attempt")
         super().__init__(
-            tracking_uri=f"sqlite:///{tracking_directory / 'mlflow.db'}",
+            tracking_uri=f"sqlite:///{directory / 'mlflow.db'}",
             run_id=run_id,
             synchronous=True,
+            log_model=False,
         )
+        self.tracking_directory = directory
+        try:
+            client.set_tag(
+                run_id=run_id, key="storage_protocol", value="staged-v1"
+            )
+            client.set_tag(
+                run_id=run_id, key="publication_state", value="pending"
+            )
+        except Exception:
+            try:
+                client.set_terminated(run_id=run_id, status="FAILED")
+            except Exception as cleanup_error:
+                logger.exception(
+                    "Failed to terminate MLflow run {} after logger "
+                    "initialization error: {}",
+                    run_id,
+                    cleanup_error,
+                )
+            raise
+
+    @override
+    def finalize(self, status: str = "success") -> None:
+        """Leave successful fit status to the verified publisher.
+
+        Args:
+            status: Lightning's completion status; failed and interrupted
+                fits use the existing FAILED/KILLED mapping.
+
+        Raises:
+            MlflowException: If recording a failed or interrupted fit fails.
+        """
+        if status in ("success", "finished"):
+            return
+        super().finalize(status=status)
 
 
 class MLFlowInterruptCallback(Callback):
