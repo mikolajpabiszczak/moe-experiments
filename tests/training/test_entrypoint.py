@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import override
+from urllib.parse import unquote, urlparse
 
 import pytest
 import torch
@@ -20,10 +22,12 @@ from typer.testing import CliRunner
 
 from moe_experiments.cli import app
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.config.loader import load_config
 from moe_experiments.data.datamodule import CIFAR100DataModule
-from moe_experiments.data.split import create_split, save_split
+from moe_experiments.data.split import create_split, load_split, save_split
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.entrypoint import train
+from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.module import ClassificationModule
 from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
@@ -39,6 +43,61 @@ from tests.training.test_tracking import (
 )
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
+
+
+def run_git(*, repository: Path, arguments: list[str]) -> str:
+    result = subprocess.run(
+        args=["git", "-C", str(object=repository), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def create_clean_repository(*, repository: Path) -> Path:
+    repository.mkdir(parents=True)
+    run_git(
+        repository=repository,
+        arguments=["init", "--quiet", "--initial-branch=main"],
+    )
+    run_git(
+        repository=repository,
+        arguments=["config", "user.name", "Training Test"],
+    )
+    run_git(
+        repository=repository,
+        arguments=[
+            "config",
+            "user.email",
+            "training-test@example.invalid",
+        ],
+    )
+    marker = repository / "source.txt"
+    marker.write_text(data="committed training fixture\n", encoding="utf-8")
+    run_git(repository=repository, arguments=["add", "source.txt"])
+    run_git(
+        repository=repository,
+        arguments=["commit", "--quiet", "--message", "fixture"],
+    )
+    return repository
+
+
+def published_best_checkpoint(
+    *, client: MlflowClient, run_id: str, destination: Path
+) -> Path:
+    destination.mkdir(parents=True, exist_ok=True)
+    record_path = Path(
+        client.download_artifacts(run_id=run_id, path="recovery/best.json")
+    )
+    record = json.loads(s=record_path.read_text(encoding="utf-8"))
+    return Path(
+        client.download_artifacts(
+            run_id=run_id,
+            path=record["checkpoint"],
+            dst_path=str(object=destination),
+        )
+    )
 
 
 def test_soft_auxiliary_training_rejected_before_side_effects(
@@ -74,11 +133,9 @@ def test_soft_auxiliary_training_rejected_before_side_effects(
             config=recipe,
             root=tmp_path / "missing-data",
             split=tmp_path / "missing-split.json",
-            checkpoint=tmp_path / "checkpoints" / "best.ckpt",
-            tracking_database=tmp_path / "tracking" / "runs.db",
-            artifact_root=tmp_path / "artifacts",
+            tracking_directory=tmp_path / "tracking",
             experiment_name="soft",
-            repository=_ROOT,
+            repository=tmp_path / "repository",
         )
     assert sorted(path.name for path in tmp_path.iterdir()) == ["soft.yaml"]
 
@@ -245,6 +302,7 @@ def arguments(
         data=yaml.safe_dump(data=recipe.model_dump(mode="json")),
         encoding="utf-8",
     )
+    repository = create_clean_repository(repository=tmp_path / "repository")
     return [
         "--config",
         str(object=config_path),
@@ -252,16 +310,12 @@ def arguments(
         str(object=cifar_archive.root),
         "--split",
         str(object=split_path),
-        "--checkpoint",
-        str(object=tmp_path / "checkpoints" / "final.ckpt"),
-        "--tracking-database",
-        str(object=tmp_path / "tracking" / "mlflow.db"),
-        "--artifact-root",
-        str(object=tmp_path / "artifacts"),
+        "--tracking-dir",
+        str(object=tmp_path / "tracking"),
         "--experiment-name",
         "entrypoint-tests",
         "--repository",
-        str(object=_ROOT),
+        str(object=repository),
     ]
 
 
@@ -393,11 +447,26 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     assert "Total params" in output
     assert len(norms) == 4
     assert all(0.0 < norm <= 0.010001 for norm in norms)
-    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.info.status == "FINISHED"
+    checkpoint = published_best_checkpoint(
+        client=client,
+        run_id=run.info.run_id,
+        destination=tmp_path / "retrieved",
+    )
     state = torch.load(f=checkpoint, map_location=device, weights_only=True)
     assert (
         state["optimizer_states"][0]["param_groups"][0]["weight_decay"] == 0.05
     )
+    assert not (tmp_path / "checkpoints").exists()
+    assert not (tmp_path / "tracking" / "staging" / run.info.run_id).exists()
     observed[0].to(device=device)
     assert any(
         not torch.equal(input=value, other=expected_initial[name])
@@ -418,15 +487,6 @@ def test_real_cli_seeds_trains_logs_and_reloads(
         map_location=device,
         weights_only=True,
     )
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
-    )
-    experiment = client.get_experiment_by_name(name="entrypoint-tests")
-    assert experiment is not None
-    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
-    assert len(runs) == 1
-    run = runs[0]
-    assert run.info.status == "FINISHED"
     assert len(epoch_states[0]) == 2
     assert epoch_states[0][-1].global_step == 4
     best = epoch_states[0][
@@ -467,6 +527,120 @@ def test_real_cli_seeds_trains_logs_and_reloads(
     with unattached_logging():
         actual = trained.training_step(batch=[images, targets], batch_idx=0)
     torch.testing.assert_close(actual=actual, expected=expected)
+
+
+def test_verified_match_skips_and_missing_artifact_does_not_retrain(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+    epoch_states: list[list[EpochState]],
+) -> None:
+    invoke(arguments=arguments, device=device)
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+
+    skipped_output = invoke(arguments=arguments, device=device)
+
+    assert run.info.run_id in skipped_output
+    assert run.data.tags["fingerprint"] in skipped_output
+    assert (
+        len(client.search_runs(experiment_ids=[experiment.experiment_id])) == 1
+    )
+    assert len(epoch_states) == 1
+
+    artifact_directory = Path(
+        unquote(string=urlparse(url=run.info.artifact_uri).path)
+    )
+    manifest = artifact_directory / "publication" / "manifest.json"
+    manifest.unlink()
+    result = CliRunner().invoke(app=app, args=["train", *arguments])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "manifest" in str(result.exception).lower()
+    assert (
+        len(client.search_runs(experiment_ids=[experiment.experiment_id])) == 1
+    )
+    assert len(epoch_states) == 1
+
+
+def test_changed_configuration_starts_a_distinct_training_attempt(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+    epoch_states: list[list[EpochState]],
+) -> None:
+    invoke(arguments=arguments, device=device)
+    config_path = tmp_path / "recipe.yaml"
+    values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
+    values["seed"] = 8
+    config_path.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
+
+    invoke(arguments=arguments, device=device)
+
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 2
+    assert all(run.info.status == "FINISHED" for run in runs)
+    assert len({run.data.tags["fingerprint"] for run in runs}) == 2
+    assert len(epoch_states) == 2
+
+
+def test_new_attempt_cannot_override_an_incomplete_match(
+    arguments: list[str],
+    cifar_archive: CifarArchive,
+    tmp_path: Path,
+) -> None:
+    tracking_directory = tmp_path / "tracking"
+    artifact_root = tracking_directory / "artifacts"
+    artifact_root.mkdir(parents=True)
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tracking_directory / 'mlflow.db'}"
+    )
+    experiment_id = client.create_experiment(
+        name="entrypoint-tests", artifact_location=artifact_root.as_uri()
+    )
+    config = load_config(path=tmp_path / "recipe.yaml")
+    split = load_split(path=tmp_path / "split.json")
+    repository = Path(arguments[arguments.index("--repository") + 1])
+    fingerprint = compute_fingerprint(
+        config=config,
+        split=split,
+        data_root=cifar_archive.root,
+        repository=repository,
+    )
+    incomplete = client.create_run(
+        experiment_id=experiment_id,
+        tags={
+            "fingerprint": fingerprint.digest,
+            "fingerprint_schema_version": "2",
+            "storage_protocol": "staged-v1",
+            "publication_state": "pending",
+        },
+    )
+    arguments.append("--new-attempt")
+
+    result = CliRunner().invoke(app=app, args=["train", *arguments])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "incomplete" in str(result.exception).lower()
+    assert (
+        client.get_run(run_id=incomplete.info.run_id).info.status == "RUNNING"
+    )
+    assert len(client.search_runs(experiment_ids=[experiment_id])) == 1
 
 
 @pytest.mark.parametrize(
@@ -536,7 +710,21 @@ def test_real_moe_cli_trains_logs_and_reloads(
     finally:
         handle.remove()
     assert dataset_boundary.calls == [True, True]
-    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
+    client = MlflowClient(
+        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
+    )
+    experiment = client.get_experiment_by_name(name="entrypoint-tests")
+    assert experiment is not None
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.info.status == "FINISHED"
+    checkpoint = published_best_checkpoint(
+        client=client,
+        run_id=run.info.run_id,
+        destination=tmp_path / "retrieved",
+    )
+    assert not (tmp_path / "checkpoints").exists()
     observed[0].to(device=device)
     final = observed[0].model.state_dict()
     assert not torch.equal(
@@ -594,15 +782,6 @@ def test_real_moe_cli_trains_logs_and_reloads(
         map_location=device,
         weights_only=True,
     )
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
-    )
-    experiment = client.get_experiment_by_name(name="entrypoint-tests")
-    assert experiment is not None
-    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
-    assert len(runs) == 1
-    run = runs[0]
-    assert run.info.status == "FINISHED"
     assert len(epoch_states[0]) == 2
     assert epoch_states[0][-1].global_step == 4
     best = epoch_states[0][
@@ -756,17 +935,12 @@ def test_seed_67_replays_training_with_warning_only_determinism(
     )
     try:
         for replay in range(2):
-            # Fresh runs must seed themselves regardless of caller RNG state.
+            # Fresh attempts must seed themselves regardless of caller RNG
+            # state.
             torch.rand(size=(replay + 1,), device=device)
-            checkpoint = tmp_path / f"replay-{replay}" / "final.ckpt"
-            arguments[arguments.index("--checkpoint") + 1] = str(
-                object=checkpoint
-            )
+            if replay == 1:
+                arguments.append("--new-attempt")
             invoke(arguments=arguments, device=device)
-            state = torch.load(
-                f=checkpoint, map_location=device, weights_only=True
-            )
-            states.append(state["state_dict"])
     finally:
         registration.remove()
         forward.remove()
@@ -780,15 +954,6 @@ def test_seed_67_replays_training_with_warning_only_determinism(
         torch.testing.assert_close(
             actual=tensor, expected=initial[1][name], rtol=0.0, atol=0.0
         )
-    assert states[0].keys() == states[1].keys()
-    for name, tensor in states[0].items():
-        torch.testing.assert_close(
-            actual=tensor, expected=states[1][name], rtol=0.0, atol=0.0
-        )
-    assert any(
-        not torch.equal(input=tensor, other=states[0][f"model.{name}"])
-        for name, tensor in initial[0].items()
-    )
     assert dataset_boundary.calls == [True, True, True, True]
     client = MlflowClient(
         tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
@@ -803,12 +968,30 @@ def test_seed_67_replays_training_with_warning_only_determinism(
         assert reference[-1].global_step == 4
         # search_runs returns newest first, unlike the capture list.
         run = runs[1 - replay]
+        checkpoint = published_best_checkpoint(
+            client=client,
+            run_id=run.info.run_id,
+            destination=tmp_path / f"replay-{replay}",
+        )
+        state = torch.load(
+            f=checkpoint, map_location=device, weights_only=True
+        )
+        states.append(state["state_dict"])
         assert_selected_state(
-            checkpoint=tmp_path / f"replay-{replay}" / "final.ckpt",
+            checkpoint=checkpoint,
             expected=reference[
                 selected_epoch(client=client, run_id=run.info.run_id)
             ],
         )
+    assert states[0].keys() == states[1].keys()
+    for name, tensor in states[0].items():
+        torch.testing.assert_close(
+            actual=tensor, expected=states[1][name], rtol=0.0, atol=0.0
+        )
+    assert any(
+        not torch.equal(input=tensor, other=states[0][f"model.{name}"])
+        for name, tensor in initial[0].items()
+    )
     assert runs[0].data.metrics.keys() == runs[1].data.metrics.keys()
     assert "test_accuracy" not in runs[0].data.metrics
     assert any("moe_layer" in key for key in runs[0].data.metrics) == (
@@ -935,12 +1118,6 @@ def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
     assert dataset_boundary.calls == [True, True]
     assert len(epoch_states[0]) == 3
     assert epoch_states[0][-1].global_step == 6
-    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
-    assert_selected_state(
-        checkpoint=checkpoint,
-        expected=epoch_states[0][best_epoch],
-    )
-    assert list(checkpoint.parent.iterdir()) == [checkpoint]
     client = MlflowClient(
         tracking_uri=f"sqlite:///{tmp_path / 'tracking' / 'mlflow.db'}"
     )
@@ -950,6 +1127,17 @@ def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
     assert len(runs) == 1
     run = runs[0]
     assert run.info.status == "FINISHED"
+    checkpoint = published_best_checkpoint(
+        client=client,
+        run_id=run.info.run_id,
+        destination=tmp_path / "retrieved",
+    )
+    assert_selected_state(
+        checkpoint=checkpoint,
+        expected=epoch_states[0][best_epoch],
+    )
+    assert not (tmp_path / "checkpoints").exists()
+    assert not (tmp_path / "tracking" / "staging" / run.info.run_id).exists()
     assert "test_accuracy" not in run.data.metrics
     history = client.get_metric_history(
         run_id=run.info.run_id, key="val_accuracy"
@@ -965,28 +1153,33 @@ def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
         assert losses[best_epoch].value > min(
             metric.value for metric in losses
         )
-    destination = tmp_path / "retrieved"
-    destination.mkdir()
-    downloaded = client.download_artifacts(
-        run_id=run.info.run_id,
-        path="final/final.ckpt",
-        dst_path=str(object=destination),
+    best_path = Path(
+        client.download_artifacts(
+            run_id=run.info.run_id, path="recovery/best.json"
+        )
     )
-    assert Path(downloaded).read_bytes() == checkpoint.read_bytes()
-    metadata_path = client.download_artifacts(
-        run_id=run.info.run_id, path="final/metadata.yaml"
-    )
-    metadata = yaml.safe_load(
-        stream=Path(metadata_path).read_text(encoding="utf-8")
-    )
-    assert metadata["score"] == pytest.approx(
+    best_record = json.loads(s=best_path.read_text(encoding="utf-8"))
+    assert best_record["epoch"] == best_epoch
+    assert best_record["val_accuracy"] == pytest.approx(
         expected=control.expected_accuracies[best_epoch]
     )
-    assert metadata["Checkpoint"]["monitor"] == "val_accuracy"
-    assert metadata["Checkpoint"]["mode"] == "max"
-    assert metadata["Checkpoint"]["save_top_k"] == 1
-    assert metadata["Checkpoint"]["save_weights_only"] is False
-    assert metadata["Checkpoint"]["save_last"] is False
+    assert best_record["checkpoint"].startswith("checkpoints/best-")
+    latest_path = Path(
+        client.download_artifacts(
+            run_id=run.info.run_id, path="recovery/latest.json"
+        )
+    )
+    latest_record = json.loads(s=latest_path.read_text(encoding="utf-8"))
+    assert latest_record["epoch"] == 2
+    assert latest_record["best"]["epoch"] == best_epoch
+    manifest_path = Path(
+        client.download_artifacts(
+            run_id=run.info.run_id, path="publication/manifest.json"
+        )
+    )
+    manifest = json.loads(s=manifest_path.read_text(encoding="utf-8"))
+    assert best_record["checkpoint"] in manifest["files"]
+    downloaded = checkpoint
     with device:
         model = ViT(
             image_size=32,
@@ -1035,10 +1228,10 @@ def test_cli_selects_best_accuracy_and_uploads_exact_checkpoint(
 @pytest.mark.parametrize(
     argnames=("failure", "exception"),
     argvalues=[
-        ("checkpoint", FileExistsError),
         ("split", FileNotFoundError),
         ("data", RuntimeError),
         ("invalid_top_k", ValueError),
+        ("dirty_repository", ValueError),
     ],
 )
 def test_cli_rejects_inputs_before_tracking(
@@ -1048,17 +1241,13 @@ def test_cli_rejects_inputs_before_tracking(
     failure: str,
     exception: type[Exception],
 ) -> None:
-    checkpoint = tmp_path / "checkpoints" / "final.ckpt"
-    if failure == "checkpoint":
-        checkpoint.parent.mkdir()
-        checkpoint.write_bytes(data=b"preserve me")
-    elif failure == "split":
+    if failure == "split":
         (tmp_path / "split.json").unlink()
     elif failure == "data":
         arguments[arguments.index("--root") + 1] = str(
             object=tmp_path / "missing"
         )
-    else:
+    elif failure == "invalid_top_k":
         config_path = tmp_path / "recipe.yaml"
         values = yaml.safe_load(stream=config_path.read_text(encoding="utf-8"))
         values["model"]["moe"] = {
@@ -1069,11 +1258,16 @@ def test_cli_rejects_inputs_before_tracking(
         config_path.write_text(
             data=yaml.safe_dump(data=values), encoding="utf-8"
         )
+    else:
+        repository = Path(arguments[arguments.index("--repository") + 1])
+        (repository / "untracked.txt").write_text(
+            data="uncommitted input\n", encoding="utf-8"
+        )
     result = CliRunner().invoke(app=app, args=["train", *arguments])
     assert result.exit_code != 0
     assert isinstance(result.exception, exception)
     if failure == "invalid_top_k":
         assert "top_k must not exceed num_experts" in str(result.exception)
+    if failure == "dirty_repository":
+        assert "clean" in str(result.exception).lower()
     assert not (tmp_path / "tracking" / "mlflow.db").exists()
-    if failure == "checkpoint":
-        assert checkpoint.read_bytes() == b"preserve me"
