@@ -1185,6 +1185,108 @@ it, verify that every configured epoch is committed and `best.json` agrees with
 Latest's bound Best snapshot. Completion uses those verified checkpoint
 identities and does not establish successful publication.
 
+#### Standalone training publication and recovery (S12.4 contract)
+
+S12.4 supplies a standalone publication lifecycle; it does not wire staging into
+the current training command or change Task freshness or evaluation. S12.5 binds
+the material inputs and integrates training. S12.6 updates evaluation. Existing
+training and evaluation runs do not need migration or compatibility with this
+new artifact layout.
+
+The opt-in `DeferredPublicationMLFlowLogger(*, tracking_directory: Path,
+run_id: str)` attaches to an existing training run in the directory's local
+`mlflow.db`, logs synchronously, and disables native checkpoint upload. It
+records `storage_protocol=staged-v1` and `publication_state=pending`. Lightning's
+successful logger finalization does not terminate this run; fit failures remain
+FAILED and fit interruptions KILLED. The existing `build_mlflow_logger` and
+current training command retain their native behavior.
+
+`record_training_completion(*, trainer: Trainer, tracking_directory: Path,
+run_id: str) -> None` is called sequentially only after `Trainer.fit` returns
+successfully. It requires the finished fitting Trainer, the matching opt-in
+logger and staging callback, and the configured epoch and update budget. A
+shared validator verifies staging before marker creation and again during
+unfinished-run publication or recovery:
+
+- Check record schemas, roles, run IDs and fingerprint, safe staging-relative
+  checkpoint paths, checkpoint sizes and SHA-256 digests, and canonical
+  fingerprint payload/digest consistency.
+- Read the Latest checkpoint's callback state and require one ordered validation
+  point per configured epoch, increasing updates, and agreement between its
+  final point and Latest's epoch, update and score. Its selection must be the
+  earliest maximum; its stored Best, Latest's embedded Best and `best.json`
+  must agree. Check the Best and Latest checkpoint boundary fields and full
+  checkpoint state against their records.
+- For an existing completion marker, verify its identities against the validated
+  records. For marker creation, check the live Trainer's completed epoch and
+  update counts as well. Do not infer completion from a checkpoint alone.
+
+The marker is durably created once before publication, without overwriting an
+existing marker. Its exact fields are `schema_version=1`, `run_id`,
+`fingerprint`, `epochs`, `best_epoch`, `best_checkpoint_sha256` and
+`latest_checkpoint_sha256`. A crash after fit returns but before the marker is
+committed leaves no automatic publication recovery, even when the last epoch
+was committed. Retain staging for owner inspection. This proof assumes a
+trusted local owner and sequential operation; it does not verify the actual
+model, data, split, dataset, repository or environment against the fingerprint.
+
+`publish_training(*, tracking_directory: Path, run_id: str) -> None` publishes
+only a validated completed attempt. The caller must prevent concurrent writers.
+`moe-experiments recover publish --tracking-dir PATH --run-id ID
+--confirm-not-running` calls `recover_publish(*, tracking_directory: Path,
+run_id: str, confirm_not_running: bool) -> None`. Confirmation is required for
+every recovery; it records the owner's inspection, not a process-liveness
+guarantee. Recovery never creates a completion marker, trains, resumes or
+performs inference. Reject missing stores, invalid run IDs, evaluation or legacy
+runs and unsupported artifact locations without creating a new store or run.
+
+The required artifact paths, relative to the run's artifact root, are:
+
+| Artifact path | Content |
+| --- | --- |
+| `config/resolved.json` | Previously logged complete resolved configuration. |
+| `fingerprint/inputs.json` | Canonically encoded complete fingerprint payload. |
+| `checkpoints/best-<epoch>.ckpt`, `checkpoints/latest-<epoch>.ckpt` | Original staged full checkpoint bytes, with their staged names. |
+| `recovery/best.json`, `recovery/latest.json`, `recovery/completion.json` | Original staged records and completion marker. Their checkpoint paths are relative to the run artifact root. |
+| `publication/manifest.json` | Schema-version-1 manifest with `run_id` and a `files` mapping from each other required artifact path to its `sha256` and byte count `bytes`. |
+
+Before success, validate the previously logged configuration against the
+fingerprint configuration except for its excluded `name`, and require the
+`git_commit` and `git_dirty` provenance tags. Their presence is not proof of
+material identity. Require one train and validation loss/accuracy record per
+epoch and the per-layer/expert train and validation routing and conditional
+auxiliary metric names required by the configured model. Validation-accuracy
+records must agree with the checkpoint history. These checks do not impose new
+numerical thresholds or establish metric correctness. LR remains logged at the
+configured cadence without a fixed publication-time sample count.
+
+Publish and reconcile individual files using the local MLflow artifact API.
+For unfinished runs, read existing files, skip matching bytes, and replace
+missing or mismatched files from validated staging. Read back the entire
+required artifact set and verify sizes and digests before setting
+`publication_state=verified`; record the fingerprint and schema-version tags
+and the manifest digest as `publication_manifest_sha256`. The tag is not
+successful completion: only after verification may the publisher set FINISHED,
+then reread and confirm the status before cleanup.
+
+For RUNNING, FAILED or KILLED runs, recovery requires an intact valid completion
+marker and repeats validation and artifact verification, even if a verified tag
+already exists. A FINISHED staged-v1 run is eligible only for read-only
+verification of the published manifest, its tag digest and required artifacts,
+followed by cleanup. It does not need an intact staging marker and must never
+republish or overwrite artifacts. Missing or invalid protocol, tag, manifest or
+artifacts is an error, not permission to repair a FINISHED run. Cleanup may be
+repeated when staging is partially or entirely absent.
+
+An ordinary publication error is recorded as FAILED best-effort; a post-fit
+KeyboardInterrupt is recorded as KILLED best-effort. Preserve an earlier FAILED
+or KILLED status on a failed recovery. If a termination request may have
+succeeded despite an error, reread status before any failure update; if status
+cannot be established, leave it unchanged. Never downgrade a confirmed FINISHED
+run. Surface the original error and retain staging before successful status;
+cleanup failures after success can leave only part of staging. These checks and
+local filesystem operations do not prove physical power-loss durability.
+
 ### Future interrupted-training resume
 
 This contract depends on the future MLflow-owned storage and recovery contract;
