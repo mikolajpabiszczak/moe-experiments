@@ -600,6 +600,42 @@ def test_preflight_failures_leave_no_reservation_or_staging(
         assert not (source.root / "cifar-100-python").exists()
 
 
+def test_unreserved_orphan_attempt_stops_evaluation_without_inference(
+    source: Source, device: torch.device
+) -> None:
+    orphan = source.client.create_run(
+        experiment_id=source.experiment_id,
+        tags={
+            "mlflow.parentRunId": source.run_id,
+            "source_run_id": source.run_id,
+            "evaluation_protocol": "staged-v1",
+            "evaluation_attempt": "1",
+            "publication_state": "pending",
+            "checkpoint_artifact": source.checkpoint_artifact,
+            "checkpoint_sha256": source.checkpoint_sha256,
+        },
+    )
+    orphan_id = orphan.info.run_id
+    source.client.set_terminated(run_id=orphan_id, status="FAILED")
+
+    with head_forward_hook(action=None) as forwards:
+        error = fail(arguments=source.evaluate_arguments(), device=device)
+        recover_error = fail(
+            arguments=source.recover_arguments(attempt=orphan_id, retry=False),
+            device=device,
+        )
+
+    assert not forwards
+    assert isinstance(error, ValueError)
+    assert orphan_id in str(error)
+    assert isinstance(recover_error, ValueError)
+    assert [run.info.run_id for run in source.attempts()] == [orphan_id]
+    assert "evaluation_run_id" not in source.source_run().data.tags
+    assert source.client.get_run(run_id=orphan_id).info.status == "FAILED"
+    staging = source.tracking / "staging"
+    assert not staging.exists() or not list(staging.iterdir())
+
+
 def test_failed_inference_requires_explicit_retry_of_latest_attempt(
     source: Source, device: torch.device, tmp_path: Path
 ) -> None:
