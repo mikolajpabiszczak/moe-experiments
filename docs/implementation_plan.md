@@ -844,12 +844,16 @@ roadmap does not approve their code, interfaces, tests or execution.
     random/loader/augmentation state.
   - Open: how generator state is captured; whether Lightning's
     `ModelCheckpoint` is kept for best selection; flushing mechanics.
-- [ ] **S12.4** Verified publication and recovery (depends on S12.3).
-  - Publish both checkpoints and metadata, verify integrity against staging,
-    record success only afterwards, clean successful staging and recover an
-    incomplete publication without retraining.
-  - Open: MLflow artifact layout; status/tag vocabulary for partial publication;
-    recovery command options; proof that training completed.
+- [x] **S12.4** Verified publication and recovery (depends on S12.3).
+  - Implemented the standalone deferred logger, post-fit completion marker,
+    staged evidence and metric-history validation, artifact manifest and
+    readback verification, recovery for unfinished publication, and
+    verification-only cleanup for finished runs. The recovery command requires
+    `--confirm-not-running`; training CLI and Task integration remain S12.5.
+  - The artifact layout, status/tag vocabulary, recovery options and completion
+    proof are specified in the experiment contract.
+  - Verified: all 210 training tests pass on CPU; Ruff, formatting, `ty`, diff
+    checks and commit hooks pass. Independent review found no remaining issue.
 - [ ] **S12.5** Training integration and Task freshness (depends on S12.2,
   S12.4).
   - Replace `--checkpoint`/`models/` outputs with staging, and match jobs by
