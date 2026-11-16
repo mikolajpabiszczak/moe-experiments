@@ -141,11 +141,15 @@ def _prepare_inference(
     return module, data_module
 
 
-def _attempts(*, client: MlflowClient, source: Run) -> list[Run]:
-    runs = client.search_runs(
+def _tagged_attempts(*, client: MlflowClient, source: Run) -> list[Run]:
+    return client.search_runs(
         experiment_ids=[source.info.experiment_id],
         filter_string=f"tags.source_run_id = '{source.info.run_id}'",
     )
+
+
+def _attempts(*, client: MlflowClient, source: Run) -> list[Run]:
+    runs = _tagged_attempts(client=client, source=source)
     attempts = sorted(
         runs, key=lambda run: int(run.data.tags["evaluation_attempt"])
     )
@@ -497,6 +501,13 @@ def evaluate(
                 finished[0].info.run_id,
             )
             return
+        orphans = _tagged_attempts(client=client, source=source)
+        if orphans:
+            names = ", ".join(sorted(run.info.run_id for run in orphans))
+            raise ValueError(
+                f"Source {run_id} has no reservation but has evaluation "
+                f"runs {names}; inspect them before evaluating"
+            )
         module, data_module = _prepare_inference(
             published=published, root=root
         )
