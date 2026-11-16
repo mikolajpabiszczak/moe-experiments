@@ -126,23 +126,41 @@ def test_invalid_commands_and_missing_options_do_not_start_work(
     assert not list(tmp_path.iterdir())
 
 
-def test_recover_publish_help_is_read_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    argnames=("command", "options"),
+    argvalues=[
+        ("publish", ()),
+        ("evaluation", ("--retry-inference", "--root", "--repository")),
+    ],
+)
+def test_recover_help_is_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    options: tuple[str, ...],
 ) -> None:
     # Regression: recovery help must not create a tracking store or start work.
     monkeypatch.chdir(path=tmp_path)
-    result = CliRunner().invoke(app=app, args=["recover", "publish", "--help"])
+    result = CliRunner().invoke(app=app, args=["recover", command, "--help"])
 
     assert result.exit_code == 0, result.output
     assert all(
         option in result.output
-        for option in ("--tracking-dir", "--run-id", "--confirm-not-running")
+        for option in (
+            "--tracking-dir",
+            "--run-id",
+            "--confirm-not-running",
+            *options,
+        )
     )
     assert not list(tmp_path.iterdir())
 
 
-def test_recover_publish_requires_confirmation_without_creating_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    argnames="command", argvalues=["publish", "evaluation"]
+)
+def test_recover_requires_confirmation_without_creating_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     # Regression: an explicit owner confirmation must precede recovery.
     monkeypatch.chdir(path=tmp_path)
@@ -150,7 +168,7 @@ def test_recover_publish_requires_confirmation_without_creating_store(
         app=app,
         args=[
             "recover",
-            "publish",
+            command,
             "--tracking-dir",
             str(object=tmp_path / "missing"),
             "--run-id",
@@ -162,8 +180,11 @@ def test_recover_publish_requires_confirmation_without_creating_store(
     assert not list(tmp_path.iterdir())
 
 
-def test_recover_publish_rejects_missing_store_without_creating_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    argnames="command", argvalues=["publish", "evaluation"]
+)
+def test_recover_rejects_missing_store_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     # Regression: recovery must not create an empty store for a missing run.
     monkeypatch.chdir(path=tmp_path)
@@ -171,7 +192,7 @@ def test_recover_publish_rejects_missing_store_without_creating_it(
         app=app,
         args=[
             "recover",
-            "publish",
+            command,
             "--tracking-dir",
             str(object=tmp_path / "missing"),
             "--run-id",
@@ -181,4 +202,30 @@ def test_recover_publish_rejects_missing_store_without_creating_it(
     )
 
     assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
+    assert not list(tmp_path.iterdir())
+
+
+def test_evaluate_rejects_missing_store_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: evaluation must not create a store, staging or dataset.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(
+        app=app,
+        args=[
+            "evaluate",
+            "--tracking-dir",
+            str(object=tmp_path / "missing"),
+            "--run-id",
+            "training-run",
+            "--root",
+            str(object=tmp_path / "data"),
+            "--repository",
+            str(object=tmp_path),
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
     assert not list(tmp_path.iterdir())
