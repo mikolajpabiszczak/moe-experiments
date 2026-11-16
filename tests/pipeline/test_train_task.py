@@ -80,8 +80,9 @@ def test_train_task_delegates_freshness_to_mlflow_and_keeps_data_dependencies(
     }
     config = tmp_path / "recipe.yaml"
     config.write_text(data="name: smoke\nseed: 7\n", encoding="utf-8")
+    split = tmp_path / "split.json"
     result = run_task(
-        arguments=["--dry", "train", f"CONFIG={config}"],
+        arguments=["--dry", "train", f"CONFIG={config}", f"SPLIT={split}"],
         directory=tmp_path,
     )
 
