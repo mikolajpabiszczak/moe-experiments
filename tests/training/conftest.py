@@ -127,6 +127,7 @@ def device_advisories(
                 category=UserWarning,
                 module=(
                     r"(moe_experiments\.models\.moe"
+                    r"|moe_experiments\.models\.moe\.ffn"
                     r"|torch\.autograd\.graph)$"
                 ),
             )
