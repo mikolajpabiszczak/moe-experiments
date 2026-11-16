@@ -174,6 +174,28 @@ def invoke_setup(
     )
 
 
+def test_setup_rejects_stale_fingerprint_digest(tmp_path: Path) -> None:
+    # Regression: a mutated payload must not be stored under its old digest.
+    config, fingerprint = make_fingerprint()
+    tracking_directory = tmp_path / "tracking"
+    tracking_directory.mkdir()
+    callback = EpochBoundaryCheckpoint(
+        tracking_directory=tracking_directory,
+        run_id="preflight",
+        fingerprint=fingerprint,
+    )
+    fingerprint.payload["code"] = "b" * 40
+
+    with pytest.raises(expected_exception=ValueError, match="digest"):
+        callback.setup(
+            trainer=make_trainer(settings=settings_from_config(config=config)),
+            pl_module=LinearModule(),
+            stage="fit",
+        )
+
+    assert not (tracking_directory / "staging").exists()
+
+
 @pytest.mark.parametrize(
     argnames="mismatch",
     argvalues=[
