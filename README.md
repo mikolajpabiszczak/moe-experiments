@@ -4,8 +4,9 @@ Dense Vision Transformer / sparse Mixture-of-Experts experiments on CIFAR-100
 with locally implemented PyTorch models, Lightning and MLflow. Compared models
 differ only in the Transformer FFN slot.
 
-Training, routing diagnostics, best-validation checkpoints and once-only test
-evaluation are implemented. Full comparisons remain owner-launched.
+Training, routing diagnostics, fingerprinted MLflow storage and best-validation
+selection are implemented. Evaluation storage remains on the legacy artifact
+layout until S12.6; full comparisons remain owner-launched.
 
 - [Specification](docs/experiment_spec.md): current contracts and future requirements.
 - [Implementation plan](docs/implementation_plan.md): steps and status.
@@ -58,11 +59,11 @@ implementation-module CLIs are no longer supported. Direct commands take
 explicit inputs; Task retains the defaults and preparation dependencies used
 below. See the [CLI contract](docs/experiment_spec.md#package-command-line-interface).
 
-The standalone `recover publish` command repairs publication or repeats cleanup
-only for a completed staged training attempt. The current `train` command does
-not yet create such attempts, and recovery does not resume training or retry
-final evaluation. Before using recovery, inspect the run and confirm that no
-process is still writing it:
+The `train` command now creates staged-v1 attempts. `recover publish` can
+publish a verified completed attempt or repeat verification-only cleanup; it
+does not resume training. Until S12.6, the current `evaluate` command supports
+legacy training artifacts only—do not evaluate staged-v1 runs. Before recovery,
+inspect the run and confirm that no process is still writing it:
 
 ```bash
 uv run moe-experiments recover publish --tracking-dir mlflow \
@@ -94,12 +95,13 @@ With data prepared:
 
 ```bash
 task train CONFIG=configs/dense_smoke.yaml \
-  SPLIT=data/splits/cifar100-smoke.json DIR=models/dense-smoke \
+  SPLIT=data/splits/cifar100-smoke.json \
   EXPERIMENT=dense-smoke TRACKING_DIR="$(pwd)/mlflow/smoke"
 ```
 
 Full backbone on MPS, batch 2, two epochs, six updates; caps apply per epoch.
-It fails without MPS. Smoke accuracy is not model-quality evidence.
+It fails without MPS. Checkpoints are staged and published to MLflow, not saved
+under `models/`. Smoke accuracy is not model-quality evidence.
 
 <a id="configuration"></a>
 
@@ -117,12 +119,14 @@ It fails without MPS. Smoke accuracy is not model-quality evidence.
 These are **full runs**: seed 1, MPS/float32, 200 epochs, all batches.
 
 ```bash
-task train CONFIG=configs/moe4_top2.yaml DIR=models/moe4_top2-seed1
+task train CONFIG=configs/moe4_top2.yaml
 ```
 
-DIR produces `best.ckpt`; explicit CHECKPOINT wins. Training verifies data and
-refreshes the split without downloading, and never evaluates the test set.
-Use new output paths: no overwrite, resume or `--force` bypass.
+Training verifies data and refreshes the split without downloading, and never
+evaluates the test set. Repeating unchanged inputs verifies the matching MLflow
+artifacts and skips training. Use `NEW_ATTEMPT=true` only to intentionally
+repeat a verified successful job; it cannot bypass an incomplete or invalid
+attempt. Training does not write a permanent checkpoint under `models/`.
 
 ### SoftMoE comparison variants
 
@@ -135,8 +139,7 @@ Use new output paths: no overwrite, resume or `--force` bypass.
 Also full seed-1 MPS runs, using the AA baseline's shared training settings:
 
 ```bash
-task train CONFIG=configs/softmoe4_k1p25_learn_k-aa.yaml \
-  DIR=models/softmoe4_k1p25_learn_k-aa-seed1
+task train CONFIG=configs/softmoe4_k1p25_learn_k-aa.yaml
 ```
 
 The k=1.25 pair isolates allocation learning. See the
@@ -156,8 +159,10 @@ MPS MoE is not exactly reproducible; see
 
 ## Final test evaluation
 
-After validation-based selection and training settings are settled, use a
-FINISHED training run ID and the same tracking directory:
+The current evaluator still requires legacy training artifacts. Until S12.6,
+do not pass it a staged-v1 run ID. For an existing legacy run, after
+validation-based selection and training settings are settled, use its FINISHED
+run ID and the same tracking directory:
 
 ```bash
 task evaluate RUN_ID="<successful-training-run-id>"
@@ -204,8 +209,10 @@ task check                    # lint, format verification, types
 task test -- --no-cov tests/config/test_data.py
 ```
 
-MLflow stores resolved config, git provenance, metrics and selected checkpoints.
-Gitignored data/models/tracking directories are not backups.
+MLflow stores training configuration, provenance, metrics, the selected Best
+checkpoint and the Latest recovery checkpoint. Incomplete attempts retain their
+local staging workspace under TRACKING_DIR; successful staging is cleaned after
+verified publication. Gitignored data and tracking directories are not backups.
 See [tracking](docs/experiment_spec.md#tracking),
 [development commands](docs/agent_workflow.md#commands) and [testing policy](docs/testing_policy.md).
 Prefer targeted tests without coverage; coverage is diagnostic, not acceptance.

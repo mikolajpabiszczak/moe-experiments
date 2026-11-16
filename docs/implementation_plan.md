@@ -858,8 +858,11 @@ roadmap does not approve their code, interfaces, tests or execution.
   S12.4).
   - Replace `--checkpoint`/`models/` outputs with staging, and match jobs by
     fingerprint: skip a verified success, stop for inspection, or start a new job.
-  - Open: how the tracking directory is supplied; `--new-attempt` options and
-    whether it may override an incomplete or unpublished match; skip output.
+  - Use required `--tracking-dir`; optional `--new-attempt` may repeat only a
+    verified successful match and never overrides incomplete or invalid work.
+    A skip exits successfully with an informational log.
+  - Task always invokes the training CLI; MLflow fingerprint matching owns
+    training freshness. New staged-v1 runs cannot be evaluated until S12.6.
 - [ ] **S12.6** Evaluation storage and recovery (depends on S12.4).
   - Source download from MLflow, reservation and linked per-attempt records,
     staged results payload, publication recovery and explicit full-test retry;

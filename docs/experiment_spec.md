@@ -12,8 +12,9 @@ and once-only final evaluation are implemented. AutoAugment, label smoothing
 and both six-variant recipe families are available, alongside a three-recipe
 soft AA comparison family. Full comparison runs and additional compute
 measurements are not automated or claimed complete. Fingerprinting, epoch
-staging and training-publication recovery also have standalone interfaces;
-they are not yet integrated into the training or evaluation commands.
+staging and training-publication recovery are integrated into training and
+Task freshness. Evaluation storage and recovery remain under the current legacy
+contract until S12.6.
 
 ## Goal and comparison
 
@@ -595,24 +596,26 @@ standalone CLIs and do not register their own applications.
 | `moe-experiments data download` | Validate the recipe and prepare its dataset. |
 | `moe-experiments data verify` | Validate the recipe and verify prepared data without downloading. |
 | `moe-experiments data split` | Write train/validation indices from the recipe. |
-| `moe-experiments train` | Fit using prepared data, an existing split and explicit outputs/tracking paths. |
-| `moe-experiments evaluate` | Evaluate a successful run's selected checkpoint, or resolve its output read-only with `--resolve-output`. |
-| `moe-experiments recover publish` | Recover publication or cleanup for a completed staged training attempt; the current train command does not create one. |
+| `moe-experiments train` | Fit using prepared data, an existing split and `--tracking-dir`; fingerprint-match a completed job or create a staged attempt. |
+| `moe-experiments evaluate` | Evaluate a legacy successful run's selected checkpoint, or resolve its output read-only with `--resolve-output`. Staged-v1 runs require S12.6 and are not evaluable yet. |
+| `moe-experiments recover publish` | Recover publication or verification-only cleanup for a completed staged training attempt. |
 | `moe-experiments benchmark` | Measure isolated real components with synthetic resident inputs and write a new local JSON report. |
 
 Root invocation without arguments displays help and never starts work.
 Root/subapp/command `--help` displays the corresponding interface; invalid
 commands and missing required options fail without starting an experiment.
-Existing command options and required arguments remain unchanged. Numerical
-settings come only from YAML; direct CLI paths resolve from the caller's working
-directory, without Task defaults or implicit preparation dependencies.
+Numerical settings come only from YAML; direct CLI paths resolve from the
+caller's working directory. `train` requires `--tracking-dir` and accepts
+`--new-attempt`; these do not supply numerical settings or preparation defaults.
 
-Task invokes this package interface and retains orchestration, defaults,
-dependency edges and freshness checks. Development commands and `tracking:ui`
-remain Task targets, not package subcommands. In particular, direct `train`
-does not download, verify as a separate stage or generate a split; its existing
-prepared-data validation remains required. Evaluation output resolution writes
-only the destination path to stdout, without reservation or inference.
+Task invokes this package interface and retains orchestration, defaults and
+data-preparation dependencies. Training freshness is decided by fingerprinted
+MLflow attempts, not Task checksum outputs; Task invokes `train` on each call.
+Development commands and `tracking:ui` remain Task targets, not package
+subcommands. Direct `train` does not download, run separate verify/split stages
+or generate a split; prepared-data and persisted-split validation remain
+required. Evaluation output resolution writes only the destination path to
+stdout, without reservation or inference.
 
 ## Component benchmarks (S11.1 contract)
 
@@ -764,11 +767,14 @@ base rates/config before optimizer/scheduler state; CLI resume is unsupported.
 
 The `moe-experiments train`
 [command](../src/moe_experiments/training/entrypoint.py) requires config,
-root, split, checkpoint, tracking database/artifact root, experiment and repository.
-Validate settings, prepared data/split, device and output before tracking;
-seed before model initialization/iteration. Use configured precision/budget/
-clipping/accumulation/caps/cadence, with native summary/progress.
-Fit never loads official test images or downloads/generates splits.
+root, split, tracking directory, experiment and repository; `--new-attempt`
+explicitly requests another attempt for an already verified successful match.
+Validate settings, prepared data/split, device, clean repository and the complete
+material-input fingerprint before creating a tracking run. Construct training
+components from that same validated configuration. Seed before model
+initialization/iteration. Use configured precision/budget/clipping/accumulation/
+caps/cadence, with native summary/progress. Fit never loads official test images
+or downloads/generates splits.
 
 Lightning uses `deterministic="warn"`, `benchmark=False`; warnings remain visible,
 without CPU fallback/indexing or routing changes. Exact replay is not guaranteed
@@ -781,46 +787,74 @@ warning-mode training is tested. Final comparison seeds are 1, 2, 3.
 
 ### Checkpoints and smoke checks
 
-Require a new `.ckpt` path without template braces; reject existing files/
-symlinks before tracking. No overwrite, resume, version suffix or `--force` bypass.
-Native ModelCheckpoint monitors epoch `val_accuracy`, maximum, top-one,
-after validation (`save_on_train_epoch_end=False`, `save_last=False`).
-Strict improvements replace the same path; ties retain the earliest best epoch.
-Loss/diagnostics do not select. Run all epochs; no early stopping or final
-in-memory reload. Save selected model/optimizer/scheduler/callback state;
-selected epoch/global step can precede completion. Failed runs may retain a
-checkpoint; retries need new paths.
+At each completed epoch, stage full Best and Latest checkpoints under
+`<tracking-dir>/staging/<run-id>/`. Best maximizes epoch `val_accuracy`, retaining
+the earliest epoch on ties; Latest records the most recent committed epoch and
+binds the Best selected at that boundary. Loss and routing diagnostics do not
+select. Run all configured epochs; no early stopping, resume, or final
+in-memory reload. Checkpoint and recovery-record replacement follows the
+crash-safe S12.3 contract. No permanent checkpoint is written under `models/`.
+
+After `Trainer.fit` returns successfully, validate the configured training
+budget and staged evidence, write the completion marker, publish and read back
+the required artifacts, and only then mark the run `FINISHED`. Remove staging
+only after verified success. Fit failures are `FAILED`; Ctrl-C is `KILLED`;
+failed or interrupted attempts retain staging for inspection. Publication errors
+also retain staging and do not imply successful completion. The S12.4 publication
+and recovery rules remain authoritative.
 
 [dense_smoke.yaml](../configs/dense_smoke.yaml) keeps the full backbone and
 training components: seed 1, split 45000/5000 with seed 42, MPS/float32,
 batch 2, two epochs/one warmup epoch, accumulation/cadence 1, three train/
 two validation batches per epoch. Six updates present 12 training/eight
-validation images. Use prepared data and explicit gitignored smoke paths.
-Verify changed seeded parameters, finite reloadable `(2,100)` logits,
-config/provenance/metrics/status and byte-identical checkpoint retrieval.
-Unchanged Task work preserves output bytes/mtime without a new run; changed
-inputs cannot overwrite. Smoke accuracy is not model-quality evidence.
+validation images. Use prepared data and explicit tracking storage. Verify
+changed seeded parameters, finite reloadable `(2,100)` logits, config/provenance/
+metrics/status and byte-identical published checkpoint retrieval. An unchanged
+job skips only after matching artifacts are verified; Task does not infer
+freshness from a local checkpoint. Smoke accuracy is not model-quality evidence.
 
 ## Tracking
 
-[build_mlflow_logger](../src/moe_experiments/training/tracking.py) uses native
-Lightning MLflow logging, explicit SQLite/separate local artifacts and a new run.
-Resolve caller-relative paths, create parents and reject experiment artifact
-location mismatches. Log nested `config/resolved.json` (recursive JsonValue),
-`git_commit` and lowercase `git_dirty`, including staged/unstaged/untracked
-non-ignored files. Missing repository/HEAD and storage errors propagate.
-Initialization failures mark created runs FAILED; cleanup errors are logged
-without replacing the original. Writes are synchronous.
+`build_mlflow_logger` uses native Lightning MLflow logging for the current
+legacy evaluation path, with an explicit SQLite database and separate local
+artifact root. It resolves caller-relative paths, creates parents and rejects
+experiment artifact-location mismatches. Evaluation logs `config/resolved.json`,
+`git_commit` and lowercase `git_dirty`; its initialization failures mark created
+runs `FAILED`, and cleanup errors do not replace the original exception. Writes
+are synchronous.
 
-Successful training is FINISHED, errors FAILED, Ctrl-C KILLED with nonzero exit
-and native checkpoint upload. No mid-epoch saving or SIGTERM/force-kill handling.
-LR is sampled at Trainer cadence. `MLFlowLogger(log_model=True)` uploads retained
-checkpoints at finalization, not every improvement or to a registry.
-Artifacts are `<stem>/<stem>.ckpt`, `metadata.yaml`, `aliases.txt` beneath
-the stem directory. Metadata stores score/callback settings; aliases are not
-weights. Retrieve by run ID/path; failed-run artifacts do not prove success.
+Training instead uses the selected tracking directory, containing `mlflow.db`
+and `artifacts/`, with a deferred-publication logger and the staged-v1 lifecycle.
+Each new run records the resolved configuration, Git provenance, fingerprint
+tags and `fingerprint/inputs.json`. The fingerprint requires a clean repository;
+its `git_dirty` provenance is therefore `false`. Metrics are logged
+synchronously. `Trainer.fit` success alone does not finish the run: staged
+completion and verified artifact readback must precede `FINISHED`. Fit errors
+are `FAILED`; Ctrl-C is `KILLED` with nonzero exit. Failed or interrupted runs
+retain staging; no mid-epoch checkpoint or SIGTERM/force-kill handling is added.
+LR remains sampled at Trainer cadence.
+
+Within the selected tracking store and experiment, training matches runs by the
+schema-versioned fingerprint tag. If successful matching runs exist, select the
+one with greatest MLflow `end_time`, breaking ties by lexicographically greatest
+run ID. Verify its staged-v1 publication state, manifest and required artifact
+bytes before skipping; a missing or invalid artifact is an error, never a reason
+to retrain or fall back to an older match. A skip exits successfully and logs
+the verified run ID and fingerprint through Loguru.
+
+If no verified successful match exists but any matching run is incomplete,
+failed, interrupted or has invalid/unpublished artifacts, stop for inspection
+instead of starting automatically. Otherwise create a new attempt. The explicit
+`--new-attempt` option may bypass the ordinary skip only when the selected
+matching success is verified and there is no incomplete or invalid matching
+attempt; it never overrides recovery or publication checks. With no existing
+match, training starts a new attempt. Task freshness cannot bypass these rules.
 
 ### Final test evaluation
+
+Until S12.6, this legacy evaluation contract applies only to runs produced by
+the legacy training artifact layout. New staged-v1 training runs must not be
+evaluated through this command.
 
 The `moe-experiments evaluate`
 [command](../src/moe_experiments/training/evaluate.py) requires tracking
@@ -858,31 +892,35 @@ bytes/status/metrics. Agents test synthetic inputs, not official test data.
 ### Pipeline and local artifacts
 
 [Taskfile.yml](../Taskfile.yml) invokes `moe-experiments` commands rather than
-implementation modules. It uses explicit dependencies and checksum
-`sources`/`generates` over recipe/code/toolchain inputs. Edges establish
-ordering; dependencies may run concurrently. Freshness is not provenance.
+implementation modules. Data and evaluation stages retain explicit dependencies
+and their applicable checksum freshness. Training is the exception: Task always
+invokes the training CLI after its preparation dependencies, and the CLI uses
+the material-input fingerprint and MLflow attempt records for freshness. Edges
+establish ordering; dependencies may run concurrently. Freshness is not provenance.
 
 | Stage | Inputs/defaults and behavior |
 | --- | --- |
 | `data:download` / `data:verify` | CONFIG/ROOT; check train/test/meta integrity, not existence alone. Verify never repairs/downloads. |
 | `data:split` | CONFIG; OUTPUT defaults to SPLIT, explicit OUTPUT wins; no images needed. |
-| `train` | CONFIG and DIR or CHECKPOINT; explicit CHECKPOINT wins over DIR/best.ckpt. Depends only on verify/split, never download/evaluate. |
-| `evaluate` | RUN_ID; no train/split/download dependencies. Read-only `--resolve-output` resolves before freshness, without reservation/inference, including after successful evaluation. |
+| `train` | CONFIG, ROOT, SPLIT and TRACKING_DIR; optional NEW_ATTEMPT requests a repeat of a verified success. Depends only on verify/split, never download/evaluate. Produces no local checkpoint output. |
+| `evaluate` | RUN_ID; no train/split/download dependencies. Read-only `--resolve-output` resolves before freshness, without reservation/inference, including after successful evaluation. It currently accepts only legacy training artifacts; staged-v1 runs wait for S12.6. |
 
 Defaults: ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
 EXPERIMENT=cifar100-comparison, CHECKPOINT_ARTIFACT=best/best.ckpt.
 Evaluation hashes quoted run/artifact/output/tracking identity into a bounded
 label and tracks resolved output; checksum inputs exclude the mutable database.
-Unchanged successful work skips execution, never bypassing output/reservation guards.
-Task paths resolve from repository root; direct CLI paths from caller directory.
-Default Task lists targets; `check` is nonmutating; `test` forwards `--` arguments.
+Unchanged successful evaluation skips execution, never bypassing output or
+reservation guards. Training matching, incomplete-attempt inspection and
+explicit repeat behavior follow the fingerprint contract above. Task paths
+resolve from repository root; direct CLI paths from caller directory. Default
+Task lists targets; `check` is nonmutating; `test` forwards `--` arguments.
 
 `tracking:ui` runs foreground on localhost, one worker, SQLite/direct artifacts.
 TRACKING_DIR must be absolute/local, PORT valid; defaults are repository mlflow/,
-port 5000, mlflow.db and artifacts/. Gitignored data/, models/, mlflow/ hold
-dataset/splits, checkpoints and tracking, but are not paths code may invent.
-New paths/formats require approval. Preserve database/artifacts/checkpoints:
-local storage is not an off-machine backup.
+port 5000, mlflow.db and artifacts/. Gitignored data/ and mlflow/ hold the dataset,
+split, tracking store and temporary staging; successful published checkpoints
+live in MLflow, not `models/`. Preserve database/artifacts/checkpoints: local
+storage is not an off-machine backup.
 
 ## Verification requirements
 
@@ -952,15 +990,17 @@ was exercised; the optional additional family smoke was skipped.
 
 ## Future comparison and open decisions
 
-These requirements remain approved but are not claims of implemented behavior.
+These future requirements remain approved; their implementation status is
+stated separately from the active contracts above.
 
-### Future MLflow-owned storage and recovery
+### MLflow-owned storage and recovery
 
-This contract describes a future replacement for the current training,
-tracking, evaluation and Task output rules above; those rules remain in force
-until this contract is implemented. No compatibility or migration of existing
-runs is required. Implementing this storage contract does not itself enable
-training resume or authorize extending a completed run.
+The training and Task-freshness portions of this contract are integrated as
+specified above. S12.6 will replace the legacy evaluation path. Until then, the
+current evaluator accepts only legacy training artifacts; do not evaluate new
+staged-v1 training runs. Existing legacy runs remain supported without
+migration. Implementing this storage contract does not itself enable training
+resume or authorize extending a completed run.
 
 Use the existing local SQLite database and local MLflow artifact store as the
 permanent run record. Keep shared dataset files and the persisted training
@@ -1060,10 +1100,11 @@ boundary double or numerical replay criterion requires its own Plan approval.
 Resume execution and its cross-attempt history follow the separate future
 contract below.
 
-Provisional interface names, with exact options decided at each implementing
-Plan gate: `moe-experiments train --new-attempt`, `moe-experiments recover
-publish` for training publication, `moe-experiments recover evaluation` for
-evaluation publication or explicit retry, and the Task variable `NEW_ATTEMPT`.
+The training interface is `moe-experiments train --tracking-dir PATH` with
+optional `--new-attempt`; Task passes its `TRACKING_DIR` and optional
+`NEW_ATTEMPT` variable. `moe-experiments recover publish` remains the explicit
+training-publication recovery command. `moe-experiments recover evaluation`
+remains provisional for evaluation publication or explicit retry.
 
 #### Fingerprint inventory and canonical form (schema version 2)
 
@@ -1145,8 +1186,11 @@ fingerprint that does not identify the effective Trainer.
 This is a partial consistency check, not full fingerprint verification. It does
 not establish that the model, optimizer parameters, data module, persisted split,
 dataset bytes, repository tree or runtime environment match the fingerprint.
-S12.5 must construct the fingerprint and training components from the same
-validated configuration and establish those remaining identities.
+The training entry point computes the fingerprint and constructs the model, data
+module and Trainer from the same validated configuration; it establishes the
+persisted split, dataset bytes, repository tree and runtime environment before
+creating the attempt. The staging validator remains a defensive check of the
+Trainer settings listed above, not a substitute for that input binding.
 
 Only `latest.json` additionally contains `best`: a complete, immutable snapshot
 of the Best recovery record applicable at Latest's boundary, including its
@@ -1292,9 +1336,10 @@ local filesystem operations do not prove physical power-loss durability.
 
 ### Future interrupted-training resume
 
-This contract depends on the future MLflow-owned storage and recovery contract;
-neither is implemented yet. It applies to an interrupted or failed training
-attempt continuing toward its **original** configured epoch and update budget.
+This contract depends on the MLflow-owned storage and recovery lifecycle
+implemented for training in S12.5. Resume itself is not implemented. It applies
+to an interrupted or failed training attempt continuing toward its **original**
+configured epoch and update budget.
 It does not extend a successfully completed run, change its schedule, perform
 fine-tuning or authorize model selection using test results. A failure after
 training completed but before successful publication uses publication recovery,
