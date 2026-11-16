@@ -1,3 +1,4 @@
+import subprocess
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -167,3 +168,41 @@ def loader_advisory(
             ),
         )
         yield
+
+
+def run_git(*, repository: Path, arguments: list[str]) -> str:
+    result = subprocess.run(
+        args=["git", "-C", str(object=repository), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def create_clean_repository(*, repository: Path) -> Path:
+    repository.mkdir(parents=True)
+    run_git(
+        repository=repository,
+        arguments=["init", "--quiet", "--initial-branch=main"],
+    )
+    run_git(
+        repository=repository,
+        arguments=["config", "user.name", "Training Test"],
+    )
+    run_git(
+        repository=repository,
+        arguments=[
+            "config",
+            "user.email",
+            "training-test@example.invalid",
+        ],
+    )
+    marker = repository / "source.txt"
+    marker.write_text(data="committed training fixture\n", encoding="utf-8")
+    run_git(repository=repository, arguments=["add", "source.txt"])
+    run_git(
+        repository=repository,
+        arguments=["commit", "--quiet", "--message", "fixture"],
+    )
+    return repository

@@ -26,7 +26,11 @@ from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
-from moe_experiments.training.tracking import MLFlowLogger, build_mlflow_logger
+from moe_experiments.training.tracking import (
+    DeferredPublicationMLFlowLogger,
+    create_deferred_training_run,
+    prepare_training_store,
+)
 from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
@@ -112,7 +116,7 @@ class StagingCase:
     config: ExperimentConfig
     data: CIFAR100DataModule
     module: ClassificationModule
-    tracking: MLFlowLogger
+    tracking: DeferredPublicationMLFlowLogger
     boundary: EpochBoundaryCheckpoint
     workspace: Path
     device: torch.device
@@ -182,17 +186,19 @@ def make_case(
         data_root=cifar_archive.root,
         repository=repository,
     )
-    tracking_directory = tmp_path / "tracking"
-    tracking = build_mlflow_logger(
-        database_path=tracking_directory / "mlflow.db",
-        artifact_root=tracking_directory / "artifacts",
+    tracking_directory, client, experiment_id = prepare_training_store(
+        tracking_directory=tmp_path / "tracking",
         experiment_name="staging-tests",
+    )
+    tracking, run_id = create_deferred_training_run(
+        client=client,
+        experiment_id=experiment_id,
+        tracking_directory=tracking_directory,
         run_name=config.name,
         repository_path=repository,
         resolved_config=config.model_dump(mode="json"),
+        fingerprint=fingerprint,
     )
-    run_id = tracking.run_id
-    assert isinstance(run_id, str)
     boundary = EpochBoundaryCheckpoint(
         tracking_directory=tracking_directory,
         run_id=run_id,

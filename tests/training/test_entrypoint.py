@@ -1,7 +1,6 @@
 import json
 import re
 import shutil
-import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -36,6 +35,7 @@ from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
 from tests.training.conftest import (
+    create_clean_repository,
     device_advisories,
     loader_advisory,
     unattached_logging,
@@ -45,44 +45,6 @@ from tests.training.test_tracking import (
 )
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
-
-
-def run_git(*, repository: Path, arguments: list[str]) -> str:
-    result = subprocess.run(
-        args=["git", "-C", str(object=repository), *arguments],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
-
-
-def create_clean_repository(*, repository: Path) -> Path:
-    repository.mkdir(parents=True)
-    run_git(
-        repository=repository,
-        arguments=["init", "--quiet", "--initial-branch=main"],
-    )
-    run_git(
-        repository=repository,
-        arguments=["config", "user.name", "Training Test"],
-    )
-    run_git(
-        repository=repository,
-        arguments=[
-            "config",
-            "user.email",
-            "training-test@example.invalid",
-        ],
-    )
-    marker = repository / "source.txt"
-    marker.write_text(data="committed training fixture\n", encoding="utf-8")
-    run_git(repository=repository, arguments=["add", "source.txt"])
-    run_git(
-        repository=repository,
-        arguments=["commit", "--quiet", "--message", "fixture"],
-    )
-    return repository
 
 
 def published_best_checkpoint(
