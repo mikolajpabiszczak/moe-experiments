@@ -33,7 +33,6 @@ from moe_experiments.training.publication import (
 )
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
-    DeferredPublicationMLFlowLogger,
     MLFlowInterruptCallback,
 )
 from tests.data.conftest import CifarArchive
@@ -146,9 +145,6 @@ def make_publication_case(
                 dictionary=case.config.model_dump(mode="json"),
                 artifact_file="config/resolved.json",
             )
-        case.tracking = DeferredPublicationMLFlowLogger(
-            tracking_directory=tracking_directory, run_id=run_id
-        )
         if fail_during_prepare:
             case.data.root = tmp_path / "missing-data"
         validation = FitValidation(correct_epochs=(True, False, False))
