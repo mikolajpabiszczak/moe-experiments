@@ -2,7 +2,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import override
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.loggers import MLFlowLogger as NativeMLFlowLogger
@@ -13,6 +13,11 @@ from mlflow.tracking.client import MlflowClient
 type JsonValue = (
     str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 )
+
+
+def _sqlite_tracking_uri(*, database_path: Path) -> str:
+    encoded_path = quote(string=database_path.as_posix(), safe="/")
+    return f"sqlite:///{encoded_path}"
 
 
 class MLFlowLogger(NativeMLFlowLogger):
@@ -77,7 +82,9 @@ def _local_training_run(
         or database_path.is_relative_to(other=staging_root)
     ):
         raise ValueError("Tracking storage must be separate from staging")
-    client = MlflowClient(tracking_uri=f"sqlite:///{database_path}")
+    client = MlflowClient(
+        tracking_uri=_sqlite_tracking_uri(database_path=database_path)
+    )
     run = client.get_run(run_id=run_id)
     if (
         run.info.lifecycle_stage != "active"
@@ -124,7 +131,9 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         ):
             raise ValueError("Run is not a new running training attempt")
         super().__init__(
-            tracking_uri=f"sqlite:///{directory / 'mlflow.db'}",
+            tracking_uri=_sqlite_tracking_uri(
+                database_path=directory / "mlflow.db"
+            ),
             run_id=run_id,
             synchronous=True,
             log_model=False,
@@ -167,7 +176,10 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             sys.exception(), KeyboardInterrupt
         ):
             self.interrupted = True
-        super().finalize(status=status)
+        # Lightning can fail before the native logger initializes on first use.
+        run = self.experiment.get_run(run_id=self.run_id)
+        if run.info.status == "RUNNING":
+            super().finalize(status=status)
 
 
 class MLFlowInterruptCallback(Callback):
@@ -272,7 +284,7 @@ def build_mlflow_logger(
         )
     database_path.parent.mkdir(parents=True, exist_ok=True)
     artifact_root.mkdir(parents=True, exist_ok=True)
-    tracking_uri = f"sqlite:///{database_path}"
+    tracking_uri = _sqlite_tracking_uri(database_path=database_path)
     artifact_uri = artifact_root.as_uri()
     client = MlflowClient(tracking_uri=tracking_uri)
     experiment = client.get_experiment_by_name(name=experiment_name)
