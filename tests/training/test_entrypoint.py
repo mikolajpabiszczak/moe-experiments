@@ -609,6 +609,7 @@ def test_changed_configuration_starts_a_distinct_training_attempt(
 
 def test_new_attempt_cannot_override_an_incomplete_match(
     arguments: list[str],
+    dataset_boundary: DatasetBoundary,
     cifar_archive: CifarArchive,
     tmp_path: Path,
 ) -> None:
