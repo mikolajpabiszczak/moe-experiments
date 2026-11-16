@@ -16,7 +16,10 @@ from pydantic import ValidationError
 
 from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
-from moe_experiments.training.fingerprint import FingerprintResult
+from moe_experiments.training.fingerprint import (
+    FingerprintResult,
+    _canonical_json_bytes,
+)
 
 
 class _HistoryPoint(TypedDict):
@@ -138,12 +141,19 @@ class EpochBoundaryCheckpoint(Checkpoint):
             stage: Lightning stage; only `fit` creates staging.
 
         Raises:
-            ValueError: If the Trainer does not use supported epoch boundaries.
+            ValueError: If the fingerprint digest does not match its payload
+                or the Trainer does not use supported epoch boundaries.
             FileExistsError: If this attempt's workspace already exists.
             OSError: If staging cannot be created or durably written.
         """
         if stage != "fit":
             return
+        canonical_payload = _canonical_json_bytes(
+            payload=self.fingerprint.payload
+        )
+        digest = hashlib.sha256(canonical_payload).hexdigest()
+        if digest != self.fingerprint.digest:
+            raise ValueError("Fingerprint digest does not match its payload")
         self._validate_trainer(trainer=trainer)
         staging = self.tracking_directory / "staging"
         staging.mkdir(exist_ok=True)
