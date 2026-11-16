@@ -3405,3 +3405,26 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Distinguish a downloaded verification copy from the permanent
   local artifact when designing corruption and recovery checks. The corrected
   test exercises an injected cleanup failure, not a physical power failure.
+
+### 2026-11-16 · Implementation · Close S12.4 tracking-isolation gaps
+- **Context:** S12.4 review follow-up; red commit `ee6b4e5`, green commit
+  `392ce94`. Real local MLflow and synthetic CPU Trainer fixtures only; no
+  owner training run or dataset download.
+- **Observation:** Deferred publication now rejects symlinked database/artifact
+  entries and artifact URIs that do not resolve to the owning run's directory.
+  A fit-time `KeyboardInterrupt` is recorded as `KILLED` even without the
+  optional interruption callback. Direct tests also protect unfinished artifact
+  repair and metric-step validation, which were already implemented.
+- **Evidence / reasoning:** The independent S12.4 review found that resolved
+  storage paths could escape the configured directory or alias another run,
+  and that interruption status depended on an optional callback. Real MLflow
+  3.16.1 uses `<artifact-root>/<run_id>/artifacts`; inspection and local-run
+  tests establish that path, rather than a new storage convention. Lightning
+  invokes logger finalization inside its active `KeyboardInterrupt` handler;
+  the real deferred-logger fit test verifies detection without a callback.
+  Before the fix, the new tests showed the path/status gaps; the focused set
+  and all training tests passed after implementation, with Ruff and `ty` checks.
+- **Consequence:** Keep the tracking database and artifact root contained in the
+  resolved tracking directory, preserve MLflow's per-run artifact isolation,
+  and do not make standalone S12.4 status correctness depend on CLI callback
+  wiring. Training-command integration remains S12.5.
