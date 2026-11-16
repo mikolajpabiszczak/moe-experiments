@@ -868,7 +868,7 @@ roadmap does not approve their code, interfaces, tests or execution.
     Ruff lint/format, `ty`, and diff checks pass. Independent review found no
     implementation defect after bounded MPS replay evidence was supplied. No
     downloads, official-test evaluation or full training runs.
-- [ ] **S12.6** Evaluation storage and recovery (depends on S12.4).
+- [x] **S12.6** Evaluation storage and recovery (depends on S12.4).
   - Source download from MLflow, reservation and linked per-attempt records,
     staged results payload, publication recovery and explicit full-test retry;
     Task evaluation freshness replaced.
