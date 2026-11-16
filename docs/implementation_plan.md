@@ -15,8 +15,8 @@ gate. They are not decided in advance. Requirements and approved decisions
 belong in [experiment_spec.md](experiment_spec.md); this plan schedules work.
 Unnumbered maintenance follows the same gates without changing these statuses.
 
-Completed-step verification descriptions are historical evidence, not testing
-requirements for future work. Follow the current
+Completed-step descriptions record historical behavior, approvals and evidence,
+not current contracts or testing requirements. Follow the current
 [testing policy](testing_policy.md) and
 [verification requirements](experiment_spec.md#verification-requirements).
 The policy revision does not authorize test cleanup outside a separately
@@ -816,19 +816,19 @@ comparisons remain owner-launched.
 
 ## Phase 12: Experiment storage and recovery
 
-The [future storage contract](experiment_spec.md#future-mlflow-owned-storage-and-recovery)
-replaces the current local-output lifecycle only after implementation. It does
-not implement resume or require migration of existing runs. Failed/incomplete
-staging remains until the owner explicitly decides to discard it.
+The [MLflow-owned storage contract](experiment_spec.md#mlflow-owned-storage-and-recovery)
+is implemented for training, evaluation and Task freshness. It does not
+implement resume or migrate existing runs. Failed/incomplete staging remains
+until the owner explicitly decides to discard it.
 
 The separate [future resume contract](experiment_spec.md#future-interrupted-training-resume)
 continues an interrupted attempt toward its original budget in a linked MLflow
 attempt. It does not extend successfully completed runs. Resume depends on the
 storage contract and is not currently implemented.
 
-Resume steps are scheduled only after this storage contract is implemented.
-Each step below raises its listed open decisions at its own Plan gate; this
-roadmap does not approve their code, interfaces, tests or execution.
+Resume work follows storage and requires its own planned steps. Each step below
+raises its listed open decisions at its own Plan gate; this roadmap does not
+approve their code, interfaces, tests or execution.
 
 - [x] **S12.1** Storage contracts (documentation only).
   - Number these steps; specify the fingerprint inventory, canonical form and
@@ -861,8 +861,8 @@ roadmap does not approve their code, interfaces, tests or execution.
     `--new-attempt` only for verified matches without unresolved attempts. New
     runs stage Best/Latest and finish only after verified publication. Task
     always invokes `train` with `TRACKING_DIR`; MLflow matching owns freshness
-    while data verification/split dependencies remain. New staged-v1 runs
-    cannot be evaluated until S12.6.
+    while data verification/split dependencies remain. At this step, staged-v1
+    runs could not yet be evaluated; S12.6 added that support.
   - Verified: focused train/Task/CLI checks and the broader training/pipeline/
     CLI suite pass on CPU; selected dense, top-2 and soft MPS CLI checks pass.
     Ruff lint/format, `ty`, and diff checks pass. Independent review found no

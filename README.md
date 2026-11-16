@@ -183,7 +183,9 @@ uv run moe-experiments recover evaluation --tracking-dir "$(pwd)/mlflow" \
 
 This publishes staged results without inference. Only if no results were
 staged, `--retry-inference --root data/cifar100 --repository .` creates a new,
-disclosed attempt. See [evaluation rules](docs/experiment_spec.md#final-test-evaluation).
+disclosed attempt. An unreserved orphan attempt also stops evaluation and
+requires manual owner inspection and resolution; this recovery command cannot
+recover it. See [evaluation rules](docs/experiment_spec.md#final-test-evaluation).
 
 For the chosen comparison family, collect seeds 1/2/3 and report test-accuracy
 mean/std, never tune on test results. Comparison aggregation and whole-training
@@ -222,10 +224,13 @@ task test -- --no-cov tests/config/test_data.py
 
 MLflow stores training configuration, provenance, metrics, the selected Best
 checkpoint and the Latest recovery checkpoint, plus test evaluation attempts as
-child runs. Incomplete attempts retain their
-local staging workspace under TRACKING_DIR; successful staging is cleaned after
-verified publication. Gitignored data and tracking directories are not backups.
-See [tracking](docs/experiment_spec.md#tracking),
+child runs. Incomplete attempts retain their local staging workspace under
+TRACKING_DIR; successful staging is cleaned after verified publication. Training
+requires a clean repository and fingerprints its entire tracked Git tree, so
+committed documentation and recipe changes identify a different training job.
+Back up `mlflow.db` and `artifacts/` together; local data and tracking directories
+are not off-machine backups. See
+[storage and recovery](docs/experiment_spec.md#mlflow-owned-storage-and-recovery),
 [development commands](docs/agent_workflow.md#commands) and [testing policy](docs/testing_policy.md).
 Prefer targeted tests without coverage; coverage is diagnostic, not acceptance.
 Tests default to CPU; selected numerical checks accept `--device=mps|cuda`.

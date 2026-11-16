@@ -977,7 +977,8 @@ establish ordering; dependencies may run concurrently. Freshness is not provenan
 
 Defaults: ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
 EXPERIMENT=cifar100-comparison. Training matching, incomplete-attempt
-inspection and explicit repeat behavior follow the fingerprint contract above;
+inspection and explicit repeat behavior follow the
+[fingerprint contract](#fingerprint-inventory-and-canonical-form-schema-version-2);
 evaluation reservation, skipping and recovery follow the final-evaluation
 contract. Recovery commands are not Task targets. Task paths
 resolve from repository root; direct CLI paths from caller directory. Default
@@ -990,105 +991,33 @@ split, tracking store and temporary staging; successful published checkpoints
 live in MLflow, not `models/`. Preserve database/artifacts/checkpoints: local
 storage is not an off-machine backup.
 
-## Verification requirements
-
-The [testing policy](testing_policy.md) owns test mechanics. Protect these behaviors,
-not a prescribed test count, arrangement or coverage percentage:
-
-- Model mathematics: attention layout/scaling, patch order, residual/norm
-  placement, CLS classification and independent parameters.
-- Routing: raw gates, top-k/ties, capacity/dropping, token order and separate
-  task/auxiliary gradients, including overflow.
-- Data: complete disjoint ordered partitions, image/label alignment,
-  training-only augmentation and advancing/replayable loader sequences.
-- Training: loss composition, actual update scheduling/accumulation tails,
-  clipping, weighted metrics and independent stage/epoch reset.
-- Learning: fixed balanced input-dependent multi-class data, substantial
-  loss reduction and high accuracy within a justified bounded budget.
-- Lifecycle: best-validation selection/reload, config/provenance,
-  tracking failure/interrupt handling and preservation of existing outputs.
-- Evaluation: saved config/selected weights, every example, once-only testing,
-  publication recovery without inference and explicit retry only after an
-  incomplete attempt.
-- Recipes: shared settings, architecture and parameter-budget relationships.
-
-Use synthetic/temporary inputs and real checkpoint/tracking integration.
-Full-cardinality checks belong where cardinality is the requirement.
-Distinguish tested/unexecuted behavior and backend limitations; instrumentation
-does not establish production checks. Test changes and numerical criteria/
-budgets need their own approved step.
-
-### Synthetic learning smoke contract
-
-- Fixed six RGB 4x4 images, two per class: only the target channel is nonzero,
-  filled with intensity 0.5 or 1.0.
-- Both models: patch 2, width 8, one block, two heads, three classes, zero
-  dropout, CLS scale 0.02. Dense FFN width 16; MoE changes only the FFN to
-  two width-16 experts, top-1, capacity factor 2.0 (no overflow).
-- Seed 0, full six-example batches, exactly 40 updates. AdamW LR 0.03,
-  decay 0, betas (0.9,0.999), epsilon 1e-8; zero warmup, min LR=base LR,
-  smoothing 0, clipping 1.0, MoE-only auxiliary weight 0.01.
-- Independently measure unsmoothed cross-entropy/accuracy with dropout off,
-  reordering examples for final evaluation. Initial/final losses must be
-  finite; final loss <=25% of initial, accuracy >=95% (all six correct).
-  A constant predictor cannot exceed one-third accuracy.
-- CPU required; selected MPS checks use the identical recipe, not an
-  exact-replay guarantee. Report unexecuted backends. Do not weaken criteria
-  or tune one variant separately; failures need investigation/approved revision.
-
-### Existing compatibility allowances
-
-- Existing localhost CIFAR archives, lazy FakeData dataset-constructor
-  substitutes and tracking-initialization failure injection are permitted.
-  New boundary substitutes require Plan approval.
-- Separately approved owner-data loading smokes use a few train/validation
-  batches and an explicit temporary split, never downloads/training/test images.
-- Narrow reviewed filters may handle known Lightning missing-Trainer,
-  low-worker/unused-GPU advisories, LeafSpec/SQLAlchemy noload deprecations
-  and MPS determinism warnings, not freeze their occurrence/prose/filenames.
-- MPS MoE exact replay remains the unexecuted exception described above;
-  CPU, dense MPS and loader replay remain enforced.
-- Six line-specific `# ty: ignore[missing-argument]` annotations cover
-  verified wrapped-TorchMetrics false missing-self diagnostics; no other
-  type rules are suppressed. Native JSON alias/typed target-shape constant
-  retain runtime checking without exemptions.
-
-No global/production suppression or dependency change is authorized.
-Existing exceptions remain until separately reviewed; revisit upstream fixes.
-Recipe conformance does not prove combined MoE/AutoAugment/smoothing training
-was exercised; the optional additional family smoke was skipped.
-
-## Future comparison and open decisions
-
-These future requirements remain approved; their implementation status is
-stated separately from the active contracts above.
-
 ### MLflow-owned storage and recovery
 
-The training, evaluation and Task-freshness portions of this contract are
-integrated as specified above. Runs from the earlier legacy artifact layout are
-neither migrated nor supported by the current commands. Implementing this
-storage contract does not itself enable training resume or authorize extending
-a completed run.
+The training, evaluation and Task-freshness lifecycle is implemented. Runs from
+the earlier legacy artifact layout are neither migrated nor supported by the
+current commands. This lifecycle does not implement training resume or authorize
+extending a completed run.
 
-Use the existing local SQLite database and local MLflow artifact store as the
-permanent run record. Keep shared dataset files and the persisted training
-split as external inputs; record their identities with the run. The resolved
+The local SQLite database and local MLflow artifact store form the permanent
+run record. Shared dataset files and the persisted training split remain
+external inputs; their identities are recorded with the run. The resolved
 configuration, provenance, metrics, selected checkpoint, latest full recovery
 checkpoint and final evaluation results belong to MLflow. The database and
 artifact directory must be backed up together; neither staging nor local
 MLflow storage is an off-machine backup.
 
-Create a persistent per-run workspace under the configured tracking directory,
-separate from MLflow's permanent artifacts. Use run IDs to avoid collisions.
-Do not require permanent checkpoint or evaluation JSON files in `models/`.
-Temporary artifact downloads for evaluation may be removed after use. Once
-publication and run status are verified, remove successful-run staging. Retain
-staging for incomplete, interrupted or failed training and evaluation runs
-indefinitely until the owner explicitly decides to discard it. Never silently
-delete existing run data or treat a surviving checkpoint as proof of success.
+Training and evaluation use per-run workspaces under the configured tracking
+directory, separate from MLflow's permanent artifacts; run IDs avoid collisions.
+No permanent checkpoint or evaluation JSON files are required in `models/`.
+Temporary artifact downloads for evaluation may be removed after use.
+After publication and run status are verified, successful-run staging is
+removed. Staging for incomplete, interrupted or failed training and evaluation
+runs is retained indefinitely until the owner explicitly decides to discard it.
+Never silently delete existing run data or treat a surviving checkpoint as proof
+of success.
 
-At each completed training epoch, after validation, preserve two distinct roles:
+At each completed training epoch, after validation, staging preserves two
+distinct roles:
 
 - **Best:** the full checkpoint selected by maximum validation accuracy,
   retaining the earliest epoch on ties. This remains the evaluation checkpoint.
@@ -1107,9 +1036,9 @@ selection history, as defined below. Interrupted writes must preserve the
 previous valid boundary, even if the independent Best record advances first.
 Do not claim exact replay on unsupported or nondeterministic backends.
 
-After training completes, publish **both** best and latest full checkpoints
-and required selection/recovery metadata as MLflow artifacts. Verify artifact
-integrity against the staged files before recording successful completion and
+After training completes, **both** best and latest full checkpoints and required
+selection/recovery metadata are published as MLflow artifacts. Their integrity
+is verified against the staged files before recording successful completion and
 before deleting staging. If training, publication or status recording fails,
 retain the working files and surface the failure. A crash can leave a running
 or partially published run; inspection or recovery must not invent successful
@@ -1117,16 +1046,16 @@ completion. Recovery may retry publication of a provably completed run without
 retraining; it must not automatically resume training or promote an incomplete
 run to successful. Repeating cleanup after a crash must not damage artifacts.
 
-Evaluation continues to require a successful source and its selected best
-weights. Maintain a source-level reservation and a linked record for each
-evaluation attempt. Stage a completed results payload before publication; store
-metrics and `evaluation/results.json` in the evaluation run. No permanent local
+Evaluation requires a successful source and its selected best weights. A
+source-level reservation and linked record identify each evaluation attempt.
+A completed results payload is staged before publication; metrics and
+`evaluation/results.json` are stored in the evaluation run. No permanent local
 JSON is required. If publication fails after a complete payload is safely staged,
 recovery publishes that payload without inference. If inference fails or is
 interrupted and no complete payload survives, an explicit recovery command may
 retry the full test evaluation. Do not retry automatically. This is an
-intentional exception to the current once-only inference rule, not permission to
-repeat a successfully completed evaluation or tune on test results.
+intentional exception to once-only inference, not permission to repeat a
+successfully completed evaluation or tune on test results.
 
 Each retry uses the same verified source checkpoint, configuration, official
 test data and evaluation settings. Retain the reservation and all prior attempt
@@ -1136,9 +1065,9 @@ starting another, under the existing sequential single-owner policy. Publish a
 complete result only after the full test set has been evaluated. Preserve source
 artifacts, metrics and status; record the retry and disclose it in reporting.
 
-Replace local-output-based Task freshness with a versioned fingerprint of all
-material training inputs: resolved numerical configuration, exact ordered split,
-dataset identity, the clean repository's Git tree identity, toolchain and runtime
+Task always invokes training; MLflow uses a versioned fingerprint of all material
+training inputs: resolved numerical configuration, exact ordered split, dataset
+identity, the clean repository's Git tree identity, toolchain and runtime
 environment. Reject staged, unstaged or non-ignored untracked changes rather
 than fingerprinting an uncommitted worktree. Do not make directory locations or
 timestamps stand in for content. Store the fingerprint and its input identities
@@ -1158,7 +1087,7 @@ with the greatest MLflow `end_time`, breaking ties by the lexicographically
 greatest run ID. Never use `--force` or Task freshness to bypass recovery or the
 source-level evaluation reservation and successful-result guard.
 
-Implementation must verify with small real local checkpoint/MLflow lifecycles:
+Verify storage with small real local checkpoint/MLflow lifecycles:
 best versus latest selection, epoch-boundary state, failed and interrupted
 retention, crash-safe replacement, byte-identical publication, incomplete
 publication recovery, fingerprint changes and unchanged-job skipping, missing
@@ -1234,12 +1163,13 @@ through `fingerprint` and `fingerprint.json`. A record's `run_id` identifies its
 owning attempt, not necessarily the attempt that produced its checkpoint bytes;
 inherited Best checkpoint origin is preserved separately as lineage metadata.
 
-Before creating a staging workspace, S12.3 recomputes the SHA-256 digest of the
-entire fingerprint payload using the schema-v2 canonical JSON encoding and
-rejects a mismatch with the supplied digest. This verifies digest/payload
-consistency, not the payload's correspondence to material experiment inputs.
+Before creating a staging workspace, the staging lifecycle recomputes the
+SHA-256 digest of the entire fingerprint payload using the schema-v2 canonical
+JSON encoding and rejects a mismatch with the supplied digest. This verifies
+digest/payload consistency, not the payload's correspondence to material
+experiment inputs.
 
-Before committing recovery records, S12.3 staging validates the effective
+Before committing recovery records, staging validates the effective
 Trainer settings against the corresponding values in `fingerprint.json`'s
 configuration: device, precision, logging cadence, epoch budget, train and
 validation batch limits, gradient accumulation and clipping threshold. It also
@@ -1304,13 +1234,12 @@ identities and does not establish successful publication.
 
 #### Standalone training publication and recovery (S12.4 contract)
 
-S12.4 supplies a standalone publication lifecycle; it does not wire staging into
-the current training command or change Task freshness or evaluation. S12.5 binds
-the material inputs and integrates training. S12.6 updates evaluation. Existing
-training and evaluation runs do not need migration or compatibility with this
-new artifact layout.
+Training binds the material inputs and integrates this publication lifecycle.
+Evaluation uses its own publication and recovery protocol. Training and
+evaluation runs from the earlier artifact layout are neither migrated nor
+supported by the current commands.
 
-The opt-in `DeferredPublicationMLFlowLogger(*, tracking_directory: Path,
+`DeferredPublicationMLFlowLogger(*, tracking_directory: Path,
 run_id: str)` attaches to an existing training run in the directory's local
 `mlflow.db`, logs synchronously, and disables native checkpoint upload. It
 records `storage_protocol=staged-v1` and `publication_state=pending`. Lightning's
@@ -1319,10 +1248,10 @@ FAILED and fit interruptions KILLED.
 
 `record_training_completion(*, trainer: Trainer, tracking_directory: Path,
 run_id: str) -> None` is called sequentially only after `Trainer.fit` returns
-successfully. It requires the finished fitting Trainer, the matching opt-in
-logger and staging callback, and the configured epoch and update budget. A
-shared validator verifies staging before marker creation and again during
-unfinished-run publication or recovery:
+successfully. It requires the finished fitting Trainer, the matching deferred
+logger and staging callback, and the configured epoch and update budget. A shared
+validator verifies staging before marker creation and again during unfinished-run
+publication or recovery:
 
 - Check record schemas, roles, run IDs and fingerprint, safe staging-relative
   checkpoint paths, checkpoint sizes and SHA-256 digests, and canonical
@@ -1403,6 +1332,79 @@ run. Surface the original error and retain staging before successful status;
 cleanup failures after success can leave only part of staging. These checks and
 local filesystem operations do not prove physical power-loss durability.
 
+## Verification requirements
+
+The [testing policy](testing_policy.md) owns test mechanics. Protect these behaviors,
+not a prescribed test count, arrangement or coverage percentage:
+
+- Model mathematics: attention layout/scaling, patch order, residual/norm
+  placement, CLS classification and independent parameters.
+- Routing: raw gates, top-k/ties, capacity/dropping, token order and separate
+  task/auxiliary gradients, including overflow.
+- Data: complete disjoint ordered partitions, image/label alignment,
+  training-only augmentation and advancing/replayable loader sequences.
+- Training: loss composition, actual update scheduling/accumulation tails,
+  clipping, weighted metrics and independent stage/epoch reset.
+- Learning: fixed balanced input-dependent multi-class data, substantial
+  loss reduction and high accuracy within a justified bounded budget.
+- Lifecycle: best-validation selection/reload, config/provenance,
+  tracking failure/interrupt handling and preservation of existing outputs.
+- Evaluation: saved config/selected weights, every example, once-only testing,
+  publication recovery without inference and explicit retry only after an
+  incomplete attempt.
+- Recipes: shared settings, architecture and parameter-budget relationships.
+
+Use synthetic/temporary inputs and real checkpoint/tracking integration.
+Full-cardinality checks belong where cardinality is the requirement.
+Distinguish tested/unexecuted behavior and backend limitations; instrumentation
+does not establish production checks. Test changes and numerical criteria/
+budgets need their own approved step.
+
+### Synthetic learning smoke contract
+
+- Fixed six RGB 4x4 images, two per class: only the target channel is nonzero,
+  filled with intensity 0.5 or 1.0.
+- Both models: patch 2, width 8, one block, two heads, three classes, zero
+  dropout, CLS scale 0.02. Dense FFN width 16; MoE changes only the FFN to
+  two width-16 experts, top-1, capacity factor 2.0 (no overflow).
+- Seed 0, full six-example batches, exactly 40 updates. AdamW LR 0.03,
+  decay 0, betas (0.9,0.999), epsilon 1e-8; zero warmup, min LR=base LR,
+  smoothing 0, clipping 1.0, MoE-only auxiliary weight 0.01.
+- Independently measure unsmoothed cross-entropy/accuracy with dropout off,
+  reordering examples for final evaluation. Initial/final losses must be
+  finite; final loss <=25% of initial, accuracy >=95% (all six correct).
+  A constant predictor cannot exceed one-third accuracy.
+- CPU required; selected MPS checks use the identical recipe, not an
+  exact-replay guarantee. Report unexecuted backends. Do not weaken criteria
+  or tune one variant separately; failures need investigation/approved revision.
+
+### Existing compatibility allowances
+
+- Existing localhost CIFAR archives, lazy FakeData dataset-constructor
+  substitutes and tracking-initialization failure injection are permitted.
+  New boundary substitutes require Plan approval.
+- Separately approved owner-data loading smokes use a few train/validation
+  batches and an explicit temporary split, never downloads/training/test images.
+- Narrow reviewed filters may handle known Lightning missing-Trainer,
+  low-worker/unused-GPU advisories, LeafSpec/SQLAlchemy noload deprecations
+  and MPS determinism warnings, not freeze their occurrence/prose/filenames.
+- MPS MoE exact replay remains the unexecuted exception described above;
+  CPU, dense MPS and loader replay remain enforced.
+- Six line-specific `# ty: ignore[missing-argument]` annotations cover
+  verified wrapped-TorchMetrics false missing-self diagnostics; no other
+  type rules are suppressed. Native JSON alias/typed target-shape constant
+  retain runtime checking without exemptions.
+
+No global/production suppression or dependency change is authorized.
+Existing exceptions remain until separately reviewed; revisit upstream fixes.
+Recipe conformance does not prove combined MoE/AutoAugment/smoothing training
+was exercised; the optional additional family smoke was skipped.
+
+## Future comparison and open decisions
+
+These future requirements remain approved; their implementation status is
+stated separately from the active contracts above.
+
 ### Future interrupted-training resume
 
 This contract depends on the MLflow-owned storage and recovery lifecycle
@@ -1481,7 +1483,7 @@ lineage/history evidence to validate the selection without relying on failed
 staging that the owner might later discard. Do not mark the continuation
 successful unless its original budget and complete selection history are
 verified. Final evaluation uses the successful continuation's selected best
-weights and the future evaluation reservation/retry rules above.
+weights and the evaluation reservation/retry rules above.
 
 Same-stack replay must be verified for supported deterministic configurations:
 compare uninterrupted training with an interrupted epoch-boundary continuation,
@@ -1507,7 +1509,7 @@ evaluate official test data as verification.
 The reference's attention scaling, second FFN GELU and token initialization
 remain deferred to separately approved one-factor ablations.
 No additional S8.7 smoke verification or S8.8 launch/reporting update is planned;
-existing launch instructions apply with AA recipes and distinct outputs.
+existing launch instructions apply with AA recipes and distinct MLflow runs.
 Report protocol, capacity and budget differences; do not attribute improvement
 to an individual change without a controlled comparison.
 
@@ -1549,8 +1551,9 @@ recipe with explicit parameter selection rather than a new name alone.
   split seed 42 and other settings. Any owner-selected device change applies
   consistently to all recipes before launching. No CLI seed/device overrides,
   automatic recipe discovery, recipe generator or multi-run scheduler.
-  Supply each recipe and distinct checkpoint/result paths explicitly, sharing
-  prepared data, persisted split and tracking store. Preserve experiment recipes.
+  Supply each recipe explicitly, sharing prepared data, persisted split and the
+  tracking store. Evaluate each training run by ID using its MLflow artifacts.
+  Preserve experiment recipes.
 - Select each run's best-validation checkpoint and evaluate it once on the
   official test set; ordinary training never invokes this.
   Preserve resolved config, git provenance, classification and per-layer routing
