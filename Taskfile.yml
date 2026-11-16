@@ -95,15 +95,9 @@ tasks:
         --config "{{.CONFIG}}" --root "{{.ROOT}}"
 
   train:
-    desc: Fit a dense or MoE model with a new best-validation checkpoint
-    vars:
-      CHECKPOINT:
-        sh: >-
-          {{if .CHECKPOINT}}printf '%s\n' "{{.CHECKPOINT}}"
-          {{else if .DIR}}printf '%s/best.ckpt\n' "{{.DIR}}"
-          {{else}}echo 'CHECKPOINT or DIR is required' >&2; exit 1{{end}}
+    desc: Fit a dense or MoE model using MLflow fingerprint freshness
     requires:
-      vars: [CONFIG, ROOT, SPLIT, CHECKPOINT, EXPERIMENT]
+      vars: [CONFIG, ROOT, SPLIT, TRACKING_DIR, EXPERIMENT]
     preconditions:
       - sh: 'test -f "{{.CONFIG}}"'
         msg: CONFIG must point to an existing experiment YAML file
@@ -118,28 +112,13 @@ tasks:
         vars:
           CONFIG: '{{.CONFIG}}'
           OUTPUT: '{{.SPLIT}}'
-    method: checksum
-    sources:
-      - '{{.CONFIG}}'
-      - '{{.SPLIT}}'
-      - '{{.ROOT}}/cifar-100-python/train'
-      - '{{.ROOT}}/cifar-100-python/test'
-      - '{{.ROOT}}/cifar-100-python/meta'
-      - src/moe_experiments/**/*.py
-      - pyproject.toml
-      - uv.lock
-      - .python-version
-      - Taskfile.yml
-    generates:
-      - '{{.CHECKPOINT}}'
     cmds:
       - >-
         uv run moe-experiments train
         --config "{{.CONFIG}}" --root "{{.ROOT}}" --split "{{.SPLIT}}"
-        --checkpoint "{{.CHECKPOINT}}"
-        --tracking-database "{{.TRACKING_DIR}}/mlflow.db"
-        --artifact-root "{{.TRACKING_DIR}}/artifacts"
+        --tracking-dir "{{.TRACKING_DIR}}"
         --experiment-name "{{.EXPERIMENT}}" --repository "{{.TASKFILE_DIR}}"
+        {{if eq .NEW_ATTEMPT "true"}}--new-attempt{{end}}
 
   evaluate:
     desc: Evaluate a successful run's best checkpoint once on the full test set

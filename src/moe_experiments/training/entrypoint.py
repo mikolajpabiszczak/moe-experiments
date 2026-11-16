@@ -4,22 +4,48 @@ from typing import Annotated
 import torch
 import typer
 from lightning.pytorch import Trainer, seed_everything
-from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
+from lightning.pytorch.callbacks import LearningRateMonitor
 from loguru import logger
+from mlflow.entities import Run
+from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.config.loader import load_config
 from moe_experiments.data.datamodule import CIFAR100DataModule
+from moe_experiments.data.split import load_split
 from moe_experiments.training.build import build_classification_module
+from moe_experiments.training.fingerprint import (
+    FingerprintResult,
+    compute_fingerprint,
+)
+from moe_experiments.training.publication import (
+    publish_training,
+    record_training_completion,
+)
+from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     MLFlowInterruptCallback,
-    build_mlflow_logger,
+    create_deferred_training_run,
+    prepare_training_store,
 )
 
 
-def _require_tracking_directory(value: Path | None) -> Path:
-    if value is None:
-        raise typer.BadParameter("--tracking-dir is required")
-    return value
+def _matching_runs(
+    *, client: MlflowClient, experiment_id: str, fingerprint: FingerprintResult
+) -> list[Run]:
+    matches: list[Run] = []
+    page_token: str | None = None
+    while True:
+        # Inspect every page so an older unresolved attempt cannot be hidden.
+        page = client.search_runs(
+            experiment_ids=[experiment_id],
+            filter_string=f"tags.fingerprint = '{fingerprint.digest}'",
+            max_results=1000,
+            page_token=page_token,
+        )
+        matches.extend(page)
+        page_token = page.token
+        if page_token is None:
+            return matches
 
 
 def train(
@@ -28,13 +54,11 @@ def train(
     root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
     split: Annotated[Path, typer.Option(help="Persisted split JSON input.")],
     tracking_directory: Annotated[
-        Path | None,
+        Path,
         typer.Option(
-            "--tracking-dir",
-            callback=_require_tracking_directory,
-            help="Local MLflow tracking directory.",
+            "--tracking-dir", help="Local MLflow tracking directory."
         ),
-    ] = None,
+    ],
     experiment_name: Annotated[
         str, typer.Option(help="MLflow experiment label.")
     ],
@@ -47,48 +71,35 @@ def train(
             "--new-attempt", help="Repeat a verified successful match."
         ),
     ] = False,
-    checkpoint: Annotated[
-        Path | None,
-        typer.Option(help="Legacy best-validation checkpoint output."),
-    ] = None,
-    tracking_database: Annotated[
-        Path | None, typer.Option(help="Legacy SQLite metadata file.")
-    ] = None,
-    artifact_root: Annotated[
-        Path | None, typer.Option(help="Legacy MLflow artifact directory.")
-    ] = None,
 ) -> None:
-    """Expose the S12.5 training interface before lifecycle integration.
+    """Fit a dense, top-k or soft MoE ViT using MLflow-owned storage.
 
-    Relative paths resolve against the caller's working directory. The
-    tracking-directory lifecycle is not implemented in this scaffold.
+    Material inputs are validated and fingerprinted before a tracking run is
+    created. A verified matching run is skipped unless a new attempt is asked
+    for explicitly.
 
     Args:
         config: Experiment YAML path; numerical settings come only from YAML.
-        root: Already prepared dataset root; never downloaded by this command.
+        root: Prepared dataset root; this command never downloads data.
         split: Existing persisted train/validation partition.
-        tracking_directory: Local directory containing tracking storage.
+        tracking_directory: Local directory containing `mlflow.db` and
+            `artifacts/`.
         experiment_name: Descriptive MLflow experiment name.
-        repository: Directory used for read-only git provenance.
-        new_attempt: Whether to request another verified successful attempt.
-        checkpoint: Legacy best-validation-accuracy `.ckpt` output.
-        tracking_database: Legacy SQLite metadata file.
-        artifact_root: Legacy experiment artifact directory.
+        repository: Clean Git repository used for provenance and
+            fingerprinting.
+        new_attempt: Whether to repeat a verified successful matching job.
 
     Raises:
-        NotImplementedError: If the new tracking-directory interface is used
-            before its lifecycle is integrated.
-        ValueError: If the legacy checkpoint filename is invalid or soft_moe
-            requests an unsupported auxiliary loss.
-        FileExistsError: If the legacy checkpoint already exists or is a
-            symlink.
-        RuntimeError: If the requested device is unavailable, data is corrupt,
-            or PyTorch/Lightning cannot train or save the checkpoint.
-        OSError: If config, data, split or output paths cannot be accessed.
-        yaml.YAMLError: If recipe YAML is invalid.
-        pydantic.ValidationError: If recipe or split contents are invalid.
-        subprocess.CalledProcessError: If git provenance cannot be read.
-        MlflowException: If tracking operations fail.
+        ValueError: If soft routing requests an unsupported auxiliary loss, an
+            input is invalid, the repository is dirty, or a matching attempt
+            requires inspection.
+        RuntimeError: If the requested device is unavailable or training,
+            checkpoint staging or publication fails.
+        OSError: If configuration, data, split or tracking paths cannot be
+            accessed.
+        pydantic.ValidationError: If the experiment configuration is invalid.
+        subprocess.CalledProcessError: If Git provenance cannot be read.
+        MlflowException: If MLflow tracking operations fail.
     """
     experiment = load_config(path=config)
     moe = experiment.model.moe
@@ -98,37 +109,20 @@ def train(
         and moe.aux_loss_weight != 0.0
     ):
         raise ValueError("soft_moe requires aux_loss_weight=0.0")
-    if (
-        checkpoint is None
-        or tracking_database is None
-        or artifact_root is None
-    ):
-        raise NotImplementedError(
-            "S12.5 tracking-directory lifecycle is not implemented yet"
-        )
-    if checkpoint.exists() or checkpoint.is_symlink():
-        raise FileExistsError(
-            f"Checkpoint output already exists: {checkpoint}"
-        )
-    if checkpoint.suffix != ".ckpt" or any(
-        brace in checkpoint.stem for brace in ("{", "}")
-    ):
-        raise ValueError(
-            "Checkpoint must end in .ckpt without template braces"
-        )
+
     device = experiment.runtime.device
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Requested CUDA device is unavailable")
     if device == "mps" and not torch.backends.mps.is_available():
         raise RuntimeError("Requested MPS device is unavailable")
-    checkpoint = checkpoint.resolve()
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
-    seed_everything(seed=experiment.seed, workers=True)
+
+    root_path = root.resolve()
+    split_path = split.resolve()
     data = experiment.data
     model_settings = experiment.model
     data_module = CIFAR100DataModule(
-        root=root.resolve(),
-        split_path=split.resolve(),
+        root=root_path,
+        split_path=split_path,
         seed=experiment.seed,
         image_size=model_settings.image_size,
         in_channels=model_settings.in_channels,
@@ -146,56 +140,142 @@ def train(
         train_drop_last=data.train_drop_last,
     )
     data_module.prepare_data()
+    persisted_split = load_split(path=split_path)
     data_module.setup(stage="fit")
-    module = build_classification_module(config=experiment)
-    optim = experiment.optim
-    tracking_logger = build_mlflow_logger(
-        database_path=tracking_database,
-        artifact_root=artifact_root,
+    fingerprint = compute_fingerprint(
+        config=experiment,
+        split=persisted_split,
+        data_root=root_path,
+        repository=repository.resolve(),
+    )
+
+    tracking_directory, client, experiment_id = prepare_training_store(
+        tracking_directory=tracking_directory,
         experiment_name=experiment_name,
-        run_name=experiment.name,
-        repository_path=repository,
-        resolved_config=experiment.model_dump(mode="json"),
     )
-    trainer = Trainer(
-        accelerator=device,
-        devices=1,
-        precision=experiment.runtime.precision,
-        deterministic="warn",
-        benchmark=False,
-        default_root_dir=checkpoint.parent,
-        max_epochs=optim.epochs,
-        accumulate_grad_batches=optim.accumulate_grad_batches,
-        gradient_clip_val=optim.gradient_clip_val,
-        gradient_clip_algorithm="norm",
-        limit_train_batches=experiment.runtime.limit_train_batches,
-        limit_val_batches=experiment.runtime.limit_val_batches,
-        log_every_n_steps=experiment.runtime.log_every_n_steps,
-        num_sanity_val_steps=0,
-        logger=tracking_logger,
-        callbacks=[
-            MLFlowInterruptCallback(),
-            LearningRateMonitor(logging_interval="step"),
-            ModelCheckpoint(
-                dirpath=checkpoint.parent,
-                filename=checkpoint.stem,
-                monitor="val_accuracy",
-                mode="max",
-                save_top_k=1,
-                save_last=False,
-                save_weights_only=False,
-                every_n_epochs=1,
-                save_on_train_epoch_end=False,
-                enable_version_counter=False,
-                auto_insert_metric_name=False,
+    matching = _matching_runs(
+        client=client,
+        experiment_id=experiment_id,
+        fingerprint=fingerprint,
+    )
+    successful = [run for run in matching if run.info.status == "FINISHED"]
+    if successful:
+        selected = max(
+            successful,
+            key=lambda run: (
+                run.info.end_time if run.info.end_time is not None else -1,
+                run.info.run_id,
             ),
-        ],
-        enable_progress_bar=True,
-        enable_model_summary=True,
+        )
+        if new_attempt:
+            if any(run.info.status != "FINISHED" for run in matching):
+                raise ValueError(
+                    "Cannot create a new attempt while matching runs are "
+                    "incomplete, failed or interrupted"
+                )
+            publish_training(
+                tracking_directory=tracking_directory,
+                run_id=selected.info.run_id,
+            )
+            for run in successful:
+                if run.info.run_id != selected.info.run_id:
+                    publish_training(
+                        tracking_directory=tracking_directory,
+                        run_id=run.info.run_id,
+                    )
+        else:
+            publish_training(
+                tracking_directory=tracking_directory,
+                run_id=selected.info.run_id,
+            )
+            logger.info(
+                "Skipping verified MLflow run {} with fingerprint {}",
+                selected.info.run_id,
+                fingerprint.digest,
+            )
+            return
+    elif matching:
+        raise ValueError(
+            "Fingerprint has an incomplete, failed, interrupted or "
+            "unpublished attempt; inspect it before training"
+        )
+
+    seed_everything(seed=experiment.seed, workers=True)
+    module = build_classification_module(config=experiment)
+    tracking_logger, run_id = create_deferred_training_run(
+        client=client,
+        experiment_id=experiment_id,
+        tracking_directory=tracking_directory,
+        run_name=experiment.name,
+        repository_path=repository.resolve(),
+        resolved_config=experiment.model_dump(mode="json"),
+        fingerprint=fingerprint,
     )
-    trainer.fit(model=module, datamodule=data_module)
+    optim = experiment.optim
+    try:
+        trainer = Trainer(
+            accelerator=device,
+            devices=1,
+            precision=experiment.runtime.precision,
+            deterministic="warn",
+            benchmark=False,
+            default_root_dir=tracking_directory,
+            max_epochs=optim.epochs,
+            accumulate_grad_batches=optim.accumulate_grad_batches,
+            gradient_clip_val=optim.gradient_clip_val,
+            gradient_clip_algorithm="norm",
+            limit_train_batches=experiment.runtime.limit_train_batches,
+            limit_val_batches=experiment.runtime.limit_val_batches,
+            log_every_n_steps=experiment.runtime.log_every_n_steps,
+            num_sanity_val_steps=0,
+            logger=tracking_logger,
+            callbacks=[
+                MLFlowInterruptCallback(),
+                LearningRateMonitor(logging_interval="step"),
+                EpochBoundaryCheckpoint(
+                    tracking_directory=tracking_directory,
+                    run_id=run_id,
+                    fingerprint=fingerprint,
+                ),
+            ],
+            enable_checkpointing=True,
+            enable_progress_bar=True,
+            enable_model_summary=True,
+        )
+        trainer.fit(model=module, datamodule=data_module)
+    except BaseException:
+        try:
+            tracking_logger.finalize(status="failed")
+        except Exception as cleanup_error:
+            logger.exception(
+                "Could not finalize training run {} after fit error: {}",
+                run_id,
+                cleanup_error,
+            )
+        raise
+    try:
+        record_training_completion(
+            trainer=trainer,
+            tracking_directory=tracking_directory,
+            run_id=run_id,
+        )
+        publish_training(
+            tracking_directory=tracking_directory,
+            run_id=run_id,
+        )
+    except BaseException:
+        try:
+            tracking_logger.finalize(status="failed")
+        except Exception as cleanup_error:
+            logger.exception(
+                "Could not finalize training run {} after completion "
+                "error: {}",
+                run_id,
+                cleanup_error,
+            )
+        raise
     logger.info(
-        "Saved best-validation checkpoint to {}; MLflow run {}",
-        checkpoint,
-        tracking_logger.run_id,
+        "Published verified MLflow run {} with fingerprint {}",
+        run_id,
+        fingerprint.digest,
     )

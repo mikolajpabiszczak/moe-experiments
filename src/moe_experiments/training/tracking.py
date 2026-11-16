@@ -10,6 +10,11 @@ from loguru import logger
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
+from moe_experiments.training.fingerprint import (
+    FingerprintResult,
+    _canonical_json_bytes,
+)
+
 type JsonValue = (
     str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 )
@@ -180,6 +185,165 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         run = self.experiment.get_run(run_id=self.run_id)
         if run.info.status == "RUNNING":
             super().finalize(status=status)
+
+
+def prepare_training_store(
+    *, tracking_directory: Path, experiment_name: str
+) -> tuple[Path, MlflowClient, str]:
+    """Create the local MLflow store and resolve its training experiment.
+
+    Call this only after validating material training inputs, since it creates
+    the tracking directory, SQLite database and artifact root.
+
+    Args:
+        tracking_directory: Local directory for the MLflow database and
+            artifacts.
+        experiment_name: Training experiment to create or reuse.
+
+    Returns:
+        The resolved directory, local MLflow client and experiment ID.
+
+    Raises:
+        ValueError: If storage paths are unsafe or the experiment uses another
+            artifact location.
+        IsADirectoryError: If `mlflow.db` is a directory.
+        OSError: If the local tracking store cannot be created.
+        MlflowException: If MLflow cannot create or read the experiment.
+    """
+    directory = tracking_directory.resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    database_path = directory / "mlflow.db"
+    artifact_root = directory / "artifacts"
+    staging = directory / "staging"
+    if database_path.is_symlink() or artifact_root.is_symlink():
+        raise ValueError(
+            "Tracking database and artifacts must not be symlinks"
+        )
+    if database_path.is_dir():
+        raise IsADirectoryError(
+            f"Tracking database path is a directory: {database_path}"
+        )
+    if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
+        raise ValueError("Staging path must be a local directory")
+    artifact_root.mkdir(exist_ok=True)
+    client = MlflowClient(
+        tracking_uri=_sqlite_tracking_uri(database_path=database_path)
+    )
+    artifact_uri = artifact_root.resolve().as_uri()
+    experiment = client.get_experiment_by_name(name=experiment_name)
+    if experiment is None:
+        experiment_id = client.create_experiment(
+            name=experiment_name, artifact_location=artifact_uri
+        )
+    else:
+        if experiment.artifact_location != artifact_uri:
+            raise ValueError(
+                f"Experiment {experiment_name!r} artifact location "
+                f"{experiment.artifact_location!r} does not match "
+                f"{artifact_uri!r}"
+            )
+        experiment_id = experiment.experiment_id
+    return directory, client, experiment_id
+
+
+def create_deferred_training_run(
+    *,
+    client: MlflowClient,
+    experiment_id: str,
+    tracking_directory: Path,
+    run_name: str,
+    repository_path: Path,
+    resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
+) -> tuple[DeferredPublicationMLFlowLogger, str]:
+    """Create and initialize a staged-v1 MLflow training attempt.
+
+    Args:
+        client: Client connected to the selected local training store.
+        experiment_id: Experiment that scopes the logical training job.
+        tracking_directory: Resolved local directory containing the store.
+        run_name: Descriptive label from the resolved configuration.
+        repository_path: Clean repository used for provenance tags.
+        resolved_config: Complete JSON-compatible experiment configuration.
+        fingerprint: Schema-versioned material-input identity.
+
+    Returns:
+        The deferred-publication logger and the new MLflow run ID.
+
+    Raises:
+        ValueError: If the repository is dirty or the fingerprint schema is
+            unsupported.
+        MlflowException: If the run, tags or required input artifacts cannot be
+            recorded.
+        OSError: If repository or artifact operations fail.
+    """
+    if (
+        type(fingerprint.payload.get("schema_version")) is not int
+        or fingerprint.payload["schema_version"] != 2
+    ):
+        raise ValueError("Training requires fingerprint schema version 2")
+    commit = _git_output(
+        repository_path=repository_path, arguments=["rev-parse", "HEAD"]
+    )
+    dirty = _git_output(
+        repository_path=repository_path,
+        arguments=["status", "--porcelain=v1", "--untracked-files=all"],
+    )
+    if dirty:
+        raise ValueError(
+            "Repository worktree must be clean to create a training attempt"
+        )
+    run = client.create_run(
+        experiment_id=experiment_id,
+        run_name=run_name,
+        tags={
+            "git_commit": commit,
+            "git_dirty": "false",
+            "fingerprint": fingerprint.digest,
+            "fingerprint_schema_version": "2",
+        },
+    )
+    tracking_logger: DeferredPublicationMLFlowLogger | None = None
+    try:
+        tracking_logger = DeferredPublicationMLFlowLogger(
+            tracking_directory=tracking_directory, run_id=run.info.run_id
+        )
+        client.log_dict(
+            run_id=run.info.run_id,
+            dictionary=resolved_config,
+            artifact_file="config/resolved.json",
+        )
+        client.log_text(
+            run_id=run.info.run_id,
+            text=_canonical_json_bytes(payload=fingerprint.payload).decode(
+                encoding="utf-8"
+            ),
+            artifact_file="fingerprint/inputs.json",
+        )
+    except BaseException as error:
+        try:
+            if tracking_logger is None:
+                current = client.get_run(run_id=run.info.run_id)
+                if current.info.status == "RUNNING":
+                    client.set_terminated(
+                        run_id=run.info.run_id,
+                        status=(
+                            "KILLED"
+                            if isinstance(error, KeyboardInterrupt)
+                            else "FAILED"
+                        ),
+                    )
+            else:
+                tracking_logger.finalize(status="failed")
+        except Exception as cleanup_error:
+            logger.exception(
+                "Failed to terminate MLflow run {} after training-run "
+                "initialization error: {}",
+                run.info.run_id,
+                cleanup_error,
+            )
+        raise
+    return tracking_logger, run.info.run_id
 
 
 class MLFlowInterruptCallback(Callback):
