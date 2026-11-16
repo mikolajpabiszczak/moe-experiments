@@ -121,3 +121,61 @@ def test_invalid_commands_and_missing_options_do_not_start_work(
     assert "Usage:" in result.output
     assert isinstance(result.exception, SystemExit)
     assert not list(tmp_path.iterdir())
+
+
+def test_recover_publish_help_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: recovery help must not create a tracking store or start work.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(app=app, args=["recover", "publish", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert all(
+        option in result.output
+        for option in ("--tracking-dir", "--run-id", "--confirm-not-running")
+    )
+    assert not list(tmp_path.iterdir())
+
+
+def test_recover_publish_requires_confirmation_without_creating_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: an explicit owner confirmation must precede recovery.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(
+        app=app,
+        args=[
+            "recover",
+            "publish",
+            "--tracking-dir",
+            str(object=tmp_path / "missing"),
+            "--run-id",
+            "training-run",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert not list(tmp_path.iterdir())
+
+
+def test_recover_publish_rejects_missing_store_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: recovery must not create an empty store for a missing run.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(
+        app=app,
+        args=[
+            "recover",
+            "publish",
+            "--tracking-dir",
+            str(object=tmp_path / "missing"),
+            "--run-id",
+            "training-run",
+            "--confirm-not-running",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert not list(tmp_path.iterdir())

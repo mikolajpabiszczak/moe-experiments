@@ -1,0 +1,797 @@
+import hashlib
+import json
+import shutil
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, override
+
+import pytest
+import torch
+from lightning.pytorch import (
+    Callback,
+    LightningModule,
+    Trainer,
+    seed_everything,
+)
+from lightning.pytorch.callbacks import LearningRateMonitor
+from mlflow.tracking.client import MlflowClient
+
+from moe_experiments.config.moe import MoEConfig
+from moe_experiments.data.datamodule import CIFAR100DataModule
+from moe_experiments.data.split import DataSplit
+from moe_experiments.training.build import build_classification_module
+from moe_experiments.training.fingerprint import compute_fingerprint
+from moe_experiments.training.publication import (
+    publish_training,
+    record_training_completion,
+    recover_publish,
+)
+from moe_experiments.training.staging import EpochBoundaryCheckpoint
+from moe_experiments.training.tracking import (
+    DeferredPublicationMLFlowLogger,
+    MLFlowInterruptCallback,
+)
+from tests.data.conftest import CifarArchive
+from tests.data.conftest import cifar_archive as cifar_archive
+from tests.data.test_datamodule import DatasetBoundary
+from tests.data.test_datamodule import dataset_boundary as dataset_boundary
+from tests.data.test_datamodule import make_module as make_module
+from tests.training.conftest import device_advisories, loader_advisory
+from tests.training.test_staging import FitValidation, StagingCase, make_case
+from tests.training.test_tracking import (
+    capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
+)
+
+
+@dataclass
+class PublicationCase:
+    staged: StagingCase
+    trainer: Trainer
+    validation: FitValidation
+    client: MlflowClient
+    run_id: str
+    tracking_directory: Path
+
+
+class StopAfterFirstEpoch(Callback):
+    @override
+    def on_train_epoch_end(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
+        if trainer.current_epoch == 0:
+            trainer.should_stop = True
+
+
+class FailAfterFinalEpoch(Callback):
+    @override
+    def on_fit_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        raise RuntimeError("fit teardown failed")
+
+
+@pytest.fixture
+def make_publication_case(
+    tmp_path: Path,
+    cifar_archive: CifarArchive,
+    dataset_boundary: DatasetBoundary,
+    make_module: Callable[..., CIFAR100DataModule],
+    device: torch.device,
+) -> Callable[..., PublicationCase]:
+    def build(
+        *,
+        model: Literal["dense", "top_k", "soft"] = "dense",
+        stop_early: bool = False,
+        fail_at_fit_end: bool = False,
+    ) -> PublicationCase:
+        case = make_case(
+            tmp_path=tmp_path,
+            cifar_archive=cifar_archive,
+            make_module=make_module,
+            device=device,
+            soft=model == "soft",
+        )
+        tracking_directory = tmp_path / "tracking"
+        run_id = case.tracking.run_id
+        assert isinstance(run_id, str)
+        client = MlflowClient(
+            tracking_uri=f"sqlite:///{tracking_directory / 'mlflow.db'}"
+        )
+        if model == "top_k":
+            moe = MoEConfig(
+                num_experts=3,
+                expert_hidden_dim=7,
+                top_k=1,
+                capacity_factor=0.75,
+                aux_loss_weight=0.01,
+            )
+            model_config = case.config.model.model_copy(update={"moe": moe})
+            case.config = case.config.model_copy(
+                update={"model": model_config}
+            )
+            split = DataSplit(
+                split_seed=case.config.data.split_seed,
+                train_indices=list(range(6)),
+                val_indices=list(range(6, 50000)),
+            )
+            fingerprint = compute_fingerprint(
+                config=case.config,
+                split=split,
+                data_root=cifar_archive.root,
+                repository=tmp_path / "repository",
+            )
+            case.boundary = EpochBoundaryCheckpoint(
+                tracking_directory=tracking_directory,
+                run_id=run_id,
+                fingerprint=fingerprint,
+            )
+            seed_everything(seed=case.config.seed, workers=True)
+            case.module = build_classification_module(config=case.config)
+            client.log_dict(
+                run_id=run_id,
+                dictionary=case.config.model_dump(mode="json"),
+                artifact_file="config/resolved.json",
+            )
+        case.tracking = DeferredPublicationMLFlowLogger(
+            tracking_directory=tracking_directory, run_id=run_id
+        )
+        validation = FitValidation(correct_epochs=(True, False, False))
+        callbacks: list[Callback] = [
+            validation,
+            MLFlowInterruptCallback(),
+            LearningRateMonitor(logging_interval="step"),
+            case.boundary,
+        ]
+        if stop_early:
+            callbacks.append(StopAfterFirstEpoch())
+        if fail_at_fit_end:
+            callbacks.append(FailAfterFinalEpoch())
+        with device_advisories(device=device), loader_advisory(stage="train"):
+            trainer = Trainer(
+                accelerator=case.config.runtime.device,
+                devices=1,
+                max_epochs=case.config.optim.epochs,
+                limit_train_batches=case.config.runtime.limit_train_batches,
+                limit_val_batches=case.config.runtime.limit_val_batches,
+                precision=case.config.runtime.precision,
+                accumulate_grad_batches=(
+                    case.config.optim.accumulate_grad_batches
+                ),
+                gradient_clip_val=case.config.optim.gradient_clip_val,
+                gradient_clip_algorithm="norm",
+                num_sanity_val_steps=0,
+                log_every_n_steps=case.config.runtime.log_every_n_steps,
+                logger=case.tracking,
+                callbacks=callbacks,
+                enable_checkpointing=True,
+                enable_progress_bar=False,
+                enable_model_summary=False,
+            )
+            if fail_at_fit_end:
+                with pytest.raises(RuntimeError, match="fit teardown failed"):
+                    trainer.fit(model=case.module, datamodule=case.data)
+            else:
+                trainer.fit(model=case.module, datamodule=case.data)
+        assert dataset_boundary.calls == [True, True]
+        assert not cifar_archive.requests
+        return PublicationCase(
+            staged=case,
+            trainer=trainer,
+            validation=validation,
+            client=client,
+            run_id=run_id,
+            tracking_directory=tracking_directory,
+        )
+
+    return build
+
+
+def read_json(*, path: Path) -> dict[str, object]:
+    value = json.loads(s=path.read_text(encoding="utf-8"))
+    assert isinstance(value, dict)
+    return value
+
+
+def marker_values(*, case: PublicationCase) -> dict[str, object]:
+    best = read_json(path=case.staged.workspace / "best.json")
+    latest = read_json(path=case.staged.workspace / "latest.json")
+    return {
+        "schema_version": 1,
+        "run_id": case.run_id,
+        "fingerprint": best["fingerprint"],
+        "epochs": case.staged.config.optim.epochs,
+        "best_epoch": best["epoch"],
+        "best_checkpoint_sha256": best["checkpoint_sha256"],
+        "latest_checkpoint_sha256": latest["checkpoint_sha256"],
+    }
+
+
+def write_marker(*, case: PublicationCase) -> None:
+    (case.staged.workspace / "completion.json").write_text(
+        data=json.dumps(obj=marker_values(case=case)), encoding="utf-8"
+    )
+
+
+def downloaded(*, case: PublicationCase, artifact: str, root: Path) -> bytes:
+    root.mkdir(exist_ok=True)
+    path = case.client.download_artifacts(
+        run_id=case.run_id, path=artifact, dst_path=str(object=root)
+    )
+    return Path(path).read_bytes()
+
+
+def staged_bytes(*, case: PublicationCase) -> dict[str, bytes]:
+    workspace = case.staged.workspace
+    best = read_json(path=workspace / "best.json")
+    latest = read_json(path=workspace / "latest.json")
+    best_path = best["checkpoint"]
+    latest_path = latest["checkpoint"]
+    assert isinstance(best_path, str)
+    assert isinstance(latest_path, str)
+    fingerprint = read_json(path=workspace / "fingerprint.json")
+    payload = fingerprint["payload"]
+    encoded = json.dumps(
+        obj=payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode(encoding="utf-8")
+    return {
+        best_path: (workspace / best_path).read_bytes(),
+        latest_path: (workspace / latest_path).read_bytes(),
+        "recovery/best.json": (workspace / "best.json").read_bytes(),
+        "recovery/latest.json": (workspace / "latest.json").read_bytes(),
+        "recovery/completion.json": (
+            workspace / "completion.json"
+        ).read_bytes(),
+        "fingerprint/inputs.json": encoded,
+    }
+
+
+def test_fit_success_does_not_finish_run_before_publication(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: finalization must not certify unpublished artifacts.
+    case = make_publication_case()
+    run = case.client.get_run(run_id=case.run_id)
+    assert run.info.status == "RUNNING"
+    assert run.data.tags["storage_protocol"] == "staged-v1"
+    assert run.data.tags["publication_state"] == "pending"
+    assert not (case.staged.workspace / "completion.json").exists()
+
+
+def test_completion_marker_binds_committed_best_and_latest(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: epoch files alone do not prove fit returned successfully.
+    case = make_publication_case()
+    expected = marker_values(case=case)
+    record_training_completion(
+        trainer=case.trainer,
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+    )
+    marker = case.staged.workspace / "completion.json"
+    assert marker.is_file()
+    assert read_json(path=marker) == expected
+    assert expected["best_epoch"] == 0
+    before = marker.read_bytes()
+    with pytest.raises((FileExistsError, ValueError)):
+        record_training_completion(
+            trainer=case.trainer,
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+        )
+    assert marker.read_bytes() == before
+
+
+@pytest.mark.parametrize(argnames="failure", argvalues=["early", "teardown"])
+def test_completion_rejects_unsuccessful_or_incomplete_fit(
+    make_publication_case: Callable[..., PublicationCase], failure: str
+) -> None:
+    # Regression: even the final staged epoch cannot certify a failed teardown.
+    case = make_publication_case(
+        stop_early=failure == "early", fail_at_fit_end=failure == "teardown"
+    )
+    assert (case.staged.workspace / "latest.json").is_file()
+    with pytest.raises((ValueError, RuntimeError)):
+        record_training_completion(
+            trainer=case.trainer,
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+        )
+    assert not (case.staged.workspace / "completion.json").exists()
+
+
+def test_publication_verifies_artifacts_before_success_and_cleans_staging(
+    tmp_path: Path, make_publication_case: Callable[..., PublicationCase]
+) -> None:
+    # Regression: a successful status must certify both checkpoint roles.
+    case = make_publication_case()
+    write_marker(case=case)
+    expected = staged_bytes(case=case)
+    config = downloaded(
+        case=case, artifact="config/resolved.json", root=tmp_path / "before"
+    )
+    expected["config/resolved.json"] = config
+    fingerprint = case.staged.boundary.fingerprint.digest
+    publish_training(
+        tracking_directory=case.tracking_directory, run_id=case.run_id
+    )
+    run = case.client.get_run(run_id=case.run_id)
+    assert run.info.status == "FINISHED"
+    assert run.data.tags["publication_state"] == "verified"
+    assert run.data.tags["fingerprint"] == fingerprint
+    assert run.data.tags["fingerprint_schema_version"] == "2"
+    assert not case.staged.workspace.exists()
+    destination = tmp_path / "after"
+    for path, contents in expected.items():
+        assert (
+            downloaded(case=case, artifact=path, root=destination) == contents
+        )
+    manifest_bytes = downloaded(
+        case=case, artifact="publication/manifest.json", root=destination
+    )
+    manifest = json.loads(s=manifest_bytes)
+    assert manifest["schema_version"] == 1
+    assert manifest["run_id"] == case.run_id
+    assert manifest["files"] == {
+        path: {
+            "sha256": hashlib.sha256(contents).hexdigest(),
+            "bytes": len(contents),
+        }
+        for path, contents in expected.items()
+    }
+    assert (
+        run.data.tags["publication_manifest_sha256"]
+        == hashlib.sha256(manifest_bytes).hexdigest()
+    )
+    history = case.client.get_metric_history(
+        run_id=case.run_id, key="val_accuracy"
+    )
+    assert [metric.value for metric in history] == pytest.approx(
+        expected=case.validation.expected_accuracies
+    )
+
+
+@pytest.mark.parametrize(
+    argnames="corruption",
+    argvalues=[
+        "missing_marker",
+        "best_owner",
+        "bound_best",
+        "checkpoint",
+        "history",
+        "fingerprint",
+        "unsafe_path",
+    ],
+)
+def test_publication_rejects_invalid_completion_evidence(
+    make_publication_case: Callable[..., PublicationCase], corruption: str
+) -> None:
+    # Regression: inconsistent staged data must never become success.
+    case = make_publication_case()
+    workspace = case.staged.workspace
+    write_marker(case=case)
+    best_path = workspace / "best.json"
+    latest_path = workspace / "latest.json"
+    if corruption == "missing_marker":
+        (workspace / "completion.json").unlink()
+    elif corruption == "best_owner":
+        best = read_json(path=best_path)
+        best["run_id"] = "another-run"
+        best_path.write_text(data=json.dumps(obj=best), encoding="utf-8")
+    elif corruption == "bound_best":
+        latest = read_json(path=latest_path)
+        best = latest["best"]
+        assert isinstance(best, dict)
+        best["epoch"] = 1
+        latest_path.write_text(data=json.dumps(obj=latest), encoding="utf-8")
+    elif corruption == "checkpoint":
+        latest = read_json(path=latest_path)
+        checkpoint = latest["checkpoint"]
+        assert isinstance(checkpoint, str)
+        (workspace / checkpoint).write_bytes(data=b"corrupted checkpoint")
+    elif corruption == "history":
+        latest = read_json(path=latest_path)
+        checkpoint = latest["checkpoint"]
+        assert isinstance(checkpoint, str)
+        path = workspace / checkpoint
+        saved = torch.load(f=path, map_location="cpu", weights_only=True)
+        history = saved["callbacks"][case.staged.boundary.state_key]["history"]
+        history[1]["epoch"] = 0
+        torch.save(obj=saved, f=path)
+        contents = path.read_bytes()
+        latest["checkpoint_sha256"] = hashlib.sha256(contents).hexdigest()
+        latest["checkpoint_bytes"] = len(contents)
+        latest_path.write_text(data=json.dumps(obj=latest), encoding="utf-8")
+        marker = marker_values(case=case)
+        (workspace / "completion.json").write_text(
+            data=json.dumps(obj=marker), encoding="utf-8"
+        )
+    elif corruption == "fingerprint":
+        path = workspace / "fingerprint.json"
+        fingerprint = read_json(path=path)
+        payload = fingerprint["payload"]
+        assert isinstance(payload, dict)
+        payload["code"] = "b" * 40
+        path.write_text(data=json.dumps(obj=fingerprint), encoding="utf-8")
+    else:
+        latest = read_json(path=latest_path)
+        latest["checkpoint"] = "../outside.ckpt"
+        latest_path.write_text(data=json.dumps(obj=latest), encoding="utf-8")
+    with pytest.raises((ValueError, OSError, RuntimeError)):
+        publish_training(
+            tracking_directory=case.tracking_directory, run_id=case.run_id
+        )
+    assert workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status != "FINISHED"
+
+
+@pytest.mark.parametrize(
+    argnames=("model", "missing_metric"),
+    argvalues=[
+        ("dense", "train_loss"),
+        ("top_k", "val_moe_layer_0_expert_fraction_expert_0"),
+        ("soft", "train_moe_layer_0_mean_active_experts"),
+    ],
+)
+def test_publication_rejects_missing_required_metric_history(
+    make_publication_case: Callable[..., PublicationCase],
+    model: str,
+    missing_metric: str,
+) -> None:
+    # Regression: checkpoints cannot replace missing metric history.
+    case = make_publication_case(model=model)
+    write_marker(case=case)
+    with (
+        closing(
+            sqlite3.connect(database=case.tracking_directory / "mlflow.db")
+        ) as database,
+        database,
+    ):
+        removed = database.execute(
+            "DELETE FROM metrics WHERE run_uuid = ? AND key = ?",
+            (case.run_id, missing_metric),
+        ).rowcount
+    assert removed > 0
+    with pytest.raises((ValueError, RuntimeError)):
+        publish_training(
+            tracking_directory=case.tracking_directory, run_id=case.run_id
+        )
+    assert case.staged.workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status != "FINISHED"
+
+
+def test_partial_upload_recovers_without_retraining(
+    tmp_path: Path,
+    make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: an upload failure must leave the completed fit recoverable.
+    case = make_publication_case()
+    write_marker(case=case)
+    expected = staged_bytes(case=case)
+    original = MlflowClient.log_artifact
+
+    def fail_latest(
+        self: MlflowClient,
+        run_id: str,
+        local_path: str,
+        artifact_path: str | None = None,
+    ) -> None:
+        if artifact_path == "checkpoints" and Path(local_path).name.startswith(
+            "latest-"
+        ):
+            raise OSError("injected upload failure")
+        original(
+            self,
+            run_id=run_id,
+            local_path=local_path,
+            artifact_path=artifact_path,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=MlflowClient, name="log_artifact", value=fail_latest
+        )
+        with pytest.raises(OSError, match="injected upload failure"):
+            publish_training(
+                tracking_directory=case.tracking_directory, run_id=case.run_id
+            )
+    assert case.staged.workspace.exists()
+    assert staged_bytes(case=case) == expected
+    assert case.client.get_run(run_id=case.run_id).info.status == "FAILED"
+    steps = case.trainer.global_step
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+    assert case.trainer.global_step == steps
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+    assert not case.staged.workspace.exists()
+    for path, contents in expected.items():
+        assert (
+            downloaded(case=case, artifact=path, root=tmp_path / "recovered")
+            == contents
+        )
+
+
+def test_corrupt_readback_fails_before_success_and_recovers(
+    tmp_path: Path,
+    make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: a successful upload is not proof of intact stored bytes.
+    case = make_publication_case()
+    write_marker(case=case)
+    expected = staged_bytes(case=case)
+    latest = read_json(path=case.staged.workspace / "latest.json")
+    latest_path = latest["checkpoint"]
+    assert isinstance(latest_path, str)
+    original = MlflowClient.download_artifacts
+
+    def corrupt_readback(
+        self: MlflowClient,
+        run_id: str,
+        path: str,
+        dst_path: str | None = None,
+    ) -> str:
+        result = original(self, run_id=run_id, path=path, dst_path=dst_path)
+        if path == latest_path:
+            Path(result).write_bytes(data=b"corrupted readback")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=MlflowClient,
+            name="download_artifacts",
+            value=corrupt_readback,
+        )
+        with pytest.raises((ValueError, RuntimeError, OSError)):
+            publish_training(
+                tracking_directory=case.tracking_directory, run_id=case.run_id
+            )
+    assert case.staged.workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status != "FINISHED"
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+    assert (
+        downloaded(
+            case=case, artifact=latest_path, root=tmp_path / "recovered"
+        )
+        == expected[latest_path]
+    )
+
+
+def test_verified_tag_alone_does_not_authorize_recovery(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: the verified tag is not successful status or proof by itself.
+    case = make_publication_case()
+    write_marker(case=case)
+    latest = read_json(path=case.staged.workspace / "latest.json")
+    checkpoint = latest["checkpoint"]
+    assert isinstance(checkpoint, str)
+    (case.staged.workspace / checkpoint).write_bytes(data=b"corrupted")
+    case.client.set_tag(
+        run_id=case.run_id, key="publication_state", value="verified"
+    )
+    case.client.set_terminated(run_id=case.run_id, status="FAILED")
+    with pytest.raises((ValueError, RuntimeError, OSError)):
+        recover_publish(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            confirm_not_running=True,
+        )
+    assert case.staged.workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status == "FAILED"
+
+
+def test_ambiguous_finish_is_not_downgraded(
+    make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: a successful status write can report failure to its caller.
+    case = make_publication_case()
+    write_marker(case=case)
+    original = MlflowClient.set_terminated
+
+    def lost_reply(
+        self: MlflowClient,
+        run_id: str,
+        status: str | None = None,
+        end_time: int | None = None,
+    ) -> None:
+        original(self, run_id=run_id, status=status, end_time=end_time)
+        if status == "FINISHED":
+            raise OSError("injected lost reply")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=MlflowClient, name="set_terminated", value=lost_reply
+        )
+        with pytest.raises(OSError, match="injected lost reply"):
+            publish_training(
+                tracking_directory=case.tracking_directory, run_id=case.run_id
+            )
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+    assert case.staged.workspace.exists()
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+    assert not case.staged.workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+
+
+def test_finished_cleanup_recovery_does_not_require_staging_marker(
+    make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: interrupted cleanup may already have removed completion.json.
+    case = make_publication_case()
+    write_marker(case=case)
+    original = shutil.rmtree
+
+    def fail_cleanup(
+        path: str | Path,
+        ignore_errors: bool = False,
+        *,
+        onexc: Callable[..., object] | None = None,
+        dir_fd: int | None = None,
+    ) -> None:
+        if Path(path) == case.staged.workspace:
+            (case.staged.workspace / "completion.json").unlink()
+            raise OSError("injected cleanup failure")
+        original(path, ignore_errors=ignore_errors, onexc=onexc, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target=shutil, name="rmtree", value=fail_cleanup)
+        with pytest.raises(OSError, match="injected cleanup failure"):
+            publish_training(
+                tracking_directory=case.tracking_directory, run_id=case.run_id
+            )
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+    assert not (case.staged.workspace / "completion.json").exists()
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+    assert not case.staged.workspace.exists()
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+
+
+def test_recovery_requires_owner_confirmation_and_completion_marker(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: recovery must not assume a process is gone or invent success.
+    case = make_publication_case()
+    with pytest.raises(ValueError, match="confirm"):
+        recover_publish(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            confirm_not_running=False,
+        )
+    with pytest.raises((ValueError, OSError)):
+        recover_publish(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            confirm_not_running=True,
+        )
+    assert case.staged.workspace.exists()
+    assert not (case.staged.workspace / "completion.json").exists()
+
+
+def test_publication_interrupt_marks_killed_and_can_be_recovered(
+    make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: a post-fit interruption is not observed by Lightning's hook.
+    case = make_publication_case()
+    write_marker(case=case)
+
+    def interrupt_upload(
+        self: MlflowClient,
+        run_id: str,
+        local_path: str,
+        artifact_path: str | None = None,
+    ) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=MlflowClient, name="log_artifact", value=interrupt_upload
+        )
+        with pytest.raises(KeyboardInterrupt):
+            publish_training(
+                tracking_directory=case.tracking_directory, run_id=case.run_id
+            )
+    assert case.client.get_run(run_id=case.run_id).info.status == "KILLED"
+    assert case.staged.workspace.exists()
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+
+
+def test_finished_recovery_rejects_corrupted_published_checkpoint(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: recovery must not overwrite artifacts of a finished run.
+    case = make_publication_case()
+    write_marker(case=case)
+    best = read_json(path=case.staged.workspace / "best.json")
+    artifact = best["checkpoint"]
+    assert isinstance(artifact, str)
+    publish_training(
+        tracking_directory=case.tracking_directory, run_id=case.run_id
+    )
+    assert artifact in {
+        item.path
+        for item in case.client.list_artifacts(
+            run_id=case.run_id, path="checkpoints"
+        )
+    }
+    published = Path(
+        case.client.download_artifacts(run_id=case.run_id, path=artifact)
+    )
+    published.write_bytes(data=b"corrupted published checkpoint")
+    with pytest.raises((ValueError, RuntimeError, OSError)):
+        recover_publish(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            confirm_not_running=True,
+        )
+    assert published.read_bytes() == b"corrupted published checkpoint"
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+
+
+def test_recovery_rejects_finished_run_without_verified_tag(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: a prematurely finished run must not gain invented success.
+    case = make_publication_case()
+    write_marker(case=case)
+    case.client.set_terminated(run_id=case.run_id, status="FINISHED")
+    with pytest.raises((ValueError, RuntimeError)):
+        recover_publish(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            confirm_not_running=True,
+        )
+    assert case.staged.workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+
+
+def test_recovery_rejects_evaluation_run(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: an evaluation child is never a training publication source.
+    case = make_publication_case()
+    write_marker(case=case)
+    case.client.set_tag(
+        run_id=case.run_id, key="source_run_id", value="training-source"
+    )
+    with pytest.raises((ValueError, RuntimeError)):
+        recover_publish(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            confirm_not_running=True,
+        )
+    assert case.staged.workspace.exists()
