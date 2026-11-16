@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from io import StringIO
 from itertools import islice
 from pathlib import Path
 from typing import override
@@ -15,6 +16,7 @@ import pytest
 import torch
 import yaml
 from lightning.pytorch import Callback, LightningModule, Trainer
+from loguru import logger as loguru_logger
 from mlflow.tracking.client import MlflowClient
 from torch.nn import functional as F
 from torchvision.transforms import v2
@@ -546,10 +548,18 @@ def test_verified_match_skips_and_missing_artifact_does_not_retrain(
     assert len(runs) == 1
     run = runs[0]
 
-    skipped_output = invoke(arguments=arguments, device=device)
+    skipped_output = StringIO()
+    handler = loguru_logger.add(
+        sink=skipped_output, format="{level} {message}"
+    )
+    try:
+        invoke(arguments=arguments, device=device)
+        skipped_messages = skipped_output.getvalue()
+    finally:
+        loguru_logger.remove(handler_id=handler)
 
-    assert run.info.run_id in skipped_output
-    assert run.data.tags["fingerprint"] in skipped_output
+    assert run.info.run_id in skipped_messages
+    assert run.data.tags["fingerprint"] in skipped_messages
     assert (
         len(client.search_runs(experiment_ids=[experiment.experiment_id])) == 1
     )
