@@ -354,6 +354,12 @@ def test_epoch_records_bind_best_and_full_latest_state(
     )
     callback_state = checkpoint["callbacks"][case.boundary.state_key]
     assert callback_state["best"] == best
+    selection = callback_state["selection"]
+    assert selection["epoch"] == best_epoch
+    assert selection["global_step"] == reference.states[best_epoch].global_step
+    assert selection["val_accuracy"] == pytest.approx(
+        expected=control.expected_accuracies[best_epoch]
+    )
     history = callback_state["history"]
     assert [point["epoch"] for point in history] == [0, 1, 2]
     assert [point["global_step"] for point in history] == [
