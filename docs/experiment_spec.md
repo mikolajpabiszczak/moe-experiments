@@ -884,6 +884,13 @@ attempt additionally carries `previous_evaluation_run_id`. A source's attempts
 are found through their `source_run_id` tag; each attempt's tags are its linked
 record, and every attempt is retained.
 
+An interruption between creating attempt 1 and setting the reservation can
+leave an orphan attempt. If a source without `evaluation_run_id` already has
+runs tagged with its `source_run_id`, evaluation stops before inference. It
+creates no attempt and adds no tag, and its error names the orphan run IDs so
+the owner can inspect them. Recovery rejects such an attempt because its
+source has no reservation. Resolving an orphan is a manual owner decision.
+
 For a reserved source, if an attempt is FINISHED, verify it (below), log the
 source and attempt IDs and exit successfully without inference. Otherwise stop
 and direct the owner to inspect it and use `recover evaluation`. Neither
