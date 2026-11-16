@@ -5,8 +5,9 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal, override
+from urllib.parse import unquote, urlparse
 
 import pytest
 import torch
@@ -732,6 +733,7 @@ def test_publication_interrupt_marks_killed_and_can_be_recovered(
 
 def test_finished_recovery_rejects_corrupted_published_checkpoint(
     make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Regression: recovery must not overwrite artifacts of a finished run.
     case = make_publication_case()
@@ -739,18 +741,51 @@ def test_finished_recovery_rejects_corrupted_published_checkpoint(
     best = read_json(path=case.staged.workspace / "best.json")
     artifact = best["checkpoint"]
     assert isinstance(artifact, str)
-    publish_training(
-        tracking_directory=case.tracking_directory, run_id=case.run_id
-    )
+    original = shutil.rmtree
+
+    def fail_cleanup(
+        path: str | Path,
+        ignore_errors: bool = False,
+        *,
+        onexc: Callable[..., object] | None = None,
+        dir_fd: int | None = None,
+    ) -> None:
+        if Path(path) == case.staged.workspace:
+            raise OSError("injected cleanup failure")
+        original(path, ignore_errors=ignore_errors, onexc=onexc, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target=shutil, name="rmtree", value=fail_cleanup)
+        with pytest.raises(OSError, match="injected cleanup failure"):
+            publish_training(
+                tracking_directory=case.tracking_directory, run_id=case.run_id
+            )
+    run = case.client.get_run(run_id=case.run_id)
+    assert run.info.status == "FINISHED"
+    assert case.staged.workspace.is_dir()
     assert artifact in {
         item.path
         for item in case.client.list_artifacts(
             run_id=case.run_id, path="checkpoints"
         )
     }
-    published = Path(
-        case.client.download_artifacts(run_id=case.run_id, path=artifact)
+    uri = urlparse(url=run.info.artifact_uri)
+    assert uri.scheme == "file"
+    assert uri.netloc in ("", "localhost")
+    root = Path(unquote(string=uri.path)).resolve()
+    assert root.is_relative_to(
+        other=(case.tracking_directory / "artifacts").resolve()
     )
+    relative = PurePosixPath(artifact)
+    assert not relative.is_absolute()
+    assert len(relative.parts) == 2
+    assert relative.parts[0] == "checkpoints"
+    assert ".." not in relative.parts
+    published = root / relative
+    assert not published.is_symlink()
+    assert published.is_file()
+    published = published.resolve()
+    assert published.is_relative_to(other=root)
     published.write_bytes(data=b"corrupted published checkpoint")
     with pytest.raises((ValueError, RuntimeError, OSError)):
         recover_publish(
@@ -759,6 +794,7 @@ def test_finished_recovery_rejects_corrupted_published_checkpoint(
             confirm_not_running=True,
         )
     assert published.read_bytes() == b"corrupted published checkpoint"
+    assert case.staged.workspace.is_dir()
     assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
 
 
