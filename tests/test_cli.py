@@ -68,7 +68,7 @@ def test_root_help_does_not_start_work(
         (["data", "download"], "--config"),
         (["data", "verify"], "--root"),
         (["data", "split"], "--output"),
-        (["train"], "--checkpoint"),
+        (["train"], "--tracking-dir"),
         (["evaluate"], "--resolve-output"),
         (["benchmark"], "--output"),
     ],
@@ -85,6 +85,9 @@ def test_command_help_does_not_require_inputs(
     assert result.exit_code == 0, result.output
     assert "Usage:" in result.output
     assert option in result.output
+    if command == ["train"]:
+        assert "--new-attempt" in result.output
+        assert "--checkpoint" not in result.output
     assert not list(tmp_path.iterdir())
 
 
