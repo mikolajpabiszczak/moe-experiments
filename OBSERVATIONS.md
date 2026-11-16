@@ -3472,3 +3472,52 @@ for recipe provenance and baseline-count wording only.
   encode filesystem paths instead of rejecting valid names, and preserve the
   standalone publication boundary. S12.4 still awaits independent and owner
   review; S12.5 CLI integration remains out of scope.
+
+### 2026-11-16 · Library · Lightning staged checkpoint callback registration
+- **Context:** S12.5 training integration; implementation checkpoint `dfa8351`.
+- **Observation:** Lightning rejects a supplied `Checkpoint` callback when
+  `enable_checkpointing=False`. With it enabled and the custom
+  `EpochBoundaryCheckpoint` present, Lightning does not add its default
+  `ModelCheckpoint`; the staged callback remains the checkpoint writer.
+- **Evidence / reasoning:** The first CLI integration smoke raised Lightning's
+  `MisconfigurationException` with checkpointing disabled. Inspection of the
+  installed callback connector confirmed it checks for checkpoint callbacks
+  before adding the default. With the custom staged callback and
+  `enable_checkpointing=True`, the 258 training, pipeline and CLI tests pass;
+  dense, top-2 and soft MPS CLI smoke cases also pass.
+- **Consequence:** Keep checkpointing enabled alongside the staged callback;
+  disabling it rejects the custom callback, while enabling it does not add an
+  extra local checkpoint. Best/Latest staging and verified publication remain
+  the only training checkpoint path.
+
+### 2026-11-16 · Library · MPS MoE warning originates in the FFN module
+- **Context:** S12.5 selected native-MPS training checks and the test-only
+  warning-filter correction.
+- **Observation:** Warning-mode top-2 MoE execution can emit the known
+  `index_put_with_accumulate_mps` determinism warning from
+  `moe_experiments.models.moe.ffn`, as well as an autograd warning from
+  `torch.autograd.graph`. The existing test filter matched the MoE package
+  itself but not its FFN submodule.
+- **Evidence / reasoning:** The top-2 CLI smoke initially failed when the
+  unfiltered warning was treated as an error. A bounded real-MoEFFN MPS probe
+  attributed a warning to the FFN implementation and another to autograd; an
+  independent review confirmed the filter's exact-module mismatch. Adding only
+  the FFN submodule to the existing test-only message/category filter allowed
+  both top-2 and soft MPS CLI smokes to pass.
+- **Consequence:** Keep production `deterministic="warn"` without suppression;
+  exact MPS MoE replay remains unsupported. The narrow test filter covers the
+  known warning sources and does not imply deterministic replay.
+
+### 2026-11-16 · Library · Capture Loguru output with a scoped sink
+- **Context:** S12.5 verified-skip integration test correction.
+- **Observation:** The CLI result's `output` and pytest's `capfd` capture did
+  not expose the Loguru skip message during `CliRunner` invocation, even though
+  pytest's outer captured stderr displayed it. Adding an in-memory sink to the
+  real Loguru logger captured the message.
+- **Evidence / reasoning:** The initial stdout assertion and an approved
+  `capfd` attempt both missed the run ID/fingerprint. A scoped `StringIO`
+  sink reproduced the actual Loguru message, while the existing tracking tests
+  already use this public sink API for cleanup-error verification.
+- **Consequence:** Capture application Loguru messages through a narrowly scoped
+  real sink in CLI tests. Do not route production logs to stdout or create a
+  stdout result contract.
