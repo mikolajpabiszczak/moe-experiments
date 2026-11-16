@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
+from io import StringIO
 from itertools import islice
 from pathlib import Path
 from typing import override
@@ -16,6 +17,7 @@ import pytest
 import torch
 import yaml
 from lightning.pytorch import Callback, LightningModule, Trainer
+from loguru import logger as loguru_logger
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 from torchvision.datasets import FakeData
@@ -509,11 +511,19 @@ def test_evaluation_publishes_selected_best_once_and_skips_reruns(
     }
     assert source.checkpoint.read_bytes() == source.checkpoint_bytes
 
-    with head_forward_hook(action=None) as forwards:
-        rerun = succeed(arguments=source.evaluate_arguments(), device=device)
+    skipped_output = StringIO()
+    handler = loguru_logger.add(
+        sink=skipped_output, format="{level} {message}"
+    )
+    try:
+        with head_forward_hook(action=None) as forwards:
+            succeed(arguments=source.evaluate_arguments(), device=device)
+        skipped_messages = skipped_output.getvalue()
+    finally:
+        loguru_logger.remove(handler_id=handler)
     assert not forwards
-    assert source.run_id in rerun.output
-    assert attempt.info.run_id in rerun.output
+    assert source.run_id in skipped_messages
+    assert attempt.info.run_id in skipped_messages
     (unchanged,) = source.attempts()
     assert unchanged.info.run_id == attempt.info.run_id
     for key in metrics:
