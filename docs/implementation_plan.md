@@ -872,8 +872,13 @@ roadmap does not approve their code, interfaces, tests or execution.
   - Source download from MLflow, reservation and linked per-attempt records,
     staged results payload, publication recovery and explicit full-test retry;
     Task evaluation freshness replaced.
-  - Open: evaluation-attempt record format; retry command options; evaluation
-    artifact layout.
+  - Decided: attempt records are MLflow child-run tags, with the source's
+    `evaluation_run_id` reservation naming the first attempt; artifacts are
+    `config/resolved.json` and the exact staged `evaluation/results.json` with
+    a `results_sha256` tag; no local JSON; `recover evaluation --run-id
+    <latest attempt> --confirm-not-running [--retry-inference]`.
+  - Purges the legacy evaluator, its Task target and `build_mlflow_logger`;
+    tests that used that logger as a fixture move to the staged-v1 store.
 - [ ] **S12.7** Convert the storage contract and README from future to
   implemented behavior and remove the obsolete local-output rules (documentation
   only; depends on S12.1-S12.6).
