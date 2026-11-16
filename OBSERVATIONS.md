@@ -3356,3 +3356,19 @@ for recipe provenance and baseline-count wording only.
   identity validation. Independent review also noted that the Latest checkpoint
   test does not yet assert serialized selection state; that coverage item remains
   a separate follow-up.
+
+### 2026-11-16 · Implementation · Verify fingerprint digest before staging
+- **Context:** S12.3 follow-up; specification commit `ded24d4`, red commit
+  `4ad0dfc`, green commit `032cf41`; no full training run.
+- **Observation:** Fit setup now recomputes the digest from the entire payload
+  using the existing canonical encoder and rejects a mismatch before creating
+  the staging directory. Public interfaces and schema versions are unchanged.
+- **Evidence / reasoning:** Independent review found that a directly supplied
+  `FingerprintResult` can contain a stale digest because its payload is mutable.
+  The red regression mutated the payload after callback construction and setup
+  did not reject it. With the guard, the same test passes and confirms no
+  staging directory was created; related CPU tests and a selected dense MPS
+  staging check also passed.
+- **Consequence:** The check binds the supplied digest to the payload at setup;
+  it does not prove that the payload identifies the actual model, data, split,
+  dataset, repository or environment. Those identities remain S12.5 work.
