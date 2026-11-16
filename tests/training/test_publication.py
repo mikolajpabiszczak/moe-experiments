@@ -611,14 +611,19 @@ def test_unfinished_recovery_replaces_mismatched_stored_artifact(
     artifact = latest["checkpoint"]
     assert isinstance(artifact, str)
     expected = (case.staged.workspace / artifact).read_bytes()
-    wrong = tmp_path / "mismatched-checkpoint.ckpt"
+    required_path = PurePosixPath(artifact)
+    wrong = tmp_path / required_path.name
     wrong.write_bytes(data=b"mismatched stored checkpoint")
     case.client.log_artifact(
         run_id=case.run_id,
         local_path=str(object=wrong),
-        artifact_path="checkpoints",
+        artifact_path=str(object=required_path.parent),
     )
     case.client.set_terminated(run_id=case.run_id, status="FAILED")
+    assert (
+        downloaded(case=case, artifact=artifact, root=tmp_path / "before")
+        == b"mismatched stored checkpoint"
+    )
 
     recover_publish(
         tracking_directory=case.tracking_directory,
