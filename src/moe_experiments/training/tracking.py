@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from pathlib import Path
 from typing import override
 from urllib.parse import unquote, urlparse
@@ -48,21 +49,35 @@ def _local_training_run(
     directory = tracking_directory.resolve(strict=True)
     database = directory / "mlflow.db"
     artifacts = directory / "artifacts"
+    if database.is_symlink() or artifacts.is_symlink():
+        raise ValueError(
+            "Tracking database and artifacts must not be symlinks"
+        )
     if (
         not directory.is_dir()
         or not database.is_file()
         or not artifacts.is_dir()
     ):
         raise ValueError("Tracking directory lacks its database or artifacts")
-    staging_root = (directory / "staging").resolve()
-    artifact_root = artifacts.resolve()
+    database_path = database.resolve(strict=True)
+    artifact_root = artifacts.resolve(strict=True)
+    if not database_path.is_relative_to(other=directory) or not (
+        artifact_root.is_relative_to(other=directory)
+    ):
+        raise ValueError(
+            "Tracking storage paths must stay inside the directory"
+        )
+    staging = directory / "staging"
+    if staging.is_symlink():
+        raise ValueError("Staging directory must not be a symlink")
+    staging_root = staging.resolve()
     if (
         artifact_root.is_relative_to(other=staging_root)
         or staging_root.is_relative_to(other=artifact_root)
-        or database.resolve().is_relative_to(other=staging_root)
+        or database_path.is_relative_to(other=staging_root)
     ):
         raise ValueError("Tracking storage must be separate from staging")
-    client = MlflowClient(tracking_uri=f"sqlite:///{database}")
+    client = MlflowClient(tracking_uri=f"sqlite:///{database_path}")
     run = client.get_run(run_id=run_id)
     if (
         run.info.lifecycle_stage != "active"
@@ -74,9 +89,12 @@ def _local_training_run(
     if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
         raise ValueError("Training artifacts must use local storage")
     artifact_directory = Path(unquote(string=uri.path)).resolve()
-    if not artifact_directory.is_relative_to(other=artifact_root):
+    # MLflow's local layout gives each run its own artifact directory.
+    expected_artifact_directory = artifact_root / run_id / "artifacts"
+    if artifact_directory != expected_artifact_directory:
         raise ValueError(
-            "Training artifacts are outside the tracking directory"
+            "Training run artifact location does not match its isolated "
+            "artifact directory"
         )
     return directory, client, run
 
@@ -144,6 +162,11 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         """
         if status in ("success", "finished"):
             return
+        # Detect Ctrl+C without requiring the optional interruption callback.
+        if status == "failed" and isinstance(
+            sys.exception(), KeyboardInterrupt
+        ):
+            self.interrupted = True
         super().finalize(status=status)
 
 
