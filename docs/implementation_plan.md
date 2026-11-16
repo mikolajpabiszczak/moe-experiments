@@ -837,7 +837,7 @@ roadmap does not approve their code, interfaces, tests or execution.
 - [x] **S12.2** Fingerprint computation from explicit config, split, data root
   and repository inputs, following the S12.1 payload.
   - Open: module and function interface; error behavior for unreadable inputs.
-- [ ] **S12.3** Staging and epoch-boundary checkpoints (depends on S12.2).
+- [x] **S12.3** Staging and epoch-boundary checkpoints (depends on S12.2).
   - Crash-safe best/latest commits with recovery records, bound best-selection
     state and committed validation history, and full latest state including
     model, optimizer, scheduler, callbacks, soft temperature and
