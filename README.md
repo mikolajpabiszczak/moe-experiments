@@ -4,9 +4,9 @@ Dense Vision Transformer / sparse Mixture-of-Experts experiments on CIFAR-100
 with locally implemented PyTorch models, Lightning and MLflow. Compared models
 differ only in the Transformer FFN slot.
 
-Training, routing diagnostics, fingerprinted MLflow storage and best-validation
-selection are implemented. Evaluation storage remains on the legacy artifact
-layout until S12.6; full comparisons remain owner-launched.
+Training, routing diagnostics, fingerprinted MLflow storage, best-validation
+selection and once-only MLflow test evaluation are implemented; full
+comparisons remain owner-launched.
 
 - [Specification](docs/experiment_spec.md): current contracts and future requirements.
 - [Implementation plan](docs/implementation_plan.md): steps and status.
@@ -52,6 +52,7 @@ uv run moe-experiments data --help
 uv run moe-experiments train --help
 uv run moe-experiments evaluate --help
 uv run moe-experiments recover publish --help
+uv run moe-experiments recover evaluation --help
 ```
 
 `uv run python -m moe_experiments` runs the same application. The former
@@ -61,9 +62,8 @@ below. See the [CLI contract](docs/experiment_spec.md#package-command-line-inter
 
 The `train` command now creates staged-v1 attempts. `recover publish` can
 publish a verified completed attempt or repeat verification-only cleanup; it
-does not resume training. Until S12.6, the current `evaluate` command supports
-legacy training artifacts only—do not evaluate staged-v1 runs. Before recovery,
-inspect the run and confirm that no process is still writing it:
+does not resume training. Before recovery, inspect the run and confirm that no
+process is still writing it:
 
 ```bash
 uv run moe-experiments recover publish --tracking-dir mlflow \
@@ -159,20 +159,31 @@ MPS MoE is not exactly reproducible; see
 
 ## Final test evaluation
 
-The current evaluator still requires legacy training artifacts. Until S12.6,
-do not pass it a staged-v1 run ID. For an existing legacy run, after
-validation-based selection and training settings are settled, use its FINISHED
-run ID and the same tracking directory:
+After validation-based selection and training settings are settled, evaluate a
+FINISHED staged-v1 training run from the same tracking directory:
 
 ```bash
 task evaluate RUN_ID="<successful-training-run-id>"
 ```
 
-Evaluation uses saved configuration/selected weights and all 10000 test examples.
-Results default beside the original checkpoint; override DIR or OUTPUT explicitly.
-**Once only:** preflight errors do not reserve testing, but inference does,
-even if it later fails. New outputs/`--force` cannot repeat evaluation.
-See [output and recovery rules](docs/experiment_spec.md#final-test-evaluation).
+Evaluation verifies the published training run, then tests its Best checkpoint
+with the saved configuration on all 10000 test examples. Results are stored
+only in MLflow, in an evaluation child run with `evaluation/results.json`.
+Legacy (non-staged) training runs are not supported.
+
+**Once only:** preflight errors reserve nothing, but the first attempt reserves
+the source even if it later fails. Rerunning a verified evaluation skips it;
+an incomplete one stops. After inspecting it and confirming that no process is
+still writing, recover the latest attempt:
+
+```bash
+uv run moe-experiments recover evaluation --tracking-dir "$(pwd)/mlflow" \
+  --run-id "<latest-evaluation-attempt-id>" --confirm-not-running
+```
+
+This publishes staged results without inference. Only if no results were
+staged, `--retry-inference --root data/cifar100 --repository .` creates a new,
+disclosed attempt. See [evaluation rules](docs/experiment_spec.md#final-test-evaluation).
 
 For the chosen comparison family, collect seeds 1/2/3 and report test-accuracy
 mean/std, never tune on test results. Comparison aggregation and whole-training
@@ -210,7 +221,8 @@ task test -- --no-cov tests/config/test_data.py
 ```
 
 MLflow stores training configuration, provenance, metrics, the selected Best
-checkpoint and the Latest recovery checkpoint. Incomplete attempts retain their
+checkpoint and the Latest recovery checkpoint, plus test evaluation attempts as
+child runs. Incomplete attempts retain their
 local staging workspace under TRACKING_DIR; successful staging is cleaned after
 verified publication. Gitignored data and tracking directories are not backups.
 See [tracking](docs/experiment_spec.md#tracking),
