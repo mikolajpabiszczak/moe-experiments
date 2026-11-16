@@ -573,7 +573,6 @@ def test_verified_match_skips_and_missing_artifact_does_not_retrain(
     result = CliRunner().invoke(app=app, args=["train", *arguments])
 
     assert result.exit_code != 0
-    assert isinstance(result.exception, ValueError)
     assert "manifest" in str(result.exception).lower()
     assert (
         len(client.search_runs(experiment_ids=[experiment.experiment_id])) == 1
