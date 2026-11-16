@@ -33,6 +33,24 @@ class MLFlowLogger(NativeMLFlowLogger):
         super().finalize(status=status)
 
 
+class DeferredPublicationMLFlowLogger(MLFlowLogger):
+    """Provide the interface for a publication-aware MLflow logger.
+
+    This scaffold retains the existing logger's finalization behavior.
+
+    Args:
+        tracking_directory: Directory containing the local tracking store.
+        run_id: Existing training attempt identifier.
+    """
+
+    def __init__(self, *, tracking_directory: Path, run_id: str) -> None:
+        super().__init__(
+            tracking_uri=f"sqlite:///{tracking_directory / 'mlflow.db'}",
+            run_id=run_id,
+            synchronous=True,
+        )
+
+
 class MLFlowInterruptCallback(Callback):
     """Identify Ctrl+C before Lightning finalizes its MLflow loggers."""
 
