@@ -16,46 +16,72 @@ from moe_experiments.training.tracking import (
 )
 
 
+def _require_tracking_directory(value: Path | None) -> Path:
+    if value is None:
+        raise typer.BadParameter("--tracking-dir is required")
+    return value
+
+
 def train(
     *,
     config: Annotated[Path, typer.Option(help="Experiment YAML recipe.")],
     root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
     split: Annotated[Path, typer.Option(help="Persisted split JSON input.")],
-    checkpoint: Annotated[
-        Path, typer.Option(help="New best-validation-accuracy .ckpt output.")
-    ],
-    tracking_database: Annotated[
-        Path, typer.Option(help="SQLite metadata file.")
-    ],
-    artifact_root: Annotated[
-        Path, typer.Option(help="MLflow artifact directory.")
-    ],
+    tracking_directory: Annotated[
+        Path | None,
+        typer.Option(
+            "--tracking-dir",
+            callback=_require_tracking_directory,
+            help="Local MLflow tracking directory.",
+        ),
+    ] = None,
     experiment_name: Annotated[
         str, typer.Option(help="MLflow experiment label.")
     ],
     repository: Annotated[
         Path, typer.Option(help="Git provenance repository.")
     ],
+    new_attempt: Annotated[
+        bool,
+        typer.Option(
+            "--new-attempt", help="Repeat a verified successful match."
+        ),
+    ] = False,
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option(help="Legacy best-validation checkpoint output."),
+    ] = None,
+    tracking_database: Annotated[
+        Path | None, typer.Option(help="Legacy SQLite metadata file.")
+    ] = None,
+    artifact_root: Annotated[
+        Path | None, typer.Option(help="Legacy MLflow artifact directory.")
+    ] = None,
 ) -> None:
-    """Fit a dense, top-k or soft MoE ViT with explicit inputs and outputs.
+    """Expose the S12.5 training interface before lifecycle integration.
 
-    Relative paths resolve against the caller's working directory.
+    Relative paths resolve against the caller's working directory. The
+    tracking-directory lifecycle is not implemented in this scaffold.
 
     Args:
         config: Experiment YAML path; numerical settings come only from YAML.
         root: Already prepared dataset root; never downloaded by this command.
         split: Existing persisted train/validation partition.
-        checkpoint: New best-validation-accuracy `.ckpt` path without
-            filename template braces.
-        tracking_database: Explicit SQLite metadata file.
-        artifact_root: Explicit experiment artifact directory.
+        tracking_directory: Local directory containing tracking storage.
         experiment_name: Descriptive MLflow experiment name.
         repository: Directory used for read-only git provenance.
+        new_attempt: Whether to request another verified successful attempt.
+        checkpoint: Legacy best-validation-accuracy `.ckpt` output.
+        tracking_database: Legacy SQLite metadata file.
+        artifact_root: Legacy experiment artifact directory.
 
     Raises:
-        ValueError: If the checkpoint filename is invalid or soft_moe requests
-            an unsupported auxiliary loss.
-        FileExistsError: If the checkpoint already exists or is a symlink.
+        NotImplementedError: If the new tracking-directory interface is used
+            before its lifecycle is integrated.
+        ValueError: If the legacy checkpoint filename is invalid or soft_moe
+            requests an unsupported auxiliary loss.
+        FileExistsError: If the legacy checkpoint already exists or is a
+            symlink.
         RuntimeError: If the requested device is unavailable, data is corrupt,
             or PyTorch/Lightning cannot train or save the checkpoint.
         OSError: If config, data, split or output paths cannot be accessed.
@@ -72,6 +98,14 @@ def train(
         and moe.aux_loss_weight != 0.0
     ):
         raise ValueError("soft_moe requires aux_loss_weight=0.0")
+    if (
+        checkpoint is None
+        or tracking_database is None
+        or artifact_root is None
+    ):
+        raise NotImplementedError(
+            "S12.5 tracking-directory lifecycle is not implemented yet"
+        )
     if checkpoint.exists() or checkpoint.is_symlink():
         raise FileExistsError(
             f"Checkpoint output already exists: {checkpoint}"
