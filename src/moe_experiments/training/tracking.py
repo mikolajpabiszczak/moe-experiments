@@ -54,6 +54,14 @@ def _local_training_run(
         or not artifacts.is_dir()
     ):
         raise ValueError("Tracking directory lacks its database or artifacts")
+    staging_root = (directory / "staging").resolve()
+    artifact_root = artifacts.resolve()
+    if (
+        artifact_root.is_relative_to(other=staging_root)
+        or staging_root.is_relative_to(other=artifact_root)
+        or database.resolve().is_relative_to(other=staging_root)
+    ):
+        raise ValueError("Tracking storage must be separate from staging")
     client = MlflowClient(tracking_uri=f"sqlite:///{database}")
     run = client.get_run(run_id=run_id)
     if (
@@ -66,7 +74,7 @@ def _local_training_run(
     if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
         raise ValueError("Training artifacts must use local storage")
     artifact_directory = Path(unquote(string=uri.path)).resolve()
-    if not artifact_directory.is_relative_to(other=artifacts.resolve()):
+    if not artifact_directory.is_relative_to(other=artifact_root):
         raise ValueError(
             "Training artifacts are outside the tracking directory"
         )

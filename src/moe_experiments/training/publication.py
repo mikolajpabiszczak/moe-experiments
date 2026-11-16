@@ -39,7 +39,7 @@ from moe_experiments.training.tracking import (
 class _Record(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
 
-    schema_version: Literal[1]
+    schema_version: int = Field(ge=1, le=1)
     role: Literal["best", "latest"]
     run_id: str
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -59,7 +59,7 @@ class _LatestRecord(_Record):
 class _Completion(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    schema_version: Literal[1]
+    schema_version: int = Field(ge=1, le=1)
     run_id: str
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     epochs: int = Field(gt=0)
@@ -86,7 +86,7 @@ class _Identity(BaseModel):
 class _Manifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    schema_version: Literal[1]
+    schema_version: int = Field(ge=1, le=1)
     run_id: str
     files: dict[str, _Identity]
 
@@ -192,8 +192,12 @@ def _checkpoint(
         or not state
         or not isinstance(optimizers, list)
         or len(optimizers) != 1
+        or not isinstance(optimizers[0], dict)
+        or not optimizers[0]
         or not isinstance(schedulers, list)
         or len(schedulers) != 1
+        or not isinstance(schedulers[0], dict)
+        or not schedulers[0]
         or not isinstance(callbacks, dict)
         or not isinstance(rng, dict)
         or "python" not in rng
@@ -546,18 +550,16 @@ def _validate_run_contents(
         "git_dirty"
     ) not in {"true", "false"}:
         raise ValueError("Run lacks Git provenance")
+    expected_steps = [point.global_step - 1 for point in bundle.history]
     for name in sorted(_metric_names(config=bundle.config)):
         metrics = sorted(
             client.get_metric_history(run_id=run.info.run_id, key=name),
             key=lambda metric: metric.step,
         )
-        if len(metrics) != len(bundle.history) or any(
-            left.step >= right.step for left, right in pairwise(metrics)
-        ):
+        if [metric.step for metric in metrics] != expected_steps:
             raise ValueError(f"Run lacks complete metric history: {name}")
         if name == "val_accuracy" and any(
-            metric.step != point.global_step - 1
-            or metric.value != point.val_accuracy
+            metric.value != point.val_accuracy
             for metric, point in zip(metrics, bundle.history, strict=True)
         ):
             raise ValueError("Validation metrics disagree with staged history")
