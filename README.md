@@ -50,12 +50,27 @@ uv run moe-experiments --help
 uv run moe-experiments data --help
 uv run moe-experiments train --help
 uv run moe-experiments evaluate --help
+uv run moe-experiments recover publish --help
 ```
 
 `uv run python -m moe_experiments` runs the same application. The former
 implementation-module CLIs are no longer supported. Direct commands take
 explicit inputs; Task retains the defaults and preparation dependencies used
 below. See the [CLI contract](docs/experiment_spec.md#package-command-line-interface).
+
+The standalone `recover publish` command repairs publication or repeats cleanup
+only for a completed staged training attempt. The current `train` command does
+not yet create such attempts, and recovery does not resume training or retry
+final evaluation. Before using recovery, inspect the run and confirm that no
+process is still writing it:
+
+```bash
+uv run moe-experiments recover publish --tracking-dir mlflow \
+  --run-id "<staged-training-run-id>" --confirm-not-running
+```
+
+See the [publication contract](docs/experiment_spec.md#standalone-training-publication-and-recovery-s124-contract)
+for required evidence and remaining limits.
 
 ## Prepare data
 

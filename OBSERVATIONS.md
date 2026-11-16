@@ -3372,3 +3372,36 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** The check binds the supplied digest to the payload at setup;
   it does not prove that the payload identifies the actual model, data, split,
   dataset, repository or environment. Those identities remain S12.5 work.
+
+### 2026-11-16 · Architecture · Verified publication and recoverable cleanup
+- **Context:** S12.4 standalone publication; contract `e20625e`, implementation
+  checkpoint `25fc0c2` and green commit `624ba89`. No full experiment run.
+- **Observation:** A post-fit completion marker binds the staged Best and Latest
+  records and validation history. A manifest and MLflow tag protect the published
+  artifact set, and FINISHED is recorded only after artifact readback succeeds.
+  A finished run can verify the permanent copy and repeat interrupted cleanup
+  without relying on a partially deleted staging workspace.
+- **Evidence / reasoning:** Lightning finalizes loggers before fit teardown has
+  fully returned, so its native success callback is too early to establish that
+  training completed. An opt-in logger defers that status. The marker is written
+  only after successful fit return; a crash before its creation cannot be
+  automatically promoted, even when the final epoch was staged.
+- **Consequence:** Current training and evaluation remain unchanged until S12.5
+  and S12.6. Publication checks staged consistency, not full material-input
+  identity. Synthetic CPU lifecycles do not establish physical power-loss
+  durability, resume replay, or accelerator reproducibility.
+
+### 2026-11-16 · Library · MLflow run artifact downloads may be copies
+- **Context:** S12.4 test correction `963bdda`, independently reviewed and
+  approved by the owner; local MLflow 3.16.1.
+- **Observation:** `MlflowClient.download_artifacts` with a run ID and no
+  destination passes through the `runs:/` repository, which creates a temporary
+  download directory. Mutating the returned file need not mutate the stored
+  artifact, even when the underlying artifact repository is local.
+- **Evidence / reasoning:** The original corruption test changed that downloaded
+  copy, so fresh recovery read the unchanged stored checkpoint. The corrected
+  test safely resolves the run's local artifact URI, corrupts the actual stored
+  file, and checks that FINISHED status and retained staging are preserved.
+- **Consequence:** Distinguish a downloaded verification copy from the permanent
+  local artifact when designing corruption and recovery checks. The corrected
+  test exercises an injected cleanup failure, not a physical power failure.

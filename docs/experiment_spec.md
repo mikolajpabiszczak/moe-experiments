@@ -11,7 +11,9 @@ training, routing diagnostics, MLflow tracking, best-validation checkpoints
 and once-only final evaluation are implemented. AutoAugment, label smoothing
 and both six-variant recipe families are available, alongside a three-recipe
 soft AA comparison family. Full comparison runs and additional compute
-measurements are not automated or claimed complete.
+measurements are not automated or claimed complete. Fingerprinting, epoch
+staging and training-publication recovery also have standalone interfaces;
+they are not yet integrated into the training or evaluation commands.
 
 ## Goal and comparison
 
@@ -595,6 +597,7 @@ standalone CLIs and do not register their own applications.
 | `moe-experiments data split` | Write train/validation indices from the recipe. |
 | `moe-experiments train` | Fit using prepared data, an existing split and explicit outputs/tracking paths. |
 | `moe-experiments evaluate` | Evaluate a successful run's selected checkpoint, or resolve its output read-only with `--resolve-output`. |
+| `moe-experiments recover publish` | Recover publication or cleanup for a completed staged training attempt; the current train command does not create one. |
 | `moe-experiments benchmark` | Measure isolated real components with synthetic resident inputs and write a new local JSON report. |
 
 Root invocation without arguments displays help and never starts work.
