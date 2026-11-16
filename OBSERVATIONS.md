@@ -3451,3 +3451,24 @@ for recipe provenance and baseline-count wording only.
   before logger initialization and reserved-character paths, then revise
   deferred finalization and SQLite URI construction. S12.4 remains unapproved;
   CLI integration and full experiment runs stay out of scope.
+
+### 2026-11-16 · Implementation · Close second S12.4 review findings
+- **Context:** S12.4 second review follow-up; checkpoint `86f3024`, test
+  correction `089ee91`, red commit `75bc0f2`, green commit `af5cc52`. Synthetic
+  CPU fixtures only; no dataset download or owner training run.
+- **Observation:** Deferred finalization now initializes and rereads its existing
+  run before native finalization, so an early fit error is not left `RUNNING`.
+  SQLite tracking URIs percent-encode path characters in recovery, deferred and
+  ordinary logger construction. The artifact-repair test now writes incorrect
+  bytes at the required checkpoint path and verifies them before recovery.
+- **Evidence / reasoning:** The independent review found that Lightning can
+  finalize before native logger initialization, that the earlier repair test
+  used an unrelated filename, and that raw `?` syntax can redirect SQLite.
+  The red tests reproduced the early `RUNNING` status and missing run under the
+  wrong database URI; the corrected artifact test verifies exact-path
+  corruption and restoration. After implementation, focused regressions and all
+  `tests/training` passed, with Ruff, format, `ty` and diff checks.
+- **Consequence:** Keep the existing MLflow run as the sole status authority,
+  encode filesystem paths instead of rejecting valid names, and preserve the
+  standalone publication boundary. S12.4 still awaits independent and owner
+  review; S12.5 CLI integration remains out of scope.
