@@ -1120,6 +1120,11 @@ through `fingerprint` and `fingerprint.json`. A record's `run_id` identifies its
 owning attempt, not necessarily the attempt that produced its checkpoint bytes;
 inherited Best checkpoint origin is preserved separately as lineage metadata.
 
+Before creating a staging workspace, S12.3 recomputes the SHA-256 digest of the
+entire fingerprint payload using the schema-v2 canonical JSON encoding and
+rejects a mismatch with the supplied digest. This verifies digest/payload
+consistency, not the payload's correspondence to material experiment inputs.
+
 Before committing recovery records, S12.3 staging validates the effective
 Trainer settings against the corresponding values in `fingerprint.json`'s
 configuration: device, precision, logging cadence, epoch budget, train and
