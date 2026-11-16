@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+import signal
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -72,6 +73,14 @@ class FailAfterFinalEpoch(Callback):
         raise RuntimeError("fit teardown failed")
 
 
+class InterruptAtFitStart(Callback):
+    @override
+    def on_train_epoch_start(
+        self, trainer: Trainer, pl_module: LightningModule
+    ) -> None:
+        raise KeyboardInterrupt
+
+
 @pytest.fixture
 def make_publication_case(
     tmp_path: Path,
@@ -85,6 +94,8 @@ def make_publication_case(
         model: Literal["dense", "top_k", "soft"] = "dense",
         stop_early: bool = False,
         fail_at_fit_end: bool = False,
+        interrupt_fit: bool = False,
+        attach_interrupt_callback: bool = True,
     ) -> PublicationCase:
         case = make_case(
             tmp_path=tmp_path,
@@ -138,16 +149,21 @@ def make_publication_case(
             tracking_directory=tracking_directory, run_id=run_id
         )
         validation = FitValidation(correct_epochs=(True, False, False))
-        callbacks: list[Callback] = [
-            validation,
-            MLFlowInterruptCallback(),
-            LearningRateMonitor(logging_interval="step"),
-            case.boundary,
-        ]
+        callbacks: list[Callback] = [validation]
+        if attach_interrupt_callback:
+            callbacks.append(MLFlowInterruptCallback())
+        callbacks.extend(
+            [
+                LearningRateMonitor(logging_interval="step"),
+                case.boundary,
+            ]
+        )
         if stop_early:
             callbacks.append(StopAfterFirstEpoch())
         if fail_at_fit_end:
             callbacks.append(FailAfterFinalEpoch())
+        if interrupt_fit:
+            callbacks.append(InterruptAtFitStart())
         with device_advisories(device=device), loader_advisory(stage="train"):
             trainer = Trainer(
                 accelerator=case.config.runtime.device,
@@ -172,6 +188,16 @@ def make_publication_case(
             if fail_at_fit_end:
                 with pytest.raises(RuntimeError, match="fit teardown failed"):
                     trainer.fit(model=case.module, datamodule=case.data)
+            elif interrupt_fit:
+                previous_handler = signal.getsignal(signalnum=signal.SIGINT)
+                try:
+                    with pytest.raises(SystemExit) as exit_info:
+                        trainer.fit(model=case.module, datamodule=case.data)
+                finally:
+                    signal.signal(
+                        signalnum=signal.SIGINT, handler=previous_handler
+                    )
+                assert exit_info.value.code == 1
             else:
                 trainer.fit(model=case.module, datamodule=case.data)
         assert dataset_boundary.calls == [True, True]
@@ -303,6 +329,19 @@ def test_completion_rejects_unsuccessful_or_incomplete_fit(
             tracking_directory=case.tracking_directory,
             run_id=case.run_id,
         )
+    assert not (case.staged.workspace / "completion.json").exists()
+
+
+def test_fit_interruption_is_killed_without_optional_callback(
+    make_publication_case: Callable[..., PublicationCase],
+) -> None:
+    # Regression: deferred logging must not depend on an optional callback.
+    case = make_publication_case(
+        interrupt_fit=True, attach_interrupt_callback=False
+    )
+    run = case.client.get_run(run_id=case.run_id)
+    assert run.info.status == "KILLED"
+    assert case.staged.workspace.exists()
     assert not (case.staged.workspace / "completion.json").exists()
 
 
@@ -466,6 +505,47 @@ def test_publication_rejects_missing_required_metric_history(
     assert case.client.get_run(run_id=case.run_id).info.status != "FINISHED"
 
 
+@pytest.mark.parametrize(
+    argnames="history_corruption", argvalues=["misaligned", "duplicate"]
+)
+def test_publication_rejects_misaligned_or_duplicate_metric_steps(
+    make_publication_case: Callable[..., PublicationCase],
+    history_corruption: str,
+) -> None:
+    # Regression: complete metric counts do not prove aligned epoch history.
+    case = make_publication_case()
+    write_marker(case=case)
+    history = case.client.get_metric_history(
+        run_id=case.run_id, key="val_accuracy"
+    )
+    assert len(history) == case.staged.config.optim.epochs
+    invalid_step = (
+        history[0].step
+        if history_corruption == "duplicate"
+        else max(metric.step for metric in history) + 1
+    )
+    with (
+        closing(
+            sqlite3.connect(database=case.tracking_directory / "mlflow.db")
+        ) as database,
+        database,
+    ):
+        changed = database.execute(
+            "UPDATE metrics SET step = ? "
+            "WHERE run_uuid = ? AND key = ? AND step = ?",
+            (invalid_step, case.run_id, "val_accuracy", history[1].step),
+        ).rowcount
+    assert changed == 1
+
+    with pytest.raises(ValueError, match="metric history"):
+        publish_training(
+            tracking_directory=case.tracking_directory, run_id=case.run_id
+        )
+
+    assert case.staged.workspace.exists()
+    assert case.client.get_run(run_id=case.run_id).info.status != "FINISHED"
+
+
 def test_partial_upload_recovers_without_retraining(
     tmp_path: Path,
     make_publication_case: Callable[..., PublicationCase],
@@ -519,6 +599,39 @@ def test_partial_upload_recovers_without_retraining(
             downloaded(case=case, artifact=path, root=tmp_path / "recovered")
             == contents
         )
+
+
+def test_unfinished_recovery_replaces_mismatched_stored_artifact(
+    tmp_path: Path, make_publication_case: Callable[..., PublicationCase]
+) -> None:
+    # Regression: unfinished publication must repair stored bytes from staging.
+    case = make_publication_case()
+    write_marker(case=case)
+    latest = read_json(path=case.staged.workspace / "latest.json")
+    artifact = latest["checkpoint"]
+    assert isinstance(artifact, str)
+    expected = (case.staged.workspace / artifact).read_bytes()
+    wrong = tmp_path / "mismatched-checkpoint.ckpt"
+    wrong.write_bytes(data=b"mismatched stored checkpoint")
+    case.client.log_artifact(
+        run_id=case.run_id,
+        local_path=str(object=wrong),
+        artifact_path="checkpoints",
+    )
+    case.client.set_terminated(run_id=case.run_id, status="FAILED")
+
+    recover_publish(
+        tracking_directory=case.tracking_directory,
+        run_id=case.run_id,
+        confirm_not_running=True,
+    )
+
+    assert (
+        downloaded(case=case, artifact=artifact, root=tmp_path / "recovered")
+        == expected
+    )
+    assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+    assert not case.staged.workspace.exists()
 
 
 def test_corrupt_readback_fails_before_success_and_recovers(

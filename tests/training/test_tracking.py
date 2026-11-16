@@ -1,9 +1,11 @@
 import json
 import math
 import signal
+import sqlite3
 import subprocess
 import warnings
 from collections.abc import Iterator, Sequence
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from typing import Literal, override
@@ -29,6 +31,7 @@ from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import (
+    DeferredPublicationMLFlowLogger,
     JsonValue,
     MLFlowInterruptCallback,
     build_mlflow_logger,
@@ -1066,3 +1069,93 @@ def test_keyboard_interrupt_marks_run_killed(
             dst_path=str(object=destination),
         )
         assert Path(downloaded).read_bytes() == checkpoint.read_bytes()
+
+
+@pytest.mark.parametrize(
+    argnames="symlinked_component", argvalues=["database", "artifacts"]
+)
+def test_deferred_publication_rejects_storage_symlink_escape(
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    symlinked_component: str,
+) -> None:
+    # Regression: a storage entry must not redirect outside its tracking store.
+    tracking_directory = tmp_path / "tracking"
+    tracking_directory.mkdir()
+    if symlinked_component == "database":
+        database_path = tmp_path / "external" / "mlflow.db"
+        artifact_root = tracking_directory / "artifacts"
+    else:
+        database_path = tracking_directory / "mlflow.db"
+        artifact_root = tmp_path / "external-artifacts"
+    tracking_logger = build_mlflow_logger(
+        database_path=database_path,
+        artifact_root=artifact_root,
+        experiment_name="deferred-publication",
+        run_name="symlink-test",
+        repository_path=_REPOSITORY_PATH,
+        resolved_config=resolved_config,
+    )
+    run_id = get_run_id(logger=tracking_logger)
+    if symlinked_component == "database":
+        (tracking_directory / "mlflow.db").symlink_to(target=database_path)
+    else:
+        (tracking_directory / "artifacts").symlink_to(
+            target=artifact_root, target_is_directory=True
+        )
+
+    with pytest.raises(ValueError, match="symlink"):
+        DeferredPublicationMLFlowLogger(
+            tracking_directory=tracking_directory, run_id=run_id
+        )
+
+    run = tracking_logger.experiment.get_run(run_id=run_id)
+    assert run.info.status == "RUNNING"
+    assert "storage_protocol" not in run.data.tags
+
+
+def test_deferred_publication_rejects_another_runs_artifact_directory(
+    tmp_path: Path, resolved_config: dict[str, JsonValue]
+) -> None:
+    # Regression: runs must not publish into each other's artifact directories.
+    tracking_directory = tmp_path / "tracking"
+    tracking_logger = build_mlflow_logger(
+        database_path=tracking_directory / "mlflow.db",
+        artifact_root=tracking_directory / "artifacts",
+        experiment_name="deferred-publication",
+        run_name="first-run",
+        repository_path=_REPOSITORY_PATH,
+        resolved_config=resolved_config,
+    )
+    first_id = get_run_id(logger=tracking_logger)
+    second_logger = build_mlflow_logger(
+        database_path=tracking_directory / "mlflow.db",
+        artifact_root=tracking_directory / "artifacts",
+        experiment_name="deferred-publication",
+        run_name="second-run",
+        repository_path=_REPOSITORY_PATH,
+        resolved_config=resolved_config,
+    )
+    second_id = get_run_id(logger=second_logger)
+    first_uri = tracking_logger.experiment.get_run(
+        run_id=first_id
+    ).info.artifact_uri
+    database_path = tracking_directory / "mlflow.db"
+    with (
+        closing(sqlite3.connect(database=database_path)) as database,
+        database,
+    ):
+        changed = database.execute(
+            "UPDATE runs SET artifact_uri = ? WHERE run_uuid = ?",
+            (first_uri, second_id),
+        ).rowcount
+    assert changed == 1
+
+    with pytest.raises(ValueError, match="artifact location"):
+        DeferredPublicationMLFlowLogger(
+            tracking_directory=tracking_directory, run_id=second_id
+        )
+
+    second_run = second_logger.experiment.get_run(run_id=second_id)
+    assert second_run.info.status == "RUNNING"
+    assert "storage_protocol" not in second_run.data.tags
