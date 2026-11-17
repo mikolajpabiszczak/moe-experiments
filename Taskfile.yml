@@ -143,7 +143,7 @@ tasks:
       - mkdir -p "{{.TRACKING_DIR}}/artifacts"
       - >-
         uv run mlflow ui
-        --backend-store-uri "sqlite:///{{.TRACKING_DIR}}/mlflow.db"
+        --backend-store-uri "$(uv run python -c 'import sys; from pathlib import Path; from moe_experiments.training.tracking import sqlite_tracking_uri; print(sqlite_tracking_uri(database_path=Path(sys.argv[1]) / "mlflow.db"))' "{{.TRACKING_DIR}}")"
         --default-artifact-root "{{.TRACKING_DIR}}/artifacts"
         --no-serve-artifacts
         --host 127.0.0.1

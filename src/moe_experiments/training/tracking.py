@@ -20,9 +20,77 @@ type JsonValue = (
 )
 
 
-def _sqlite_tracking_uri(*, database_path: Path) -> str:
+def sqlite_tracking_uri(*, database_path: Path) -> str:
+    """Build a percent-encoded SQLite tracking URI for a local database path.
+
+    Args:
+        database_path: Local path to the MLflow SQLite database file.
+
+    Returns:
+        SQLite tracking URI with reserved path characters encoded.
+    """
     encoded_path = quote(string=database_path.as_posix(), safe="/")
     return f"sqlite:///{encoded_path}"
+
+
+def validate_tracking_directory_for_repository(
+    *, tracking_directory: Path, repository_path: Path
+) -> None:
+    """Reject non-ignored in-repository tracking directories before setup.
+
+    Args:
+        tracking_directory: Requested local directory for MLflow storage.
+        repository_path: Git repository used for code provenance.
+
+    Raises:
+        ValueError: If `tracking_directory` is inside `repository_path` and its
+            store entries are not gitignored.
+        subprocess.CalledProcessError: If `git check-ignore` fails with an
+            error.
+        OSError: If path resolution or invoking Git fails.
+    """
+    resolved_repository = repository_path.resolve()
+    resolved_tracking = tracking_directory.resolve()
+    if not resolved_tracking.is_relative_to(other=resolved_repository):
+        return
+    if resolved_tracking == resolved_repository:
+        raise ValueError(
+            "Tracking directory inside the repository must be gitignored; "
+            "choose an external or ignored directory (for example, mlflow/)"
+        )
+    for entry in ("mlflow.db", "artifacts"):
+        relative = (resolved_tracking / entry).relative_to(
+            other=resolved_repository
+        )
+        result = subprocess.run(
+            args=[
+                "git",
+                "-C",
+                str(object=resolved_repository),
+                "check-ignore",
+                "--quiet",
+                "--no-index",
+                "--",
+                relative.as_posix(),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            continue
+        if result.returncode == 1:
+            raise ValueError(
+                "Tracking directory inside the repository must be gitignored; "
+                "choose an external or ignored directory (for example, "
+                "mlflow/)"
+            )
+        raise subprocess.CalledProcessError(
+            returncode=result.returncode,
+            cmd=result.args,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
 
 
 class MLFlowLogger(NativeMLFlowLogger):
@@ -91,7 +159,7 @@ def _local_store(
     ):
         raise ValueError("Tracking storage must be separate from staging")
     client = MlflowClient(
-        tracking_uri=_sqlite_tracking_uri(database_path=database_path)
+        tracking_uri=sqlite_tracking_uri(database_path=database_path)
     )
     return directory, client, artifact_root
 
@@ -159,7 +227,7 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         ):
             raise ValueError("Run is not a new running training attempt")
         super().__init__(
-            tracking_uri=_sqlite_tracking_uri(
+            tracking_uri=sqlite_tracking_uri(
                 database_path=directory / "mlflow.db"
             ),
             run_id=run_id,
@@ -250,7 +318,7 @@ def prepare_training_store(
         raise ValueError("Staging path must be a local directory")
     artifact_root.mkdir(exist_ok=True)
     client = MlflowClient(
-        tracking_uri=_sqlite_tracking_uri(database_path=database_path)
+        tracking_uri=sqlite_tracking_uri(database_path=database_path)
     )
     artifact_uri = artifact_root.resolve().as_uri()
     experiment = client.get_experiment_by_name(name=experiment_name)

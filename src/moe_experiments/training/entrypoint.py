@@ -26,6 +26,7 @@ from moe_experiments.training.tracking import (
     MLFlowInterruptCallback,
     create_deferred_training_run,
     prepare_training_store,
+    validate_tracking_directory_for_repository,
 )
 
 
@@ -149,6 +150,10 @@ def train(
         repository=repository.resolve(),
     )
 
+    validate_tracking_directory_for_repository(
+        tracking_directory=tracking_directory,
+        repository_path=repository,
+    )
     tracking_directory, client, experiment_id = prepare_training_store(
         tracking_directory=tracking_directory,
         experiment_name=experiment_name,
