@@ -58,10 +58,17 @@ def validate_tracking_directory_for_repository(
             "Tracking directory inside the repository must be gitignored; "
             "choose an external or ignored directory (for example, mlflow/)"
         )
-    for entry in ("mlflow.db", "artifacts"):
-        relative = (resolved_tracking / entry).relative_to(
-            other=resolved_repository
-        )
+    relative_directory = resolved_tracking.relative_to(
+        other=resolved_repository
+    )
+    relative_prefix = relative_directory.as_posix()
+    probes = (
+        f"{relative_prefix}/",
+        f"{relative_prefix}/mlflow.db",
+        f"{relative_prefix}/artifacts/",
+        f"{relative_prefix}/staging/",
+    )
+    for probe in probes:
         result = subprocess.run(
             args=[
                 "git",
@@ -71,7 +78,7 @@ def validate_tracking_directory_for_repository(
                 "--quiet",
                 "--no-index",
                 "--",
-                relative.as_posix(),
+                probe,
             ],
             check=False,
             capture_output=True,
