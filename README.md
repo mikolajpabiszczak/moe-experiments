@@ -85,7 +85,8 @@ task data:split CONFIG=configs/dense.yaml
 
 Task defaults: dataset `data/cifar100`, shared split `data/splits/cifar100.json`,
 tracking `mlflow/`. Override ROOT/SPLIT/TRACKING_DIR explicitly; TRACKING_DIR
-must be absolute. Downloading test files is not evaluation.
+must be absolute, and any in-repository tracking directory must be gitignored
+(external directories are also allowed). Downloading test files is not evaluation.
 
 ## Train
 

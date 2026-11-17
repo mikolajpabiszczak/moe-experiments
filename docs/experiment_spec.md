@@ -1100,7 +1100,10 @@ contract below.
 
 The training interface is `moe-experiments train --tracking-dir PATH` with
 optional `--new-attempt`; Task passes its `TRACKING_DIR` and optional
-`NEW_ATTEMPT` variable. `moe-experiments recover publish` remains the explicit
+`NEW_ATTEMPT` variable. An in-repository `--tracking-dir` must be gitignored
+(otherwise training rejects it before creating `mlflow.db` or `artifacts/`,
+preventing the store from dirtying the clean-worktree check); external
+directories are always allowed. `moe-experiments recover publish` remains the explicit
 training-publication recovery command. `moe-experiments recover evaluation`
 is the evaluation publication-recovery and explicit-retry command specified in
 the final-evaluation contract.
