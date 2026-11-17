@@ -1278,3 +1278,46 @@ def test_cli_rejects_non_ignored_in_repo_tracking_dir_before_store_creation(
         text=True,
     )
     assert status.stdout == ""
+
+
+def test_cli_rejects_partially_ignored_in_repo_tracking_dir_before_store(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+) -> None:
+    # Regression: ignoring only mlflow.db and artifacts would still let
+    # staging/<run-id>/ dirty the repository after a failed or interrupted fit.
+    repository = Path(arguments[arguments.index("--repository") + 1])
+    (repository / ".gitignore").write_text(
+        data="/runs/mlflow.db\n/runs/artifacts\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        args=["git", "-C", str(object=repository), "add", ".gitignore"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        args=[
+            "git",
+            "-C",
+            str(object=repository),
+            "commit",
+            "-m",
+            "ignore partial tracking entries",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    in_repo_tracking = repository / "runs"
+    arguments[arguments.index("--tracking-dir") + 1] = str(
+        object=in_repo_tracking
+    )
+
+    result = CliRunner().invoke(app=app, args=["train", *arguments])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "gitignored" in str(result.exception)
+    assert not in_repo_tracking.exists()
