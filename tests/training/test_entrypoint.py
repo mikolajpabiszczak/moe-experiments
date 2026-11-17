@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -1243,3 +1244,37 @@ def test_cli_rejects_inputs_before_tracking(
     if failure == "dirty_repository":
         assert "clean" in str(result.exception).lower()
     assert not (tmp_path / "tracking" / "mlflow.db").exists()
+
+
+def test_cli_rejects_non_ignored_in_repo_tracking_dir_before_store_creation(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+) -> None:
+    # Regression: a non-ignored in-repo tracking dir must be rejected before
+    # prepare_training_store creates mlflow.db and dirties the repository.
+    repository = Path(arguments[arguments.index("--repository") + 1])
+    in_repo_tracking = repository / "runs"
+    arguments[arguments.index("--tracking-dir") + 1] = str(
+        object=in_repo_tracking
+    )
+
+    result = CliRunner().invoke(app=app, args=["train", *arguments])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "gitignored" in str(result.exception)
+    assert not in_repo_tracking.exists()
+    status = subprocess.run(
+        args=[
+            "git",
+            "-C",
+            str(object=repository),
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert status.stdout == ""
