@@ -68,8 +68,8 @@ def test_root_help_does_not_start_work(
         (["data", "download"], "--config"),
         (["data", "verify"], "--root"),
         (["data", "split"], "--output"),
-        (["train"], "--checkpoint"),
-        (["evaluate"], "--resolve-output"),
+        (["train"], "--tracking-dir"),
+        (["evaluate"], "--tracking-dir"),
         (["benchmark"], "--output"),
     ],
 )
@@ -85,6 +85,9 @@ def test_command_help_does_not_require_inputs(
     assert result.exit_code == 0, result.output
     assert "Usage:" in result.output
     assert option in result.output
+    if command == ["train"]:
+        assert "--new-attempt" in result.output
+        assert "--checkpoint" not in result.output
     assert not list(tmp_path.iterdir())
 
 
@@ -120,4 +123,109 @@ def test_invalid_commands_and_missing_options_do_not_start_work(
     assert result.exit_code == 2, result.output
     assert "Usage:" in result.output
     assert isinstance(result.exception, SystemExit)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    argnames=("command", "options"),
+    argvalues=[
+        ("publish", ()),
+        ("evaluation", ("--retry-inference", "--root", "--repository")),
+    ],
+)
+def test_recover_help_is_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    options: tuple[str, ...],
+) -> None:
+    # Regression: recovery help must not create a tracking store or start work.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(app=app, args=["recover", command, "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert all(
+        option in result.output
+        for option in (
+            "--tracking-dir",
+            "--run-id",
+            "--confirm-not-running",
+            *options,
+        )
+    )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    argnames="command", argvalues=["publish", "evaluation"]
+)
+def test_recover_requires_confirmation_without_creating_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    # Regression: an explicit owner confirmation must precede recovery.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(
+        app=app,
+        args=[
+            "recover",
+            command,
+            "--tracking-dir",
+            str(object=tmp_path / "missing"),
+            "--run-id",
+            "training-run",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    argnames="command", argvalues=["publish", "evaluation"]
+)
+def test_recover_rejects_missing_store_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    # Regression: recovery must not create an empty store for a missing run.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(
+        app=app,
+        args=[
+            "recover",
+            command,
+            "--tracking-dir",
+            str(object=tmp_path / "missing"),
+            "--run-id",
+            "training-run",
+            "--confirm-not-running",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
+    assert not list(tmp_path.iterdir())
+
+
+def test_evaluate_rejects_missing_store_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: evaluation must not create a store, staging or dataset.
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(
+        app=app,
+        args=[
+            "evaluate",
+            "--tracking-dir",
+            str(object=tmp_path / "missing"),
+            "--run-id",
+            "training-run",
+            "--root",
+            str(object=tmp_path / "data"),
+            "--repository",
+            str(object=tmp_path),
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
     assert not list(tmp_path.iterdir())

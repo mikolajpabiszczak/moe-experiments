@@ -3171,3 +3171,434 @@ for recipe provenance and baseline-count wording only.
   data/augmentation replay where supported; do not promise exact MPS MoE replay.
   Defining concrete interfaces, checkpoint mechanics and numerical criteria
   remains subject to future implementation Plan gates.
+
+### 2026-11-15 · Architecture · Fingerprint inventory and commit-by-record staging
+- **Context:** S12.1 (documentation only); no code, training or evaluation.
+- **Observation:** The fingerprint covers the resolved configuration without
+  `name`, the parsed ordered split, SHA-256 digests of the three dataset
+  archives, working-tree bytes of the package sources, `pyproject.toml`,
+  `uv.lock`, `.python-version` and `Taskfile.yml`, and installed toolchain
+  versions. Staged checkpoints are committed by atomically replacing a small
+  recovery record after the uniquely named checkpoint is verified.
+- **Evidence / reasoning:** Hashing the parsed split rather than its file bytes
+  keeps formatting from changing job identity. Content hashes, not Git commit
+  or dirty flag, detect uncommitted edits. Including all package sources and
+  `Taskfile.yml` is conservative: an unrelated edit starts a new job instead of
+  letting a changed behavior reuse a prior run, as the current Task checksums
+  already do. A checkpoint and record are two files, so only an atomic record
+  replacement after the checkpoint is durable leaves the previous pair valid.
+- **Consequence:** Later steps implement this inventory as schema version 1; any
+  inventory change increments the version. Exact CLI options, MLflow artifact
+  layout and generator-state capture are decided at their own Plan gates.
+
+### 2026-11-15 · Architecture · Git-tree fingerprint identity
+- **Context:** S12.1 documentation maintenance; no code, training or evaluation.
+- **Observation:** The approved fingerprint contract now uses the Git tree object
+  ID for code identity and requires a clean worktree before computation. This
+  supersedes the initial schema-version-1 selected-file content inventory;
+  the fingerprint payload is now schema version 2.
+- **Evidence / reasoning:** A tree object identifies the complete committed
+  repository content without depending on commit metadata. Requiring no staged,
+  unstaged or non-ignored untracked changes ensures the executed tracked files
+  match that tree. The trade-off is conservative invalidation: tracked changes
+  to tests, documentation or recipes also produce a new fingerprint.
+- **Consequence:** S12.2 must verify clean Git state and use the explicit
+  repository's tree object ID. Dataset, split, resolved configuration and
+  environment inputs remain independently represented; ignored files are not
+  part of the tree.
+
+### 2026-11-15 · Architecture · Flat fingerprint environment payload
+- **Context:** S12.1 documentation maintenance; no code, training or evaluation.
+- **Observation:** The schema-version-2 `environment` value is a flat JSON
+  object. Platform values and each runtime dependency version use direct keys;
+  dependency keys match the lowercase names in the fingerprint inventory.
+- **Evidence / reasoning:** Direct keys make every environment value explicit
+  without adding a nested wrapper that was not specified in the inventory.
+  This completes the payload shape before any schema-version-2 fingerprint is
+  implemented or produced.
+- **Consequence:** S12.2 must emit this flat environment object. The schema
+  remains version 2; canonical JSON sorting applies to all of its direct keys.
+
+### 2026-11-15 · Architecture · Latest binds a recoverable Best selection
+- **Context:** S12.3 pre-implementation contract clarification; no code, training
+  or evaluation.
+- **Observation:** The future Latest record binds a complete Best recovery-record
+  snapshot for its epoch boundary. The latest full checkpoint preserves the
+  ordered validation-history prefix and corresponding best-selection state.
+  Recovery-record schema remains version 1; fingerprint schema remains version 2.
+- **Evidence / reasoning:** Independent record replacements alone leave a crash
+  window: Best may advance at an improving epoch while Latest still names the
+  previous boundary. Deleting the previous Best then destroys the compatible
+  selection needed by that boundary. Copilot Fusion High's read-only contract
+  review confirmed the ambiguity. An embedded immutable Best snapshot, together
+  with retaining the previous Best checkpoint until Latest commits, preserves
+  the old recovery pair without introducing a third mutable manifest. History
+  also supports checking the earliest maximum rather than trusting a filename.
+- **Consequence:** Commit Best first on improvement, but defer removal of its
+  superseded checkpoint until Latest is durably committed. Recover from Latest's
+  bound Best even if `best.json` is ahead, and require agreement before writing
+  completion. S12.3's implementation, generator capture and flushing mechanics
+  remain subject to a separate Plan gate.
+
+### 2026-11-15 · Architecture · Inherited Best has attempt-local ownership
+- **Context:** Approved extension of the S12.3 documentation clarification;
+  no resume implementation, training or evaluation.
+- **Observation:** Future resume copies the predecessor's selected Best
+  checkpoint bytes unchanged into the new staging workspace and creates a
+  Best record owned by the new attempt. Its source run ID and complete source
+  recovery record remain immutable lineage metadata.
+- **Evidence / reasoning:** The same-run Latest/Best binding would conflict with
+  literally copying a predecessor-owned record into a new attempt. Copilot
+  Fusion High identified this cross-attempt ambiguity. Separate record ownership
+  and checkpoint origin preserve the same-run binding while retaining the
+  selected epoch, update, score, fingerprint and byte identity. Attempt-local
+  copies also support publication without depending on failed-run staging.
+- **Consequence:** New Latest binds the attempt-local Best record. Preserve
+  predecessor records and original checkpoint provenance; exact lineage
+  serialization remains for the future resume Plan gate. This clarification
+  does not enable resume or change either schema version.
+
+### 2026-11-15 · Implementation · Epoch-boundary staging and durability
+- **Context:** S12.3, green commit `5277c5a`; synthetic CPU tests and local
+  MLflow only. The existing training command is not wired to the new callback.
+- **Observation:** The standalone callback records validation at validation-end
+  and saves at train-epoch-end. It accepts the project's update-indexed scheduler
+  and a single end-of-epoch validation, but rejects unsupported scheduling.
+  Best commits before Latest on improvement; old checkpoint removal follows the
+  durable Latest record replacement.
+- **Evidence / reasoning:** Installed Lightning 2.6.6 runs validation inside its
+  training batch loop; validation-end alone can also mean sanity or mid-epoch
+  validation. Its local checkpoint writer uses a filesystem transaction but
+  does not explicitly sync checkpoint bytes or directory entries. The callback
+  syncs both, syncs a temporary record before replacing the target and syncs its
+  directory afterwards. On macOS, regular files use `F_FULLFSYNC`; other local
+  platforms use `fsync`. Controlled filesystem failures and independent
+  checkpoint/hash checks passed; these are not power-loss tests.
+- **Consequence:** The staged Latest embeds Best and protects the validation
+  history. Publication, a completion marker, CLI integration and actual resume
+  remain later work. Filesystem and hardware guarantees remain prerequisites;
+  the tests do not establish crash durability on every storage device.
+
+### 2026-11-15 · Implementation · Loader and process RNG snapshots
+- **Context:** S12.3, green commit `5277c5a`; no full training or resume run.
+- **Observation:** The DataModule now saves all three independent loader
+  generator states in Lightning checkpoints. The staging callback additionally
+  captures Python, PyTorch CPU and active-accelerator RNG state; soft temperature
+  remains a model buffer. NumPy RNG state is not captured under the approved
+  scope, although Lightning seeds it when available.
+- **Evidence / reasoning:** Lightning's full checkpoint includes DataModule and
+  callback state, but does not itself capture process RNG state. Existing
+  generators advance between epochs; a new seed is not their saved state. Real
+  temporary loader tests restored the next augmented CPU batches with zero and
+  one worker, including a capped preceding iterator. The staging tests inspect
+  full checkpoints and the independently observed CPU RNG state.
+- **Consequence:** Do not infer end-to-end interrupted-training replay from these
+  snapshots. Applying global RNG state at the correct continuation point and
+  verifying cross-attempt replay remain future resume work. Accelerator RNG
+  capture and exact accelerator replay were not exercised in this step.
+  Superseded by [the MPS staging RNG snapshot check](#2026-11-15--verification--mps-staging-rng-snapshot).
+
+### 2026-11-15 · Verification · MPS staging RNG snapshot
+- **Context:** S12.3, green commit `5277c5a`; selected synthetic dense MPS test.
+- **Observation:** The selected staging lifecycle passed on MPS, including the
+  active-device RNG snapshot comparison. This corrects the earlier statement
+  that accelerator RNG capture was not exercised in this step.
+- **Evidence / reasoning:** `uv run pytest --no-cov --device=mps
+  'tests/training/test_staging.py::test_epoch_records_bind_best_and_full_latest_state[worsening]'`
+  compared staged state and RNG snapshots with independently captured epoch
+  state using a short local synthetic fit.
+- **Consequence:** This does not verify interrupted-training replay or exact MPS
+  MoE behavior. CUDA and the other MPS staging cases remain unexecuted.
+
+### 2026-11-15 · Implementation · Staging preflight and consistency limits
+- **Context:** S12.3 follow-up; implementation commit `09205ab` and separately
+  approved staging-test corrections; no full training run.
+- **Observation:** Staging now rejects unsupported active devices and compares
+  the effective Trainer's device, precision, logging cadence, epoch budget,
+  batch limits, accumulation and clipping settings with the corresponding
+  fingerprint configuration. Integer batch caps remain distinct from float
+  fractions. The check is intentionally partial; S12.5 must bind the model,
+  optimizer parameters, data, split, dataset, repository and environment.
+- **Evidence / reasoning:** Independent review found that an unsupported device
+  could otherwise omit accelerator RNG state and that the staging integration
+  fixture fingerprinted gradient clipping at 1.0 while Lightning's Trainer had
+  clipping disabled. The fixture now sources Trainer settings from the same
+  ExperimentConfig; the production entrypoint already passed its configured
+  clipping settings. A separate test correction uses `.to(device="meta")` so
+  Lightning's module-device metadata reaches the unsupported-device branch.
+  The preflight tests, related CPU tests and selected dense MPS staging test
+  passed. The meta device is a test sentinel, not unsupported accelerator
+  hardware.
+- **Consequence:** S12.3 remains standalone; the existing CLI, publication and
+  resume flows are unchanged. Lightning saves the checkpoint inside
+  `on_train_epoch_end` before its fit-loop completed-epoch counter advances, so
+  restore semantics remain a resume requirement. Controlled checkpoint-path
+  failures do not exercise record-replacement or cleanup failures, and these
+  tests do not establish physical power-loss durability.
+
+### 2026-11-16 · Implementation · Fail closed on incomplete Trainer fingerprints
+- **Context:** S12.3 follow-up; specification commit `79691bd`, red commit
+  `d6bf0d6`, green commit `f04d0c4`; no full training run.
+- **Observation:** Staging now requires each compared Trainer setting to be
+  present in the fingerprint configuration and validates the runtime and
+  optimization sections with their existing Pydantic schemas. Only explicit
+  null train/validation caps are accepted as full-loader settings; missing keys
+  are not treated as null. Fingerprint and recovery schema versions are
+  unchanged.
+- **Evidence / reasoning:** Independent review showed that an omitted epoch,
+  clipping or batch-limit key could otherwise match a Trainer's `None` or
+  full-loader setting. Eight red regressions reproduced these cases and invalid
+  schema values; the final preflight and related CPU tests passed, as did a
+  selected dense MPS staging check. Normal `compute_fingerprint` output is
+  already complete, but the callback accepts a `FingerprintResult` directly.
+- **Consequence:** Malformed direct inputs fail closed without expanding S12.3
+  into full model, optimizer, data, split, dataset, repository or environment
+  identity validation. Independent review also noted that the Latest checkpoint
+  test does not yet assert serialized selection state; that coverage item remains
+  a separate follow-up.
+
+### 2026-11-16 · Implementation · Verify fingerprint digest before staging
+- **Context:** S12.3 follow-up; specification commit `ded24d4`, red commit
+  `4ad0dfc`, green commit `032cf41`; no full training run.
+- **Observation:** Fit setup now recomputes the digest from the entire payload
+  using the existing canonical encoder and rejects a mismatch before creating
+  the staging directory. Public interfaces and schema versions are unchanged.
+- **Evidence / reasoning:** Independent review found that a directly supplied
+  `FingerprintResult` can contain a stale digest because its payload is mutable.
+  The red regression mutated the payload after callback construction and setup
+  did not reject it. With the guard, the same test passes and confirms no
+  staging directory was created; related CPU tests and a selected dense MPS
+  staging check also passed.
+- **Consequence:** The check binds the supplied digest to the payload at setup;
+  it does not prove that the payload identifies the actual model, data, split,
+  dataset, repository or environment. Those identities remain S12.5 work.
+
+### 2026-11-16 · Architecture · Verified publication and recoverable cleanup
+- **Context:** S12.4 standalone publication; contract `e20625e`, implementation
+  checkpoint `25fc0c2` and green commit `624ba89`. No full experiment run.
+- **Observation:** A post-fit completion marker binds the staged Best and Latest
+  records and validation history. A manifest and MLflow tag protect the published
+  artifact set, and FINISHED is recorded only after artifact readback succeeds.
+  A finished run can verify the permanent copy and repeat interrupted cleanup
+  without relying on a partially deleted staging workspace.
+- **Evidence / reasoning:** Lightning finalizes loggers before fit teardown has
+  fully returned, so its native success callback is too early to establish that
+  training completed. An opt-in logger defers that status. The marker is written
+  only after successful fit return; a crash before its creation cannot be
+  automatically promoted, even when the final epoch was staged.
+- **Consequence:** Current training and evaluation remain unchanged until S12.5
+  and S12.6. Publication checks staged consistency, not full material-input
+  identity. Synthetic CPU lifecycles do not establish physical power-loss
+  durability, resume replay, or accelerator reproducibility.
+
+### 2026-11-16 · Library · MLflow run artifact downloads may be copies
+- **Context:** S12.4 test correction `963bdda`, independently reviewed and
+  approved by the owner; local MLflow 3.16.1.
+- **Observation:** `MlflowClient.download_artifacts` with a run ID and no
+  destination passes through the `runs:/` repository, which creates a temporary
+  download directory. Mutating the returned file need not mutate the stored
+  artifact, even when the underlying artifact repository is local.
+- **Evidence / reasoning:** The original corruption test changed that downloaded
+  copy, so fresh recovery read the unchanged stored checkpoint. The corrected
+  test safely resolves the run's local artifact URI, corrupts the actual stored
+  file, and checks that FINISHED status and retained staging are preserved.
+- **Consequence:** Distinguish a downloaded verification copy from the permanent
+  local artifact when designing corruption and recovery checks. The corrected
+  test exercises an injected cleanup failure, not a physical power failure.
+
+### 2026-11-16 · Implementation · Close S12.4 tracking-isolation gaps
+- **Superseded by:** the second S12.4 review evidence entry below.
+- **Context:** S12.4 review follow-up; red commit `ee6b4e5`, green commit
+  `392ce94`. Real local MLflow and synthetic CPU Trainer fixtures only; no
+  owner training run or dataset download.
+- **Observation:** Deferred publication now rejects symlinked database/artifact
+  entries and artifact URIs that do not resolve to the owning run's directory.
+  A fit-time `KeyboardInterrupt` is recorded as `KILLED` even without the
+  optional interruption callback. Direct tests also protect unfinished artifact
+  repair and metric-step validation, which were already implemented.
+- **Evidence / reasoning:** The independent S12.4 review found that resolved
+  storage paths could escape the configured directory or alias another run,
+  and that interruption status depended on an optional callback. Real MLflow
+  3.16.1 uses `<artifact-root>/<run_id>/artifacts`; inspection and local-run
+  tests establish that path, rather than a new storage convention. Lightning
+  invokes logger finalization inside its active `KeyboardInterrupt` handler;
+  the real deferred-logger fit test verifies detection without a callback.
+  Before the fix, the new tests showed the path/status gaps; the focused set
+  and all training tests passed after implementation, with Ruff and `ty` checks.
+- **Consequence:** Keep the tracking database and artifact root contained in the
+  resolved tracking directory, preserve MLflow's per-run artifact isolation,
+  and do not make standalone S12.4 status correctness depend on CLI callback
+  wiring. Training-command integration remains S12.5.
+
+### 2026-11-16 · Error · Second S12.4 review evidence
+- **Context:** Checkpoint before the approved S12.4 test correction; current
+  commits `ee6b4e5`, `392ce94` and `9f6a446`. No new test or implementation
+  edits, dataset downloads or training runs have occurred in this follow-up.
+- **Observation:** A second independent review found that a fit failure before
+  Lightning initializes its MLflow logger can leave a deferred run `RUNNING`.
+  It also found that the new artifact-repair test used the wrong checkpoint
+  filename, and that raw SQLite URI interpolation misparses tracking paths with
+  `?`, potentially selecting a database outside the configured directory.
+- **Evidence / reasoning:** The reviewer traced Lightning's early finalization
+  return and `prepare_data` ordering; the existing interruption test fails at
+  epoch start, after logger initialization. The repair test uploads
+  `mismatched-checkpoint.ckpt`, not the required `latest-<epoch>.ckpt`. A local
+  SQLAlchemy/MLflow probe confirmed raw `?` truncates the database path, while a
+  percent-encoded path selects the intended temporary database. The preceding
+  208-test training suite passed, but these findings show its early-failure and
+  artifact-repair assertions were insufficient.
+- **Consequence:** Correct the artifact test at the required path, cover failure
+  before logger initialization and reserved-character paths, then revise
+  deferred finalization and SQLite URI construction. S12.4 remains unapproved;
+  CLI integration and full experiment runs stay out of scope.
+
+### 2026-11-16 · Implementation · Close second S12.4 review findings
+- **Context:** S12.4 second review follow-up; checkpoint `86f3024`, test
+  correction `089ee91`, red commit `75bc0f2`, green commit `af5cc52`. Synthetic
+  CPU fixtures only; no dataset download or owner training run.
+- **Observation:** Deferred finalization now initializes and rereads its existing
+  run before native finalization, so an early fit error is not left `RUNNING`.
+  SQLite tracking URIs percent-encode path characters in recovery, deferred and
+  ordinary logger construction. The artifact-repair test now writes incorrect
+  bytes at the required checkpoint path and verifies them before recovery.
+- **Evidence / reasoning:** The independent review found that Lightning can
+  finalize before native logger initialization, that the earlier repair test
+  used an unrelated filename, and that raw `?` syntax can redirect SQLite.
+  The red tests reproduced the early `RUNNING` status and missing run under the
+  wrong database URI; the corrected artifact test verifies exact-path
+  corruption and restoration. After implementation, focused regressions and all
+  `tests/training` passed, with Ruff, format, `ty` and diff checks.
+- **Consequence:** Keep the existing MLflow run as the sole status authority,
+  encode filesystem paths instead of rejecting valid names, and preserve the
+  standalone publication boundary. S12.4 still awaits independent and owner
+  review; S12.5 CLI integration remains out of scope.
+
+### 2026-11-16 · Library · Lightning staged checkpoint callback registration
+- **Context:** S12.5 training integration; implementation checkpoint `dfa8351`.
+- **Observation:** Lightning rejects a supplied `Checkpoint` callback when
+  `enable_checkpointing=False`. With it enabled and the custom
+  `EpochBoundaryCheckpoint` present, Lightning does not add its default
+  `ModelCheckpoint`; the staged callback remains the checkpoint writer.
+- **Evidence / reasoning:** The first CLI integration smoke raised Lightning's
+  `MisconfigurationException` with checkpointing disabled. Inspection of the
+  installed callback connector confirmed it checks for checkpoint callbacks
+  before adding the default. With the custom staged callback and
+  `enable_checkpointing=True`, the 258 training, pipeline and CLI tests pass;
+  dense, top-2 and soft MPS CLI smoke cases also pass.
+- **Consequence:** Keep checkpointing enabled alongside the staged callback;
+  disabling it rejects the custom callback, while enabling it does not add an
+  extra local checkpoint. Best/Latest staging and verified publication remain
+  the only training checkpoint path.
+
+### 2026-11-16 · Library · MPS MoE warning originates in the FFN module
+- **Context:** S12.5 selected native-MPS training checks and the test-only
+  warning-filter correction.
+- **Observation:** Warning-mode top-2 MoE execution can emit the known
+  `index_put_with_accumulate_mps` determinism warning from
+  `moe_experiments.models.moe.ffn`, as well as an autograd warning from
+  `torch.autograd.graph`. The existing test filter matched the MoE package
+  itself but not its FFN submodule.
+- **Evidence / reasoning:** The top-2 CLI smoke initially failed when the
+  unfiltered warning was treated as an error. A bounded real-MoEFFN MPS probe
+  attributed a warning to the FFN implementation and another to autograd; an
+  independent review confirmed the filter's exact-module mismatch. Adding only
+  the FFN submodule to the existing test-only message/category filter allowed
+  both top-2 and soft MPS CLI smokes to pass.
+- **Consequence:** Keep production `deterministic="warn"` without suppression;
+  exact MPS MoE replay remains unsupported. The narrow test filter covers the
+  known warning sources and does not imply deterministic replay.
+
+### 2026-11-16 · Library · Capture Loguru output with a scoped sink
+- **Context:** S12.5 verified-skip integration test correction.
+- **Observation:** The CLI result's `output` and pytest's `capfd` capture did
+  not expose the Loguru skip message during `CliRunner` invocation, even though
+  pytest's outer captured stderr displayed it. Adding an in-memory sink to the
+  real Loguru logger captured the message.
+- **Evidence / reasoning:** The initial stdout assertion and an approved
+  `capfd` attempt both missed the run ID/fingerprint. A scoped `StringIO`
+  sink reproduced the actual Loguru message, while the existing tracking tests
+  already use this public sink API for cleanup-error verification.
+- **Consequence:** Capture application Loguru messages through a narrowly scoped
+  real sink in CLI tests. Do not route production logs to stdout or create a
+  stdout result contract.
+
+### 2026-11-16 · Library · beartype rejects `typing.Self` in hooked modules
+- **Context:** S12.6 green stage, `staged_evaluation._Results`.
+- **Observation:** Test collection failed with
+  `BeartypeDecorHintPep673Exception` because a pydantic `model_validator`
+  returned `typing.Self`. The jaxtyping pytest hook decorates every
+  `moe_experiments` function with beartype, and beartype accepts `Self` only
+  inside a beartype-decorated class. Annotating with the class name instead
+  then failed with `NameError` under eager evaluation.
+- **Evidence / reasoning:** The collection error named the method and PEP 673.
+  The config models already use `from __future__ import annotations` with the
+  class name as the validator return type; following that convention let 80
+  CLI, Task, tracking and staging tests collect and pass.
+- **Consequence:** In package modules, annotate pydantic validators with the
+  class name under `from __future__ import annotations`, not `typing.Self`.
+  `ty` and `ruff` do not catch this; only hooked test collection does.
+
+### 2026-11-16 · Implementation · S12.6 evaluation records and recovery
+- **Context:** S12.6 staged evaluation, commits `c5119a3` to `a5a58b5`.
+- **Observation:** Each evaluation attempt is an MLflow child run whose tags
+  form its record. The source's `evaluation_run_id` tag is the permanent
+  reservation, naming the first attempt. The only artifact is
+  `evaluation/results.json`, with its digest in `results_sha256`; there is no
+  manifest and no local result file. Recovery publishes a valid staged payload
+  without inference. A new inference attempt requires explicit
+  `--retry-inference` on the latest unfinished attempt with no staged payload.
+- **Evidence / reasoning:** The owner chose tags over a separate record
+  artifact and a single results artifact over a manifest at the Plan gate.
+  The tests show:
+  - preflight failures leave no reservation;
+  - reruns of a verified attempt skip inference;
+  - tampered results fail evaluate and both recovery forms;
+  - a failed upload is published from staged bytes without inference;
+  - a failed inference needs explicit retry, which yields a linked attempt 2.
+- **Consequence:** Keep the reservation tag immutable and every attempt
+  retained, so any repeated test-set inference stays visible through
+  `evaluation_attempt` and `previous_evaluation_run_id`. Legacy evaluation
+  artifacts and `build_mlflow_logger` were removed rather than migrated.
+
+### 2026-11-16 · Error · Red test repeated the Loguru capture defect
+- **Context:** S12.6 red commit `61ccfb1`, test correction `a5a58b5`.
+- **Observation:** The verified-skip rerun again asserted the IDs in
+  `CliRunner` output, although the evaluator logs them through Loguru. This is
+  the defect already recorded for S12.5.
+- **Evidence / reasoning:** Both parametrizations failed only at that
+  assertion. The run log showed the skip message with both IDs. After
+  independent review and owner approval, a scoped Loguru sink fixed the test,
+  and all eight staged-evaluation tests passed.
+- **Consequence:** When writing red CLI tests for log messages, use the scoped
+  Loguru sink from the start.
+
+### 2026-11-16 · Error · Test maintenance broke an unverified shared fixture
+- **Context:** S12.6 maintenance commit `f6aee40`, correction `d79cabc`.
+- **Observation:** Moving `make_case` to the staged-v1 store meant its run was
+  already attached to a `DeferredPublicationMLFlowLogger`. The publication
+  fixture built a second deferred logger on that run, and the lifecycle guard
+  correctly rejected it. All 30 publication tests failed. The maintenance
+  commit's verification covered only the edited test files, not
+  `test_publication.py`, which imports `make_case`.
+- **Evidence / reasoning:** The broad suite gave 212 passed and 30 failed,
+  all with `Run is not a new running training attempt`. Removing the
+  redundant logger passed all 30 in a scratch copy. Independent review
+  confirmed the diagnosis, and the owner approved the correction.
+- **Consequence:** When changing a shared test helper, verify every module
+  that imports it (`grep` the helper name), not only the edited files.
+
+### 2026-11-16 · Implementation · Orphan evaluation attempts stop evaluation
+- **Context:** S12.6 independent review finding, commits `b34df88`, `71d4b93`
+  and the following fix.
+- **Observation:** `_reserve` creates attempt 1 before setting the source's
+  `evaluation_run_id` reservation. An error or Ctrl-C between those writes
+  leaves a FAILED orphan attempt and an apparently unreserved source.
+  Previously, a rerun created a second attempt 1, after which attempt-chain
+  validation failed permanently for both evaluate and recover.
+- **Evidence / reasoning:** The code-review agent traced the window. A red
+  test that builds the orphan state with the real MLflow client showed
+  evaluate exiting successfully with a new attempt. After the fix, the test
+  passes.
+- **Consequence:** An unreserved source with runs tagged with its
+  `source_run_id` stops before inference, naming the orphans. The owner
+  resolves orphans manually; no automatic adoption or retry exists.

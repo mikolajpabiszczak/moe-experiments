@@ -1,18 +1,20 @@
 import json
 import math
 import signal
+import sqlite3
 import subprocess
 import warnings
 from collections.abc import Iterator, Sequence
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from typing import Literal, override
+from urllib.parse import quote
 
 import pytest
 import torch
 from lightning.pytorch import Callback, LightningModule, Trainer
-from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
-from lightning.pytorch.loggers import MLFlowLogger
+from lightning.pytorch.callbacks import LearningRateMonitor
 from loguru import logger as loguru_logger
 from mlflow.tracking.client import MlflowClient
 from torch import Tensor
@@ -21,28 +23,28 @@ from torch.utils.data import DataLoader, TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
 
 from moe_experiments.config.experiment import ExperimentConfig
-from moe_experiments.config.model import ModelConfig
-from moe_experiments.config.moe import MoEConfig
 from moe_experiments.models.moe.ffn import MoEFFN
 from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.training import tracking
+from moe_experiments.training.fingerprint import FingerprintResult
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.tracking import (
+    DeferredPublicationMLFlowLogger,
     JsonValue,
     MLFlowInterruptCallback,
-    build_mlflow_logger,
+    create_deferred_training_run,
+    prepare_training_store,
 )
 from tests.models.test_vit import make_small_moe_vit, make_soft_vit
 from tests.training.conftest import (
+    create_clean_repository,
     device_advisories,
     loader_advisory,
     make_loader,
     make_trainer,
 )
 from tests.training.test_module import make_balanced_loss_module
-
-_REPOSITORY_PATH: Path = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(autouse=True)
@@ -64,23 +66,51 @@ def resolved_config() -> dict[str, JsonValue]:
     )
 
 
-def make_logger(
-    *,
-    tmp_path: Path,
-    resolved_config: dict[str, JsonValue],
-    run_name: str = "dense-seed-3",
-) -> MLFlowLogger:
-    return build_mlflow_logger(
-        database_path=tmp_path / "metadata" / "mlflow.db",
-        artifact_root=tmp_path / "artifact files",
+@pytest.fixture
+def fingerprint() -> FingerprintResult:
+    return FingerprintResult(digest="a" * 64, payload={"schema_version": 2})
+
+
+def tracking_client(*, tmp_path: Path) -> MlflowClient:
+    database = tmp_path / "tracking dir" / "mlflow.db"
+    return MlflowClient(tracking_uri=f"sqlite:///{database}")
+
+
+def make_logger(*, tmp_path: Path) -> DeferredPublicationMLFlowLogger:
+    directory, client, experiment_id = prepare_training_store(
+        tracking_directory=tmp_path / "tracking dir",
         experiment_name="dense-comparison",
-        run_name=run_name,
-        repository_path=_REPOSITORY_PATH,
-        resolved_config=resolved_config,
+    )
+    run = client.create_run(experiment_id=experiment_id, run_name="dense")
+    return DeferredPublicationMLFlowLogger(
+        tracking_directory=directory, run_id=run.info.run_id
     )
 
 
-def get_run_id(*, logger: MLFlowLogger) -> str:
+def create_training_run(
+    *,
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
+    repository: Path,
+    run_name: str = "dense-seed-3",
+) -> tuple[DeferredPublicationMLFlowLogger, str]:
+    directory, client, experiment_id = prepare_training_store(
+        tracking_directory=tmp_path / "tracking dir",
+        experiment_name="dense-comparison",
+    )
+    return create_deferred_training_run(
+        client=client,
+        experiment_id=experiment_id,
+        tracking_directory=directory,
+        run_name=run_name,
+        repository_path=repository,
+        resolved_config=resolved_config,
+        fingerprint=fingerprint,
+    )
+
+
+def get_run_id(*, logger: DeferredPublicationMLFlowLogger) -> str:
     run_id = logger.run_id
     assert isinstance(run_id, str)
     return run_id
@@ -154,35 +184,7 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
         alpha_start=0.9,
         alpha_end=0.9,
     )
-    config = ExperimentConfig(
-        name="soft-metric-test",
-        seed=12,
-        model=ModelConfig(
-            image_size=4,
-            patch_size=2,
-            num_classes=5,
-            d_model=8,
-            num_layers=3,
-            num_heads=2,
-            ffn_hidden_dim=16,
-            moe=MoEConfig(
-                routing_mode="soft_moe",
-                aux_loss_weight=0.0,
-                num_experts=4,
-                expert_hidden_dim=7,
-                k_target=1.5,
-                capacity_factor=0.5,
-                alpha_start=0.9,
-                alpha_end=0.9,
-                tau=0.0,
-                hard_threshold_coeff=4.0,
-                learn_k=True,
-            ),
-        ),
-    )
-    logger = make_logger(
-        tmp_path=tmp_path, resolved_config=config.model_dump(mode="json")
-    )
+    logger = make_logger(tmp_path=tmp_path)
     run_id = get_run_id(logger=logger)
     trainer = make_trainer(
         device=device,
@@ -206,9 +208,7 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
             dataloaders=make_loader(device=device, labels=[0, 1, 2, 0]),
             verbose=False,
         )
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
-    )
+    client = tracking_client(tmp_path=tmp_path)
     keys = {
         key
         for key in client.get_run(run_id=run_id).data.metrics
@@ -228,79 +228,6 @@ def test_soft_epoch_metrics_round_trip_through_sqlite(
             assert actual.value == pytest.approx(expected=reference)
         if len(history) > 1:
             assert history[0].step < history[1].step
-
-
-def test_checkpoint_upload_waits_for_fit_finalization(
-    tmp_path: Path,
-    device: torch.device,
-    module: ClassificationModule,
-    resolved_config: dict[str, JsonValue],
-) -> None:
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
-    client = logger.experiment
-    run_id = get_run_id(logger=logger)
-    checkpoint = tmp_path / "checkpoints" / "selected.ckpt"
-
-    class BeforeFinalization(Callback):
-        @override
-        def on_fit_end(
-            self, trainer: Trainer, pl_module: LightningModule
-        ) -> None:
-            assert checkpoint.is_file()
-            assert client.get_run(run_id=run_id).info.status == "RUNNING"
-            assert [
-                artifact.path
-                for artifact in client.list_artifacts(run_id=run_id)
-            ] == ["config"]
-
-    with device_advisories(device=device):
-        trainer = Trainer(
-            accelerator=device.type,
-            devices=1,
-            default_root_dir=tmp_path,
-            max_epochs=2,
-            num_sanity_val_steps=0,
-            logger=logger,
-            log_every_n_steps=1,
-            callbacks=[
-                BeforeFinalization(),
-                ModelCheckpoint(
-                    dirpath=checkpoint.parent,
-                    filename=checkpoint.stem,
-                    monitor="val_accuracy",
-                    mode="max",
-                    save_top_k=1,
-                    save_on_train_epoch_end=False,
-                    enable_version_counter=False,
-                    auto_insert_metric_name=False,
-                ),
-            ],
-            enable_progress_bar=False,
-            enable_model_summary=False,
-        )
-    with loader_advisory(stage="train"):
-        trainer.fit(
-            model=module,
-            train_dataloaders=make_loader(device=device, labels=[0, 1, 2]),
-            val_dataloaders=make_loader(device=device, labels=[0, 0, 1]),
-        )
-    assert client.get_run(run_id=run_id).info.status == "FINISHED"
-    destination = tmp_path / "retrieved"
-    destination.mkdir()
-    downloaded = client.download_artifacts(
-        run_id=run_id,
-        path="selected/selected.ckpt",
-        dst_path=str(object=destination),
-    )
-    assert Path(downloaded).read_bytes() == checkpoint.read_bytes()
-    assert {
-        artifact.path
-        for artifact in client.list_artifacts(run_id=run_id, path="selected")
-    } == {
-        "selected/selected.ckpt",
-        "selected/metadata.yaml",
-        "selected/aliases.txt",
-    }
 
 
 class TrackingReference(Callback):
@@ -397,11 +324,13 @@ class TrackingReference(Callback):
 def test_initialization_error_finalizes_run_and_preserves_exception(
     tmp_path: Path,
     resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
     monkeypatch: pytest.MonkeyPatch,
     failure_point: str,
     cleanup_fails: bool,
 ) -> None:
     # Initialization used to leave runs RUNNING before a logger owned them.
+    repository = create_clean_repository(repository=tmp_path / "repository")
     original_error = ValueError("initialization failed")
 
     def fail_initialization(*args: object, **kwargs: object) -> None:
@@ -413,7 +342,9 @@ def test_initialization_error_finalizes_run_and_preserves_exception(
         )
     else:
         monkeypatch.setattr(
-            target=tracking, name="MLFlowLogger", value=fail_initialization
+            target=tracking,
+            name="DeferredPublicationMLFlowLogger",
+            value=fail_initialization,
         )
     if cleanup_fails:
 
@@ -430,14 +361,17 @@ def test_initialization_error_finalizes_run_and_preserves_exception(
         with pytest.raises(
             expected_exception=ValueError, match="initialization failed"
         ) as caught:
-            make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+            create_training_run(
+                tmp_path=tmp_path,
+                resolved_config=resolved_config,
+                fingerprint=fingerprint,
+                repository=repository,
+            )
     finally:
         loguru_logger.remove(handler_id=handler)
     assert caught.value is original_error
 
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
-    )
+    client = tracking_client(tmp_path=tmp_path)
     experiment = client.get_experiment_by_name(name="dense-comparison")
     assert experiment is not None
     runs = client.search_runs(experiment_ids=[experiment.experiment_id])
@@ -454,21 +388,24 @@ def test_initialization_error_finalizes_run_and_preserves_exception(
 
 
 def test_config_artifact_and_explicit_storage(
-    tmp_path: Path, resolved_config: dict[str, JsonValue]
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
 ) -> None:
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
-    run_id = get_run_id(logger=logger)
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
+    logger, run_id = create_training_run(
+        tmp_path=tmp_path,
+        resolved_config=resolved_config,
+        fingerprint=fingerprint,
+        repository=create_clean_repository(repository=tmp_path / "repository"),
     )
+    client = tracking_client(tmp_path=tmp_path)
     run = client.get_run(run_id=run_id)
     experiment = client.get_experiment(experiment_id=run.info.experiment_id)
-    assert (
-        experiment.artifact_location == (tmp_path / "artifact files").as_uri()
+    assert experiment.artifact_location == (
+        (tmp_path / "tracking dir" / "artifacts").as_uri()
     )
     assert run.data.tags["mlflow.runName"] == "dense-seed-3"
     assert run.info.status == "RUNNING"
-    assert (tmp_path / "metadata" / "mlflow.db").is_file()
 
     destination = tmp_path / "retrieved"
     destination.mkdir()
@@ -481,174 +418,120 @@ def test_config_artifact_and_explicit_storage(
     assert json.loads(s=Path(downloaded).read_text(encoding="utf-8")) == (
         resolved_config
     )
+    # Deferred publication leaves successful completion to the publisher.
     logger.finalize(status="success")
-    assert client.get_run(run_id=run_id).info.status == "FINISHED"
+    assert client.get_run(run_id=run_id).info.status == "RUNNING"
     assert not any(
         "_moe_layer_" in name
         for name in client.get_run(run_id=run_id).data.metrics
     )
 
 
-def test_finished_evaluation_cannot_become_a_training_source(
-    tmp_path: Path, resolved_config: dict[str, JsonValue]
-) -> None:
-    # The public helper previously allowed nested evaluation reservations.
-    training = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
-    training_id = get_run_id(logger=training)
-    training.finalize(status="success")
-    evaluation = build_mlflow_logger(
-        database_path=tmp_path / "metadata" / "mlflow.db",
-        artifact_root=tmp_path / "artifact files",
-        experiment_name="dense-comparison",
-        run_name="evaluation",
-        repository_path=_REPOSITORY_PATH,
-        resolved_config=resolved_config,
-        source_run_id=training_id,
-    )
-    evaluation_id = get_run_id(logger=evaluation)
-    evaluation.finalize(status="success")
-    client = evaluation.experiment
-    child = client.get_run(run_id=evaluation_id)
-    assert child.info.status == "FINISHED"
-    assert child.data.tags["source_run_id"] == training_id
-    assert child.data.tags["mlflow.parentRunId"] == training_id
-    assert (
-        client.get_run(run_id=training_id).data.tags["evaluation_run_id"]
-        == evaluation_id
-    )
-    with pytest.raises(expected_exception=ValueError, match="training run"):
-        build_mlflow_logger(
-            database_path=tmp_path / "metadata" / "mlflow.db",
-            artifact_root=tmp_path / "artifact files",
-            experiment_name="dense-comparison",
-            run_name="must-not-start",
-            repository_path=_REPOSITORY_PATH,
-            resolved_config=resolved_config,
-            source_run_id=evaluation_id,
-        )
-    assert client.get_run(run_id=evaluation_id).data.tags == child.data.tags
-    assert (
-        client.get_run(run_id=training_id).data.tags["evaluation_run_id"]
-        == evaluation_id
-    )
-    assert {
-        run.info.run_id
-        for run in client.search_runs(
-            experiment_ids=[child.info.experiment_id]
-        )
-    } == {training_id, evaluation_id}
-
-
 def test_git_provenance_matches_read_only_git(
-    tmp_path: Path, resolved_config: dict[str, JsonValue]
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
 ) -> None:
+    repository = create_clean_repository(repository=tmp_path / "repository")
     commit = subprocess.check_output(
-        args=[
-            "git",
-            "-C",
-            str(object=_REPOSITORY_PATH),
-            "rev-parse",
-            "HEAD",
-        ],
+        args=["git", "-C", str(object=repository), "rev-parse", "HEAD"],
         text=True,
     ).strip()
-    status = subprocess.check_output(
-        args=[
-            "git",
-            "-C",
-            str(object=_REPOSITORY_PATH),
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-        ],
-        text=True,
+    logger, run_id = create_training_run(
+        tmp_path=tmp_path,
+        resolved_config=resolved_config,
+        fingerprint=fingerprint,
+        repository=repository,
     )
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
-    run_id = get_run_id(logger=logger)
     tags = logger.experiment.get_run(run_id=run_id).data.tags
     assert tags["git_commit"] == commit
-    assert tags["git_dirty"] == ("true" if status else "false")
-    logger.finalize(status="success")
+    assert tags["git_dirty"] == "false"
 
 
 def test_reuses_experiment_but_creates_distinct_runs(
-    tmp_path: Path, resolved_config: dict[str, JsonValue]
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
 ) -> None:
-    first = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
-    first_run = first.experiment.get_run(run_id=get_run_id(logger=first))
-    first.finalize(status="success")
-    second = make_logger(
+    repository = create_clean_repository(repository=tmp_path / "repository")
+    first, first_id = create_training_run(
         tmp_path=tmp_path,
         resolved_config=resolved_config,
+        fingerprint=fingerprint,
+        repository=repository,
+    )
+    second, second_id = create_training_run(
+        tmp_path=tmp_path,
+        resolved_config=resolved_config,
+        fingerprint=fingerprint,
+        repository=repository,
         run_name="dense-seed-4",
     )
-    second_run = second.experiment.get_run(run_id=get_run_id(logger=second))
+    first_run = first.experiment.get_run(run_id=first_id)
+    second_run = second.experiment.get_run(run_id=second_id)
     assert first_run.info.experiment_id == second_run.info.experiment_id
-    assert first_run.info.run_id != second_run.info.run_id
+    assert first_id != second_id
     assert second_run.data.tags["mlflow.runName"] == "dense-seed-4"
-    second.finalize(status="success")
 
 
 def test_rejects_existing_experiment_artifact_mismatch(
-    tmp_path: Path, resolved_config: dict[str, JsonValue]
+    tmp_path: Path,
 ) -> None:
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
-    experiment_id = logger.experiment_id
-    assert isinstance(experiment_id, str)
-    logger.finalize(status="success")
+    tracking_directory = tmp_path / "tracking dir"
+    tracking_directory.mkdir()
+    client = tracking_client(tmp_path=tmp_path)
+    experiment_id = client.create_experiment(
+        name="dense-comparison",
+        artifact_location=(tmp_path / "different-artifacts").as_uri(),
+    )
 
     with pytest.raises(ValueError, match="artifact location"):
-        build_mlflow_logger(
-            database_path=tmp_path / "metadata" / "mlflow.db",
-            artifact_root=tmp_path / "different-artifacts",
+        prepare_training_store(
+            tracking_directory=tracking_directory,
             experiment_name="dense-comparison",
-            run_name="must-not-start",
-            repository_path=_REPOSITORY_PATH,
-            resolved_config=resolved_config,
         )
-    assert (
-        len(logger.experiment.search_runs(experiment_ids=[experiment_id])) == 1
-    )
+    assert not client.search_runs(experiment_ids=[experiment_id])
 
 
 def test_rejects_non_repository_without_placeholder_provenance(
-    tmp_path: Path, resolved_config: dict[str, JsonValue]
+    tmp_path: Path,
+    resolved_config: dict[str, JsonValue],
+    fingerprint: FingerprintResult,
 ) -> None:
+    (tmp_path / "not-a-repository").mkdir()
     with pytest.raises(subprocess.CalledProcessError):
-        build_mlflow_logger(
-            database_path=tmp_path / "mlflow.db",
-            artifact_root=tmp_path / "artifacts",
-            experiment_name="dense-comparison",
-            run_name="must-not-start",
-            repository_path=tmp_path,
+        create_training_run(
+            tmp_path=tmp_path,
             resolved_config=resolved_config,
+            fingerprint=fingerprint,
+            repository=tmp_path / "not-a-repository",
         )
+    client = tracking_client(tmp_path=tmp_path)
+    experiment = client.get_experiment_by_name(name="dense-comparison")
+    assert experiment is not None
+    assert not client.search_runs(experiment_ids=[experiment.experiment_id])
 
 
 @pytest.mark.parametrize(
     argnames="blocked_path", argvalues=["database", "artifacts"]
 )
 def test_invalid_storage_fails_explicitly(
-    tmp_path: Path,
-    resolved_config: dict[str, JsonValue],
-    blocked_path: str,
+    tmp_path: Path, blocked_path: str
 ) -> None:
-    database = tmp_path / "mlflow.db"
-    artifacts = tmp_path / "artifacts"
+    tracking_directory = tmp_path / "tracking dir"
+    tracking_directory.mkdir()
     if blocked_path == "database":
-        database.mkdir()
+        (tracking_directory / "mlflow.db").mkdir()
     else:
-        artifacts.write_text(data="not a directory", encoding="utf-8")
+        (tracking_directory / "artifacts").write_text(
+            data="not a directory", encoding="utf-8"
+        )
     with pytest.raises(
         IsADirectoryError if blocked_path == "database" else FileExistsError
     ):
-        build_mlflow_logger(
-            database_path=database,
-            artifact_root=artifacts,
+        prepare_training_store(
+            tracking_directory=tracking_directory,
             experiment_name="dense-comparison",
-            run_name="must-not-start",
-            repository_path=_REPOSITORY_PATH,
-            resolved_config=resolved_config,
         )
 
 
@@ -658,7 +541,7 @@ def test_fit_logs_reference_metrics_and_actual_learning_rates(
     tmp_path: Path,
     resolved_config: dict[str, JsonValue],
 ) -> None:
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    logger = make_logger(tmp_path=tmp_path)
     run_id = get_run_id(logger=logger)
     reference = TrackingReference()
     trainer = make_trainer(
@@ -703,7 +586,8 @@ def test_fit_logs_reference_metrics_and_actual_learning_rates(
     assert len(reference.rates) == trainer.global_step == 4
     for record in rates:
         assert record.value == pytest.approx(reference.rates[record.step])
-    assert client.get_run(run_id=run_id).info.status == "FINISHED"
+    # Deferred publication leaves successful completion to the publisher.
+    assert client.get_run(run_id=run_id).info.status == "RUNNING"
     assert set(client.get_run(run_id=run_id).data.metrics) == {
         "train_loss",
         "train_accuracy",
@@ -712,9 +596,7 @@ def test_fit_logs_reference_metrics_and_actual_learning_rates(
         "lr-AdamW",
         "epoch",
     }
-    assert {
-        artifact.path for artifact in client.list_artifacts(run_id=run_id)
-    } == {"config"}
+    assert not client.list_artifacts(run_id=run_id)
 
 
 class RoutingTrackingReference(Callback):
@@ -869,7 +751,7 @@ def test_moe_epoch_metrics_round_trip_through_sqlite(
     if top_k != 1:
         module.model = make_small_moe_vit(device=device, top_k=top_k)
     reference = RoutingTrackingReference(top_k=top_k)
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    logger = make_logger(tmp_path=tmp_path)
     run_id = get_run_id(logger=logger)
     trainer = make_trainer(
         device=device,
@@ -902,9 +784,7 @@ def test_moe_epoch_metrics_round_trip_through_sqlite(
         )
 
     # Reopen storage with a fresh client, not Lightning's callback caches.
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
-    )
+    client = tracking_client(tmp_path=tmp_path)
     run = client.get_run(run_id=run_id)
     routing_names = {
         name for name in run.data.metrics if "_moe_layer_" in name
@@ -945,14 +825,12 @@ def test_dense_evaluation_logs_only_classification_to_sqlite(
     tmp_path: Path,
     resolved_config: dict[str, JsonValue],
 ) -> None:
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    logger = make_logger(tmp_path=tmp_path)
     trainer = make_trainer(device=device, tmp_path=tmp_path, logger=logger)
     loader = make_loader(device=device, labels=[0, 1, 2, 1])
     with loader_advisory(stage="test"):
         trainer.test(model=module, dataloaders=loader, verbose=False)
-    client = MlflowClient(
-        tracking_uri=f"sqlite:///{tmp_path / 'metadata' / 'mlflow.db'}"
-    )
+    client = tracking_client(tmp_path=tmp_path)
     run = client.get_run(run_id=get_run_id(logger=logger))
     assert set(run.data.metrics) == {
         "test_loss",
@@ -967,7 +845,7 @@ def test_training_error_marks_run_failed(
     tmp_path: Path,
     resolved_config: dict[str, JsonValue],
 ) -> None:
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    logger = make_logger(tmp_path=tmp_path)
     run_id = get_run_id(logger=logger)
     trainer = make_trainer(
         device=device,
@@ -1002,9 +880,8 @@ def test_keyboard_interrupt_marks_run_killed(
     interrupt_epoch: int,
 ) -> None:
     # Lightning used to classify intentional Ctrl+C as a failed training run.
-    logger = make_logger(tmp_path=tmp_path, resolved_config=resolved_config)
+    logger = make_logger(tmp_path=tmp_path)
     run_id = get_run_id(logger=logger)
-    checkpoint = tmp_path / "checkpoints" / "selected.ckpt"
 
     class InterruptTraining(Callback):
         @override
@@ -1023,20 +900,8 @@ def test_keyboard_interrupt_marks_run_killed(
             num_sanity_val_steps=0,
             logger=logger,
             log_every_n_steps=1,
-            callbacks=[
-                MLFlowInterruptCallback(),
-                InterruptTraining(),
-                ModelCheckpoint(
-                    dirpath=checkpoint.parent,
-                    filename=checkpoint.stem,
-                    monitor="val_accuracy",
-                    mode="max",
-                    save_top_k=1,
-                    save_on_train_epoch_end=False,
-                    enable_version_counter=False,
-                    auto_insert_metric_name=False,
-                ),
-            ],
+            callbacks=[MLFlowInterruptCallback(), InterruptTraining()],
+            enable_checkpointing=False,
             enable_progress_bar=False,
             enable_model_summary=False,
         )
@@ -1056,13 +921,114 @@ def test_keyboard_interrupt_marks_run_killed(
         signal.signal(signalnum=signal.SIGINT, handler=handler)
     assert exit_info.value.code == 1
     assert logger.experiment.get_run(run_id=run_id).info.status == "KILLED"
-    assert checkpoint.exists() == (interrupt_epoch == 1)
-    if interrupt_epoch == 1:
-        destination = tmp_path / "retrieved"
-        destination.mkdir()
-        downloaded = logger.experiment.download_artifacts(
-            run_id=run_id,
-            path="selected/selected.ckpt",
-            dst_path=str(object=destination),
+    assert not logger.experiment.list_artifacts(run_id=run_id)
+
+
+@pytest.mark.parametrize(
+    argnames="symlinked_component", argvalues=["database", "artifacts"]
+)
+def test_deferred_publication_rejects_storage_symlink_escape(
+    tmp_path: Path, symlinked_component: str
+) -> None:
+    # Regression: a storage entry must not redirect outside its tracking store.
+    tracking_directory = tmp_path / "tracking"
+    tracking_directory.mkdir()
+    if symlinked_component == "database":
+        database_path = tmp_path / "external" / "mlflow.db"
+        artifact_root = tracking_directory / "artifacts"
+    else:
+        database_path = tracking_directory / "mlflow.db"
+        artifact_root = tmp_path / "external-artifacts"
+    database_path.parent.mkdir(exist_ok=True)
+    artifact_root.mkdir()
+    client = MlflowClient(tracking_uri=f"sqlite:///{database_path}")
+    experiment_id = client.create_experiment(
+        name="deferred-publication", artifact_location=artifact_root.as_uri()
+    )
+    run_id = client.create_run(experiment_id=experiment_id).info.run_id
+    if symlinked_component == "database":
+        (tracking_directory / "mlflow.db").symlink_to(target=database_path)
+    else:
+        (tracking_directory / "artifacts").symlink_to(
+            target=artifact_root, target_is_directory=True
         )
-        assert Path(downloaded).read_bytes() == checkpoint.read_bytes()
+
+    with pytest.raises(ValueError, match="symlink"):
+        DeferredPublicationMLFlowLogger(
+            tracking_directory=tracking_directory, run_id=run_id
+        )
+
+    run = client.get_run(run_id=run_id)
+    assert run.info.status == "RUNNING"
+    assert "storage_protocol" not in run.data.tags
+
+
+def test_deferred_publication_rejects_another_runs_artifact_directory(
+    tmp_path: Path,
+) -> None:
+    # Regression: runs must not publish into each other's artifact directories.
+    tracking_directory, client, experiment_id = prepare_training_store(
+        tracking_directory=tmp_path / "tracking",
+        experiment_name="deferred-publication",
+    )
+    first_id = client.create_run(experiment_id=experiment_id).info.run_id
+    second_id = client.create_run(experiment_id=experiment_id).info.run_id
+    first_uri = client.get_run(run_id=first_id).info.artifact_uri
+    database_path = tracking_directory / "mlflow.db"
+    with (
+        closing(sqlite3.connect(database=database_path)) as database,
+        database,
+    ):
+        changed = database.execute(
+            "UPDATE runs SET artifact_uri = ? WHERE run_uuid = ?",
+            (first_uri, second_id),
+        ).rowcount
+    assert changed == 1
+
+    with pytest.raises(ValueError, match="artifact location"):
+        DeferredPublicationMLFlowLogger(
+            tracking_directory=tracking_directory, run_id=second_id
+        )
+
+    second_run = client.get_run(run_id=second_id)
+    assert second_run.info.status == "RUNNING"
+    assert "storage_protocol" not in second_run.data.tags
+
+
+def test_tracking_uris_preserve_reserved_path_characters(
+    tmp_path: Path,
+) -> None:
+    # Regression: a URL query character must not redirect SQLite to a sibling.
+    tracking_directory = tmp_path / "tracking?query#fragment"
+    artifact_root = tracking_directory / "artifacts"
+    artifact_root.mkdir(parents=True)
+    database_path = tracking_directory / "mlflow.db"
+    tracking_uri = (
+        f"sqlite:///{quote(string=database_path.as_posix(), safe='/')}"
+    )
+    client = MlflowClient(tracking_uri=tracking_uri)
+    experiment_id = client.create_experiment(
+        name="reserved-path",
+        artifact_location=artifact_root.as_uri(),
+    )
+    run = client.create_run(experiment_id=experiment_id)
+    run_id = run.info.run_id
+    assert database_path.is_file()
+    assert not (tmp_path / "tracking").exists()
+
+    DeferredPublicationMLFlowLogger(
+        tracking_directory=tracking_directory, run_id=run_id
+    )
+    assert client.get_run(run_id=run_id).data.tags["storage_protocol"] == (
+        "staged-v1"
+    )
+
+    _, store_client, store_experiment_id = prepare_training_store(
+        tracking_directory=tracking_directory, experiment_name="reserved-path"
+    )
+    assert store_experiment_id == experiment_id
+    store_run_id = store_client.create_run(
+        experiment_id=store_experiment_id
+    ).info.run_id
+    assert client.get_run(run_id=store_run_id).info.status == "RUNNING"
+    assert not (tmp_path / "tracking").exists()

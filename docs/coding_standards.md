@@ -127,7 +127,8 @@ These development safeguards follow the [specification](experiment_spec.md), whi
 - **Seeds:** Seed all random operations (weight initialization, data augmentation, and data loading) from the configuration file.
   Seed the train/validation split with its dedicated fixed seed so that every run uses the exact same split.
 - **Test set:** Select models using only validation-set metrics.
-  Evaluate the official test set only once per run, using the best validation checkpoint.
+  Evaluate the official test set once per training run using its best validation checkpoint.
+  A full-test retry is permitted only under the [final-test evaluation contract](experiment_spec.md#final-test-evaluation).
 - **Tracking:** Log the complete resolved configuration, Git provenance, classification metrics, and router metrics to MLflow as required by the specification.
 - **Compute:** Agents may run only short smoke tests on a tiny data subset.
   Only the repository owner starts full training runs.
@@ -137,7 +138,8 @@ These development safeguards follow the [specification](experiment_spec.md), whi
 Place Python source files under `src/moe_experiments/` and mirror that directory structure under `tests/`.
 Create a new package or directory only in the step that first requires it.
 Never place runtime artifacts inside `src/` or `tests/`.
-Write runtime artifacts only to the gitignored `data/`, `models/`, and `mlflow/` directories using explicit stage inputs or approved defaults.
+Use explicit paths or approved defaults for runtime artifacts.
+The selected tracking directory holds MLflow artifacts and run staging; datasets and splits remain external inputs.
 
 ## Architecture
 

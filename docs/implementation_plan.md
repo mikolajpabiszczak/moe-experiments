@@ -15,8 +15,8 @@ gate. They are not decided in advance. Requirements and approved decisions
 belong in [experiment_spec.md](experiment_spec.md); this plan schedules work.
 Unnumbered maintenance follows the same gates without changing these statuses.
 
-Completed-step verification descriptions are historical evidence, not testing
-requirements for future work. Follow the current
+Completed-step descriptions record historical behavior, approvals and evidence,
+not current contracts or testing requirements. Follow the current
 [testing policy](testing_policy.md) and
 [verification requirements](experiment_spec.md#verification-requirements).
 The policy revision does not authorize test cleanup outside a separately
@@ -816,19 +816,69 @@ comparisons remain owner-launched.
 
 ## Phase 12: Experiment storage and recovery
 
-The [future storage contract](experiment_spec.md#future-mlflow-owned-storage-and-recovery)
-replaces the current local-output lifecycle only after implementation. It does
-not implement resume or require migration of existing runs. Failed/incomplete
-staging remains until the owner explicitly decides to discard it.
+The [MLflow-owned storage contract](experiment_spec.md#mlflow-owned-storage-and-recovery)
+is implemented for training, evaluation and Task freshness. It does not
+implement resume or migrate existing runs. Failed/incomplete staging remains
+until the owner explicitly decides to discard it.
 
 The separate [future resume contract](experiment_spec.md#future-interrupted-training-resume)
 continues an interrupted attempt toward its original budget in a linked MLflow
 attempt. It does not extend successfully completed runs. Resume depends on the
 storage contract and is not currently implemented.
 
-Candidate implementation concepts are fingerprinting, persistent staging and
-checkpoint state, verified MLflow publication/recovery, evaluation-result
-recovery, Task integration, epoch-boundary restoration and cross-attempt history.
-Split and order these into small numbered steps at future Plan gates, including
-their intermediate compatibility boundaries; this roadmap does not approve their
-code, interfaces, tests or execution.
+Resume work follows storage and requires its own planned steps. Each step below
+raises its listed open decisions at its own Plan gate; this roadmap does not
+approve their code, interfaces, tests or execution.
+
+- [x] **S12.1** Storage contracts (documentation only).
+  - Number these steps; specify the fingerprint inventory, canonical form and
+    attempt selection, the staging layout, recovery records and provisional
+    command names in the specification.
+- [x] **S12.2** Fingerprint computation from explicit config, split, data root
+  and repository inputs, following the S12.1 payload.
+  - Open: module and function interface; error behavior for unreadable inputs.
+- [x] **S12.3** Staging and epoch-boundary checkpoints (depends on S12.2).
+  - Crash-safe best/latest commits with recovery records, bound best-selection
+    state and committed validation history, and full latest state including
+    model, optimizer, scheduler, callbacks, soft temperature and
+    random/loader/augmentation state.
+  - Open: how generator state is captured; whether Lightning's
+    `ModelCheckpoint` is kept for best selection; flushing mechanics.
+- [x] **S12.4** Verified publication and recovery (depends on S12.3).
+  - Implemented the standalone deferred logger, post-fit completion marker,
+    staged evidence and metric-history validation, artifact manifest and
+    readback verification, recovery for unfinished publication, and
+    verification-only cleanup for finished runs. The recovery command requires
+    `--confirm-not-running`; training CLI and Task integration remain S12.5.
+  - The artifact layout, status/tag vocabulary, recovery options and completion
+    proof are specified in the experiment contract.
+  - Verified: all 210 training tests pass on CPU; Ruff, formatting, `ty`, diff
+    checks and commit hooks pass. Independent review found no remaining issue.
+- [x] **S12.5** Training integration and Task freshness (depends on S12.2,
+  S12.4).
+  - Training validates and fingerprints material inputs before creating an
+    MLflow run, verifies staged-v1 publication before skipping, and permits
+    `--new-attempt` only for verified matches without unresolved attempts. New
+    runs stage Best/Latest and finish only after verified publication. Task
+    always invokes `train` with `TRACKING_DIR`; MLflow matching owns freshness
+    while data verification/split dependencies remain. At this step, staged-v1
+    runs could not yet be evaluated; S12.6 added that support.
+  - Verified: focused train/Task/CLI checks and the broader training/pipeline/
+    CLI suite pass on CPU; selected dense, top-2 and soft MPS CLI checks pass.
+    Ruff lint/format, `ty`, and diff checks pass. Independent review found no
+    implementation defect after bounded MPS replay evidence was supplied. No
+    downloads, official-test evaluation or full training runs.
+- [x] **S12.6** Evaluation storage and recovery (depends on S12.4).
+  - Source download from MLflow, reservation and linked per-attempt records,
+    staged results payload, publication recovery and explicit full-test retry;
+    Task evaluation freshness replaced.
+  - Decided: attempt records are MLflow child-run tags, with the source's
+    `evaluation_run_id` reservation naming the first attempt; artifacts are
+    `config/resolved.json` and the exact staged `evaluation/results.json` with
+    a `results_sha256` tag; no local JSON; `recover evaluation --run-id
+    <latest attempt> --confirm-not-running [--retry-inference]`.
+  - Purges the legacy evaluator, its Task target and `build_mlflow_logger`;
+    tests that used that logger as a fixture move to the staged-v1 store.
+- [x] **S12.7** Convert the storage contract and README from future to
+  implemented behavior and remove the obsolete local-output rules (documentation
+  only; depends on S12.1-S12.6).

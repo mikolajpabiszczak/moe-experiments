@@ -4,8 +4,9 @@ Dense Vision Transformer / sparse Mixture-of-Experts experiments on CIFAR-100
 with locally implemented PyTorch models, Lightning and MLflow. Compared models
 differ only in the Transformer FFN slot.
 
-Training, routing diagnostics, best-validation checkpoints and once-only test
-evaluation are implemented. Full comparisons remain owner-launched.
+Training, routing diagnostics, fingerprinted MLflow storage, best-validation
+selection and once-only MLflow test evaluation are implemented; full
+comparisons remain owner-launched.
 
 - [Specification](docs/experiment_spec.md): current contracts and future requirements.
 - [Implementation plan](docs/implementation_plan.md): steps and status.
@@ -50,12 +51,27 @@ uv run moe-experiments --help
 uv run moe-experiments data --help
 uv run moe-experiments train --help
 uv run moe-experiments evaluate --help
+uv run moe-experiments recover publish --help
+uv run moe-experiments recover evaluation --help
 ```
 
 `uv run python -m moe_experiments` runs the same application. The former
 implementation-module CLIs are no longer supported. Direct commands take
 explicit inputs; Task retains the defaults and preparation dependencies used
 below. See the [CLI contract](docs/experiment_spec.md#package-command-line-interface).
+
+The `train` command now creates staged-v1 attempts. `recover publish` can
+publish a verified completed attempt or repeat verification-only cleanup; it
+does not resume training. Before recovery, inspect the run and confirm that no
+process is still writing it:
+
+```bash
+uv run moe-experiments recover publish --tracking-dir mlflow \
+  --run-id "<staged-training-run-id>" --confirm-not-running
+```
+
+See the [publication contract](docs/experiment_spec.md#standalone-training-publication-and-recovery-s124-contract)
+for required evidence and remaining limits.
 
 ## Prepare data
 
@@ -69,7 +85,8 @@ task data:split CONFIG=configs/dense.yaml
 
 Task defaults: dataset `data/cifar100`, shared split `data/splits/cifar100.json`,
 tracking `mlflow/`. Override ROOT/SPLIT/TRACKING_DIR explicitly; TRACKING_DIR
-must be absolute. Downloading test files is not evaluation.
+must be absolute, and any in-repository tracking directory must be gitignored
+(external directories are also allowed). Downloading test files is not evaluation.
 
 ## Train
 
@@ -79,12 +96,13 @@ With data prepared:
 
 ```bash
 task train CONFIG=configs/dense_smoke.yaml \
-  SPLIT=data/splits/cifar100-smoke.json DIR=models/dense-smoke \
+  SPLIT=data/splits/cifar100-smoke.json \
   EXPERIMENT=dense-smoke TRACKING_DIR="$(pwd)/mlflow/smoke"
 ```
 
 Full backbone on MPS, batch 2, two epochs, six updates; caps apply per epoch.
-It fails without MPS. Smoke accuracy is not model-quality evidence.
+It fails without MPS. Checkpoints are staged and published to MLflow, not saved
+under `models/`. Smoke accuracy is not model-quality evidence.
 
 <a id="configuration"></a>
 
@@ -102,12 +120,14 @@ It fails without MPS. Smoke accuracy is not model-quality evidence.
 These are **full runs**: seed 1, MPS/float32, 200 epochs, all batches.
 
 ```bash
-task train CONFIG=configs/moe4_top2.yaml DIR=models/moe4_top2-seed1
+task train CONFIG=configs/moe4_top2.yaml
 ```
 
-DIR produces `best.ckpt`; explicit CHECKPOINT wins. Training verifies data and
-refreshes the split without downloading, and never evaluates the test set.
-Use new output paths: no overwrite, resume or `--force` bypass.
+Training verifies data and refreshes the split without downloading, and never
+evaluates the test set. Repeating unchanged inputs verifies the matching MLflow
+artifacts and skips training. Use `NEW_ATTEMPT=true` only to intentionally
+repeat a verified successful job; it cannot bypass an incomplete or invalid
+attempt. Training does not write a permanent checkpoint under `models/`.
 
 ### SoftMoE comparison variants
 
@@ -120,8 +140,7 @@ Use new output paths: no overwrite, resume or `--force` bypass.
 Also full seed-1 MPS runs, using the AA baseline's shared training settings:
 
 ```bash
-task train CONFIG=configs/softmoe4_k1p25_learn_k-aa.yaml \
-  DIR=models/softmoe4_k1p25_learn_k-aa-seed1
+task train CONFIG=configs/softmoe4_k1p25_learn_k-aa.yaml
 ```
 
 The k=1.25 pair isolates allocation learning. See the
@@ -141,18 +160,33 @@ MPS MoE is not exactly reproducible; see
 
 ## Final test evaluation
 
-After validation-based selection and training settings are settled, use a
-FINISHED training run ID and the same tracking directory:
+After validation-based selection and training settings are settled, evaluate a
+FINISHED staged-v1 training run from the same tracking directory:
 
 ```bash
 task evaluate RUN_ID="<successful-training-run-id>"
 ```
 
-Evaluation uses saved configuration/selected weights and all 10000 test examples.
-Results default beside the original checkpoint; override DIR or OUTPUT explicitly.
-**Once only:** preflight errors do not reserve testing, but inference does,
-even if it later fails. New outputs/`--force` cannot repeat evaluation.
-See [output and recovery rules](docs/experiment_spec.md#final-test-evaluation).
+Evaluation verifies the published training run, then tests its Best checkpoint
+with the saved configuration on all 10000 test examples. Results are stored
+only in MLflow, in an evaluation child run with `evaluation/results.json`.
+Legacy (non-staged) training runs are not supported.
+
+**Once only:** preflight errors reserve nothing, but the first attempt reserves
+the source even if it later fails. Rerunning a verified evaluation skips it;
+an incomplete one stops. After inspecting it and confirming that no process is
+still writing, recover the latest attempt:
+
+```bash
+uv run moe-experiments recover evaluation --tracking-dir "$(pwd)/mlflow" \
+  --run-id "<latest-evaluation-attempt-id>" --confirm-not-running
+```
+
+This publishes staged results without inference. Only if no results were
+staged, `--retry-inference --root data/cifar100 --repository .` creates a new,
+disclosed attempt. An unreserved orphan attempt also stops evaluation and
+requires manual owner inspection and resolution; this recovery command cannot
+recover it. See [evaluation rules](docs/experiment_spec.md#final-test-evaluation).
 
 For the chosen comparison family, collect seeds 1/2/3 and report test-accuracy
 mean/std, never tune on test results. Comparison aggregation and whole-training
@@ -189,9 +223,15 @@ task check                    # lint, format verification, types
 task test -- --no-cov tests/config/test_data.py
 ```
 
-MLflow stores resolved config, git provenance, metrics and selected checkpoints.
-Gitignored data/models/tracking directories are not backups.
-See [tracking](docs/experiment_spec.md#tracking),
+MLflow stores training configuration, provenance, metrics, the selected Best
+checkpoint and the Latest recovery checkpoint, plus test evaluation attempts as
+child runs. Incomplete attempts retain their local staging workspace under
+TRACKING_DIR; successful staging is cleaned after verified publication. Training
+requires a clean repository and fingerprints its entire tracked Git tree, so
+committed documentation and recipe changes identify a different training job.
+Back up `mlflow.db` and `artifacts/` together; local data and tracking directories
+are not off-machine backups. See
+[storage and recovery](docs/experiment_spec.md#mlflow-owned-storage-and-recovery),
 [development commands](docs/agent_workflow.md#commands) and [testing policy](docs/testing_policy.md).
 Prefer targeted tests without coverage; coverage is diagnostic, not acceptance.
 Tests default to CPU; selected numerical checks accept `--device=mps|cuda`.

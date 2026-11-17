@@ -11,7 +11,11 @@ training, routing diagnostics, MLflow tracking, best-validation checkpoints
 and once-only final evaluation are implemented. AutoAugment, label smoothing
 and both six-variant recipe families are available, alongside a three-recipe
 soft AA comparison family. Full comparison runs and additional compute
-measurements are not automated or claimed complete.
+measurements are not automated or claimed complete. Fingerprinting, epoch
+staging and training-publication recovery are integrated into training and
+Task freshness. Final evaluation uses the same MLflow-owned staged storage with
+explicit publication recovery and retry. Runs from the earlier legacy artifact
+layout are not supported by the current commands.
 
 ## Goal and comparison
 
@@ -593,23 +597,28 @@ standalone CLIs and do not register their own applications.
 | `moe-experiments data download` | Validate the recipe and prepare its dataset. |
 | `moe-experiments data verify` | Validate the recipe and verify prepared data without downloading. |
 | `moe-experiments data split` | Write train/validation indices from the recipe. |
-| `moe-experiments train` | Fit using prepared data, an existing split and explicit outputs/tracking paths. |
-| `moe-experiments evaluate` | Evaluate a successful run's selected checkpoint, or resolve its output read-only with `--resolve-output`. |
+| `moe-experiments train` | Fit using prepared data, an existing split and `--tracking-dir`; fingerprint-match a completed job or create a staged attempt. |
+| `moe-experiments evaluate` | Evaluate a successful staged-v1 run's Best checkpoint once on the full test set, or verify and skip an existing successful evaluation. |
+| `moe-experiments recover publish` | Recover publication or verification-only cleanup for a completed staged training attempt. |
+| `moe-experiments recover evaluation` | Publish a staged evaluation payload without inference, verify a finished attempt, or explicitly retry full-test inference after an incomplete attempt. |
 | `moe-experiments benchmark` | Measure isolated real components with synthetic resident inputs and write a new local JSON report. |
 
 Root invocation without arguments displays help and never starts work.
 Root/subapp/command `--help` displays the corresponding interface; invalid
 commands and missing required options fail without starting an experiment.
-Existing command options and required arguments remain unchanged. Numerical
-settings come only from YAML; direct CLI paths resolve from the caller's working
-directory, without Task defaults or implicit preparation dependencies.
+Numerical settings come only from YAML; direct CLI paths resolve from the
+caller's working directory. `train` requires `--tracking-dir` and accepts
+`--new-attempt`; `evaluate` requires `--tracking-dir`; these do not supply
+numerical settings or preparation defaults.
 
-Task invokes this package interface and retains orchestration, defaults,
-dependency edges and freshness checks. Development commands and `tracking:ui`
-remain Task targets, not package subcommands. In particular, direct `train`
-does not download, verify as a separate stage or generate a split; its existing
-prepared-data validation remains required. Evaluation output resolution writes
-only the destination path to stdout, without reservation or inference.
+Task invokes this package interface and retains orchestration, defaults and
+data-preparation dependencies. Training freshness is decided by fingerprinted
+MLflow attempts, not Task checksum outputs; Task invokes `train` on each call.
+Development commands and `tracking:ui` remain Task targets, not package
+subcommands. Direct `train` does not download, run separate verify/split stages
+or generate a split; prepared-data and persisted-split validation remain
+required. Evaluation freshness is likewise decided by the source reservation
+and verified evaluation attempts in MLflow; Task invokes `evaluate` on each call.
 
 ## Component benchmarks (S11.1 contract)
 
@@ -761,11 +770,14 @@ base rates/config before optimizer/scheduler state; CLI resume is unsupported.
 
 The `moe-experiments train`
 [command](../src/moe_experiments/training/entrypoint.py) requires config,
-root, split, checkpoint, tracking database/artifact root, experiment and repository.
-Validate settings, prepared data/split, device and output before tracking;
-seed before model initialization/iteration. Use configured precision/budget/
-clipping/accumulation/caps/cadence, with native summary/progress.
-Fit never loads official test images or downloads/generates splits.
+root, split, tracking directory, experiment and repository; `--new-attempt`
+explicitly requests another attempt for an already verified successful match.
+Validate settings, prepared data/split, device, clean repository and the complete
+material-input fingerprint before creating a tracking run. Construct training
+components from that same validated configuration. Seed before model
+initialization/iteration. Use configured precision/budget/clipping/accumulation/
+caps/cadence, with native summary/progress. Fit never loads official test images
+or downloads/generates splits.
 
 Lightning uses `deterministic="warn"`, `benchmark=False`; warnings remain visible,
 without CPU fallback/indexing or routing changes. Exact replay is not guaranteed
@@ -778,108 +790,550 @@ warning-mode training is tested. Final comparison seeds are 1, 2, 3.
 
 ### Checkpoints and smoke checks
 
-Require a new `.ckpt` path without template braces; reject existing files/
-symlinks before tracking. No overwrite, resume, version suffix or `--force` bypass.
-Native ModelCheckpoint monitors epoch `val_accuracy`, maximum, top-one,
-after validation (`save_on_train_epoch_end=False`, `save_last=False`).
-Strict improvements replace the same path; ties retain the earliest best epoch.
-Loss/diagnostics do not select. Run all epochs; no early stopping or final
-in-memory reload. Save selected model/optimizer/scheduler/callback state;
-selected epoch/global step can precede completion. Failed runs may retain a
-checkpoint; retries need new paths.
+At each completed epoch, stage full Best and Latest checkpoints under
+`<tracking-dir>/staging/<run-id>/`. Best maximizes epoch `val_accuracy`, retaining
+the earliest epoch on ties; Latest records the most recent committed epoch and
+binds the Best selected at that boundary. Loss and routing diagnostics do not
+select. Run all configured epochs; no early stopping, resume, or final
+in-memory reload. Checkpoint and recovery-record replacement follows the
+crash-safe S12.3 contract. No permanent checkpoint is written under `models/`.
+
+After `Trainer.fit` returns successfully, validate the configured training
+budget and staged evidence, write the completion marker, publish and read back
+the required artifacts, and only then mark the run `FINISHED`. Remove staging
+only after verified success. Fit failures are `FAILED`; Ctrl-C is `KILLED`;
+failed or interrupted attempts retain staging for inspection. Publication errors
+also retain staging and do not imply successful completion. The S12.4 publication
+and recovery rules remain authoritative.
 
 [dense_smoke.yaml](../configs/dense_smoke.yaml) keeps the full backbone and
 training components: seed 1, split 45000/5000 with seed 42, MPS/float32,
 batch 2, two epochs/one warmup epoch, accumulation/cadence 1, three train/
 two validation batches per epoch. Six updates present 12 training/eight
-validation images. Use prepared data and explicit gitignored smoke paths.
-Verify changed seeded parameters, finite reloadable `(2,100)` logits,
-config/provenance/metrics/status and byte-identical checkpoint retrieval.
-Unchanged Task work preserves output bytes/mtime without a new run; changed
-inputs cannot overwrite. Smoke accuracy is not model-quality evidence.
+validation images. Use prepared data and explicit tracking storage. Verify
+changed seeded parameters, finite reloadable `(2,100)` logits, config/provenance/
+metrics/status and byte-identical published checkpoint retrieval. An unchanged
+job skips only after matching artifacts are verified; Task does not infer
+freshness from a local checkpoint. Smoke accuracy is not model-quality evidence.
 
 ## Tracking
 
-[build_mlflow_logger](../src/moe_experiments/training/tracking.py) uses native
-Lightning MLflow logging, explicit SQLite/separate local artifacts and a new run.
-Resolve caller-relative paths, create parents and reject experiment artifact
-location mismatches. Log nested `config/resolved.json` (recursive JsonValue),
-`git_commit` and lowercase `git_dirty`, including staged/unstaged/untracked
-non-ignored files. Missing repository/HEAD and storage errors propagate.
-Initialization failures mark created runs FAILED; cleanup errors are logged
-without replacing the original. Writes are synchronous.
+Training and evaluation use the selected tracking directory, containing
+`mlflow.db` and `artifacts/`, and the staged-v1 lifecycle. Training creates or
+reuses its experiment with that artifact root and rejects an existing
+experiment with another artifact location; initialization failures after run
+creation mark the run `FAILED` (Ctrl-C: `KILLED`), and cleanup errors do not
+replace the original exception. Training logs through a deferred-publication
+logger.
+Each new run records the resolved configuration, Git provenance, fingerprint
+tags and `fingerprint/inputs.json`. The fingerprint requires a clean repository;
+its `git_dirty` provenance is therefore `false`. Metrics are logged
+synchronously. `Trainer.fit` success alone does not finish the run: staged
+completion and verified artifact readback must precede `FINISHED`. Fit errors
+are `FAILED`; Ctrl-C is `KILLED` with nonzero exit. Failed or interrupted runs
+retain staging; no mid-epoch checkpoint or SIGTERM/force-kill handling is added.
+LR remains sampled at Trainer cadence.
 
-Successful training is FINISHED, errors FAILED, Ctrl-C KILLED with nonzero exit
-and native checkpoint upload. No mid-epoch saving or SIGTERM/force-kill handling.
-LR is sampled at Trainer cadence. `MLFlowLogger(log_model=True)` uploads retained
-checkpoints at finalization, not every improvement or to a registry.
-Artifacts are `<stem>/<stem>.ckpt`, `metadata.yaml`, `aliases.txt` beneath
-the stem directory. Metadata stores score/callback settings; aliases are not
-weights. Retrieve by run ID/path; failed-run artifacts do not prove success.
+Within the selected tracking store and experiment, training matches runs by the
+schema-versioned fingerprint tag. If successful matching runs exist, select the
+one with greatest MLflow `end_time`, breaking ties by lexicographically greatest
+run ID. Verify its staged-v1 publication state, manifest and required artifact
+bytes before skipping; a missing or invalid artifact is an error, never a reason
+to retrain or fall back to an older match. A skip exits successfully and logs
+the verified run ID and fingerprint through Loguru.
+
+If no verified successful match exists but any matching run is incomplete,
+failed, interrupted or has invalid/unpublished artifacts, stop for inspection
+instead of starting automatically. Otherwise create a new attempt. The explicit
+`--new-attempt` option may bypass the ordinary skip only when the selected
+matching success is verified and there is no incomplete or invalid matching
+attempt; it never overrides recovery or publication checks. With no existing
+match, training starts a new attempt. Task freshness cannot bypass these rules.
 
 ### Final test evaluation
 
-The `moe-experiments evaluate`
-[command](../src/moe_experiments/training/evaluate.py) requires tracking
-database, run ID, checkpoint artifact, root and repository. Output precedence:
-`--output` > `--dir` + `test.json` > `test.json` beside the original callback
-`best_model_path`. Infer from the selected artifact, not recipe/download location.
-The original local checkpoint need not exist; inferred paths must resolve
-inside this repository's models directory, otherwise require an override.
-Explicit overrides remain caller-relative; never overwrite files/symlinks.
+`moe-experiments evaluate --tracking-dir PATH --run-id ID --root PATH
+--repository PATH` evaluates a successful staged-v1 training run's selected
+Best weights once on the full official test set. Results live only in MLflow;
+there is no local result file or output-path option.
 
-Require successful training and a native best artifact. Validate metadata,
-callback state and history: one valid accuracy/epoch, strictly increasing
-steps, earliest maximum matching epoch/global step; duplicates cannot replace
-missing epochs. Reconstruct from saved config and strictly load selected
-weights, without current YAML, device/batch overrides or optimizer restoration.
-Use saved seed/device/float32/batch size and warning-only determinism.
-Evaluate all 10000 test examples in original order, retaining tails and ignoring
-train/validation caps. No augmentation, fit, optimizer, downloads, split generation
-or train/validation images. Count actual samples; test-only setup uses `split_path=None`.
+**Source verification (no side effects).** The source must be an active,
+FINISHED staged-v1 training run in the selected tracking directory, not an
+evaluation attempt. Download its published manifest and every required artifact
+to a temporary directory and verify them exactly as read-only training
+publication verification does, without cleaning training staging. The verified
+`recovery/best.json` names the evaluation checkpoint; its artifact path, SHA-256,
+epoch and update are the selected identity. Reconstruct the model from the
+published `config/resolved.json` and strictly load the Best checkpoint's
+`state_dict`, without current YAML, device/batch overrides or optimizer
+restoration. Reject soft MoE with a nonzero auxiliary weight or a non-finite or
+non-positive selected soft temperature, an unavailable device, and missing or
+invalid prepared test data (never downloaded). These failures create no run,
+tag or staging.
 
-Create a linked child in the source experiment via `mlflow.parentRunId`/
-`source_run_id`, with config/evaluation provenance and no checkpoint upload.
-Reject evaluation children as sources. Reserve with source `evaluation_run_id`
-before inference: preflight failures do not reserve, later failures retain the
-reservation and fail the child. No repeats through new paths/`--force` or
-automatic release/retry; recovery requires approval. Sequential single-owner
-operation only, not concurrent/distributed safety.
+**Reservation and attempt records.** An unreserved source gets a new child
+run in the source experiment tagged `mlflow.parentRunId` and `source_run_id`
+(the source ID), `evaluation_protocol=staged-v1`, `evaluation_attempt=1`,
+`publication_state=pending`, `checkpoint_artifact`, `checkpoint_sha256`,
+`git_commit` and lowercase `git_dirty`, with `config/resolved.json` logged.
+Evaluation does not require a clean repository. The source tag
+`evaluation_run_id` is then set to the attempt ID and
+`staging/<evaluation run ID>/` is created. That source tag is the reservation:
+it always names the first attempt and is never changed or removed. A retry
+attempt additionally carries `previous_evaluation_run_id`. A source's attempts
+are found through their `source_run_id` tag; each attempt's tags are its linked
+record, and every attempt is retained.
 
-Sample-weighted test loss/accuracy and routing diagnostics populate a new local
-JSON and `evaluation/results.json`: run IDs, checkpoint path/SHA-256, selected
-epoch/global step, actual sample count and all metrics.
-Success requires every metric/artifact/local write; preserve source
-bytes/status/metrics. Agents test synthetic inputs, not official test data.
+An interruption between creating attempt 1 and setting the reservation can
+leave an orphan attempt. If a source without `evaluation_run_id` already has
+runs tagged with its `source_run_id`, evaluation stops before inference. It
+creates no attempt and adds no tag, and its error names the orphan run IDs so
+the owner can inspect them. Recovery rejects such an attempt because its
+source has no reservation. Resolving an orphan is a manual owner decision.
+
+For a reserved source, if an attempt is FINISHED, verify it (below), log the
+source and attempt IDs and exit successfully without inference. Otherwise stop
+and direct the owner to inspect it and use `recover evaluation`. Neither
+`--force`, Task nor a new invocation can repeat inference.
+
+**Inference.** Use the saved seed, device, float32 precision and batch size
+with warning-only determinism. Evaluate all 10000 test examples in original
+order, retaining tails and ignoring train/validation caps. No augmentation,
+fit, optimizer, downloads, split generation or train/validation images;
+test-only setup uses `split_path=None`. Count actual samples and require
+exactly 10000, with finite `test_`-prefixed metrics including `test_loss` and
+`test_accuracy`. Sample-weighted test loss/accuracy and routing diagnostics are
+the metrics.
+
+**Staged results and publication.** Atomically write
+`staging/<evaluation run ID>/results.json` (temporary file, flush, replace):
+a JSON object with `schema_version` (`1`), `source_run_id`,
+`evaluation_run_id`, `attempt`, `previous_evaluation_run_id` (`null` for the
+first attempt), `checkpoint_artifact`, `checkpoint_sha256`, `selected_epoch`,
+`selected_global_step`, `sample_count` and `metrics`. Its presence and validity
+are the complete-payload proof. Publication logs each metric at
+`selected_global_step` unless the attempt already records that exact value at
+that step (a conflicting value is an error), uploads the exact staged bytes as
+`evaluation/results.json`, reads the artifact back and compares its size and
+SHA-256, sets `results_sha256` and `publication_state=verified`, sets FINISHED,
+rereads the status, and only then removes the attempt's staging. The source's
+artifacts, metrics and status are never modified; only its reservation tag is
+added.
+
+A FINISHED attempt is verified by `evaluation_protocol=staged-v1`,
+`publication_state=verified` and a published `evaluation/results.json` whose
+digest equals `results_sha256` and whose payload names that attempt, its source,
+attempt number and checkpoint identity. Missing or invalid evidence is an
+error, never permission to evaluate again.
+
+Errors after reservation mark the attempt FAILED (Ctrl-C: KILLED) best-effort,
+never downgrade a confirmed FINISHED status, retain the attempt's staging and
+the reservation, and surface the original error.
+
+**Recovery and explicit retry.** `moe-experiments recover evaluation
+--tracking-dir PATH --run-id ID --confirm-not-running [--retry-inference
+--root PATH --repository PATH]` takes an evaluation attempt ID, which must be
+its source's most recent attempt (greatest `evaluation_attempt`). Confirmation
+is required for every recovery; it records the owner's inspection, not a
+process-liveness guarantee. The source is verified as above.
+
+- A FINISHED attempt receives read-only verification and staging cleanup and
+  is never republished.
+- A RUNNING, FAILED or KILLED attempt with a staged `results.json` matching its
+  attempt ID, source, attempt number, previous attempt and checkpoint tags, with
+  10000 samples and valid metrics, is published without inference.
+- An existing but invalid staged payload is an error requiring inspection.
+- Without a staged payload, recovery fails unless `--retry-inference` is given,
+  which then requires `--root` and `--repository`. The source's Best SHA-256
+  must equal the attempt's `checkpoint_sha256`. A RUNNING prior attempt is
+  marked FAILED; its record and staging are retained. Attempt N+1 is created as
+  above with `evaluation_attempt=N+1` and `previous_evaluation_run_id`, without
+  changing the reservation, then runs inference, staging and publication.
+- `--retry-inference` is rejected for a FINISHED attempt or an existing staged
+  payload. No retry is automatic, and none is permitted once any attempt of the
+  source is FINISHED.
+
+A retry is an intentional exception to once-only inference, using the same
+verified checkpoint, saved configuration, official test data and settings;
+its `attempt` and `previous_evaluation_run_id` disclose it in the results.
+Operation is sequential and single-owner, not concurrent or distributed safe.
+Agents test synthetic inputs, not official test data.
 
 ### Pipeline and local artifacts
 
 [Taskfile.yml](../Taskfile.yml) invokes `moe-experiments` commands rather than
-implementation modules. It uses explicit dependencies and checksum
-`sources`/`generates` over recipe/code/toolchain inputs. Edges establish
-ordering; dependencies may run concurrently. Freshness is not provenance.
+implementation modules. Data stages retain explicit dependencies and their
+applicable checksum freshness. Training and evaluation are exceptions: Task
+always invokes their CLIs, which use the material-input fingerprint, the source
+reservation and MLflow attempt records for freshness. Edges
+establish ordering; dependencies may run concurrently. Freshness is not provenance.
 
 | Stage | Inputs/defaults and behavior |
 | --- | --- |
 | `data:download` / `data:verify` | CONFIG/ROOT; check train/test/meta integrity, not existence alone. Verify never repairs/downloads. |
 | `data:split` | CONFIG; OUTPUT defaults to SPLIT, explicit OUTPUT wins; no images needed. |
-| `train` | CONFIG and DIR or CHECKPOINT; explicit CHECKPOINT wins over DIR/best.ckpt. Depends only on verify/split, never download/evaluate. |
-| `evaluate` | RUN_ID; no train/split/download dependencies. Read-only `--resolve-output` resolves before freshness, without reservation/inference, including after successful evaluation. |
+| `train` | CONFIG, ROOT, SPLIT and TRACKING_DIR; optional NEW_ATTEMPT requests a repeat of a verified success. Depends only on verify/split, never download/evaluate. Produces no local checkpoint output. |
+| `evaluate` | RUN_ID (required), ROOT and TRACKING_DIR; no train/split/download dependencies and no checksum sources or generated outputs. A verified successful evaluation is skipped by the CLI; other reserved states stop for recovery. |
 
 Defaults: ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
-EXPERIMENT=cifar100-comparison, CHECKPOINT_ARTIFACT=best/best.ckpt.
-Evaluation hashes quoted run/artifact/output/tracking identity into a bounded
-label and tracks resolved output; checksum inputs exclude the mutable database.
-Unchanged successful work skips execution, never bypassing output/reservation guards.
-Task paths resolve from repository root; direct CLI paths from caller directory.
-Default Task lists targets; `check` is nonmutating; `test` forwards `--` arguments.
+EXPERIMENT=cifar100-comparison. Training matching, incomplete-attempt
+inspection and explicit repeat behavior follow the
+[fingerprint contract](#fingerprint-inventory-and-canonical-form-schema-version-2);
+evaluation reservation, skipping and recovery follow the final-evaluation
+contract. Recovery commands are not Task targets. Task paths
+resolve from repository root; direct CLI paths from caller directory. Default
+Task lists targets; `check` is nonmutating; `test` forwards `--` arguments.
 
 `tracking:ui` runs foreground on localhost, one worker, SQLite/direct artifacts.
 TRACKING_DIR must be absolute/local, PORT valid; defaults are repository mlflow/,
-port 5000, mlflow.db and artifacts/. Gitignored data/, models/, mlflow/ hold
-dataset/splits, checkpoints and tracking, but are not paths code may invent.
-New paths/formats require approval. Preserve database/artifacts/checkpoints:
-local storage is not an off-machine backup.
+port 5000, mlflow.db and artifacts/. Gitignored data/ and mlflow/ hold the dataset,
+split, tracking store and temporary staging; successful published checkpoints
+live in MLflow, not `models/`. Preserve database/artifacts/checkpoints: local
+storage is not an off-machine backup.
+
+### MLflow-owned storage and recovery
+
+The training, evaluation and Task-freshness lifecycle is implemented. Runs from
+the earlier legacy artifact layout are neither migrated nor supported by the
+current commands. This lifecycle does not implement training resume or authorize
+extending a completed run.
+
+The local SQLite database and local MLflow artifact store form the permanent
+run record. Shared dataset files and the persisted training split remain
+external inputs; their identities are recorded with the run. The resolved
+configuration, provenance, metrics, selected checkpoint, latest full recovery
+checkpoint and final evaluation results belong to MLflow. The database and
+artifact directory must be backed up together; neither staging nor local
+MLflow storage is an off-machine backup.
+
+Training and evaluation use per-run workspaces under the configured tracking
+directory, separate from MLflow's permanent artifacts; run IDs avoid collisions.
+No permanent checkpoint or evaluation JSON files are required in `models/`.
+Temporary artifact downloads for evaluation may be removed after use.
+After publication and run status are verified, successful-run staging is
+removed. Staging for incomplete, interrupted or failed training and evaluation
+runs is retained indefinitely until the owner explicitly decides to discard it.
+Never silently delete existing run data or treat a surviving checkpoint as proof
+of success.
+
+At each completed training epoch, after validation, staging preserves two
+distinct roles:
+
+- **Best:** the full checkpoint selected by maximum validation accuracy,
+  retaining the earliest epoch on ties. This remains the evaluation checkpoint.
+- **Latest:** a full recovery checkpoint at the most recent committed epoch
+  boundary, even when that epoch is not the best. This is future resume input,
+  not a substitute for best-validation selection.
+
+The recovery record must identify the run, epoch, update, checkpoint integrity,
+configuration, exact split and other material inputs. Preserve model, optimizer,
+scheduler, callback and relevant soft temperature state, plus the random,
+loader and augmentation state needed to continue from that boundary. Record
+sufficient toolchain and environment provenance to assess compatibility. The
+checkpoint and its recovery record must be mutually consistent. A valid recovery
+boundary consists of the committed Latest and its bound Best checkpoint and
+selection history, as defined below. Interrupted writes must preserve the
+previous valid boundary, even if the independent Best record advances first.
+Do not claim exact replay on unsupported or nondeterministic backends.
+
+After training completes, **both** best and latest full checkpoints and required
+selection/recovery metadata are published as MLflow artifacts. Their integrity
+is verified against the staged files before recording successful completion and
+before deleting staging. If training, publication or status recording fails,
+retain the working files and surface the failure. A crash can leave a running
+or partially published run; inspection or recovery must not invent successful
+completion. Recovery may retry publication of a provably completed run without
+retraining; it must not automatically resume training or promote an incomplete
+run to successful. Repeating cleanup after a crash must not damage artifacts.
+
+Evaluation requires a successful source and its selected best weights. A
+source-level reservation and linked record identify each evaluation attempt.
+A completed results payload is staged before publication; metrics and
+`evaluation/results.json` are stored in the evaluation run. No permanent local
+JSON is required. If publication fails after a complete payload is safely staged,
+recovery publishes that payload without inference. If inference fails or is
+interrupted and no complete payload survives, an explicit recovery command may
+retry the full test evaluation. Do not retry automatically. This is an
+intentional exception to once-only inference, not permission to repeat a
+successfully completed evaluation or tune on test results.
+
+Each retry uses the same verified source checkpoint, configuration, official
+test data and evaluation settings. Retain the reservation and all prior attempt
+records; link each retry to its source and preceding attempts rather than erasing
+failures. A crash may leave an attempt apparently running; inspect it before
+starting another, under the existing sequential single-owner policy. Publish a
+complete result only after the full test set has been evaluated. Preserve source
+artifacts, metrics and status; record the retry and disclose it in reporting.
+
+Task always invokes training; MLflow uses a versioned fingerprint of all material
+training inputs: resolved numerical configuration, exact ordered split, dataset
+identity, the clean repository's Git tree identity, toolchain and runtime
+environment. Reject staged, unstaged or non-ignored untracked changes rather
+than fingerprinting an uncommitted worktree. Do not make directory locations or
+timestamps stand in for content. Store the fingerprint and its input identities
+in MLflow. The inventory and canonical form below give unchanged inputs a stable
+identity, so material changes cannot silently reuse a prior run. The fingerprint
+identifies a logical job, distinct from an MLflow attempt ID; it does not promise
+identical numerical results.
+
+Within the selected tracking store and experiment, an unchanged invocation with
+a successful matching job checks its required artifacts and skips training. A
+missing or invalid artifact is an error, not permission to retrain. With no
+successful match, an incomplete, failed or interrupted matching job stops for
+inspection rather than starting automatically. A new fingerprint starts a new
+job; intentionally repeating identical inputs requires an explicit new-attempt
+action. If several successful attempts share a fingerprint, select the one
+with the greatest MLflow `end_time`, breaking ties by the lexicographically
+greatest run ID. Never use `--force` or Task freshness to bypass recovery or the
+source-level evaluation reservation and successful-result guard.
+
+Verify storage with small real local checkpoint/MLflow lifecycles:
+best versus latest selection, epoch-boundary state, failed and interrupted
+retention, crash-safe replacement, byte-identical publication, incomplete
+publication recovery, fingerprint changes and unchanged-job skipping, missing
+artifacts, explicit repeated attempts, evaluation publication without repeated
+inference, and explicit full-test retry after an incomplete evaluation. Tests use
+synthetic inputs; no official test evaluation or full run is needed. Any new
+boundary double or numerical replay criterion requires its own Plan approval.
+Resume execution and its cross-attempt history follow the separate future
+contract below.
+
+The training interface is `moe-experiments train --tracking-dir PATH` with
+optional `--new-attempt`; Task passes its `TRACKING_DIR` and optional
+`NEW_ATTEMPT` variable. An in-repository `--tracking-dir` must be gitignored
+(otherwise training rejects it before creating `mlflow.db` or `artifacts/`,
+preventing the store from dirtying the clean-worktree check); external
+directories are always allowed. `moe-experiments recover publish` remains the explicit
+training-publication recovery command. `moe-experiments recover evaluation`
+is the evaluation publication-recovery and explicit-retry command specified in
+the final-evaluation contract.
+
+#### Fingerprint inventory and canonical form (schema version 2)
+
+The fingerprint is the lowercase SHA-256 hex digest of the canonical encoding
+of one JSON object with exactly these keys:
+
+| Key | Content |
+| --- | --- |
+| `schema_version` | Integer `2`. Any change to the inventory or canonical form increments it; digests of different versions never match. |
+| `config` | Validated `ExperimentConfig` as `model_dump(mode="json")` without `name`, which is a label, not an input. Includes seed, model, data, optimization and runtime settings. |
+| `split` | `split_seed`, `train_indices` and `val_indices` of the validated `DataSplit` in persisted order. File path, formatting and timestamps do not participate. |
+| `dataset` | SHA-256 hex digest of the bytes of `cifar-100-python/train`, `test` and `meta` under the data root, keyed by those relative names. |
+| `code` | Full Git tree object ID from `git rev-parse HEAD^{tree}` for the explicit repository. Before fingerprinting, require a clean worktree: `git -C <repository> status --porcelain --untracked-files=all` must return no output. Staged, unstaged or untracked non-ignored changes fail explicitly; Git errors propagate. The tree ID covers every tracked repository file, including source, tests, documentation and recipes. |
+| `environment` | Flat JSON object with direct keys `python` (`platform.python_version()`), `python_implementation`, `system` and `machine` from `platform`; `jaxtyping`, `lightning`, `loguru`, `mlflow`, `pydantic`, `pyyaml`, `torch`, `torchmetrics`, `torchvision` and `typer` are direct keys mapped to their installed versions. |
+
+Canonical encoding: UTF-8 JSON with object keys sorted at every depth,
+separators `,` and `:` without whitespace, `ensure_ascii=False` and
+`allow_nan=False`. Lists keep their order; booleans and integers are never
+converted to floats; floats use Python's shortest round-trip representation,
+because the validated configuration already normalizes numeric types. Dataset
+files are hashed as raw bytes; the code input is the Git tree object ID.
+
+These are not inputs: `config.name`, paths, timestamps, host names, Git commit
+metadata and the dirty flag (still recorded as provenance; the worktree must be
+clean), tracking store and experiment names (they scope matching), and MLflow
+IDs. The tree includes all tracked files, so changes to tests, documentation or
+recipe files change the fingerprint. Ignored files such as `__pycache__` are
+not in the tree; non-ignored untracked files instead fail the clean-worktree
+check.
+
+Each training attempt stores the run tags `fingerprint` (the digest) and
+`fingerprint_schema_version`, and the complete payload as the artifact
+`fingerprint/inputs.json`, so a mismatch can be attributed to a specific input.
+Matching compares the `fingerprint` tag within the selected experiment only;
+run ID and name do not participate.
+
+#### Run staging and recovery records
+
+The staging workspace for a training attempt is
+`<tracking directory>/staging/<run_id>/`, where the tracking directory is the
+one holding `mlflow.db` and `artifacts/`. An evaluation attempt uses its own
+evaluation run ID beneath the same `staging/` directory.
+
+| Path | Role |
+| --- | --- |
+| `fingerprint.json` | Full fingerprint payload and digest, written before training starts. |
+| `checkpoints/best-<epoch>.ckpt`, `checkpoints/latest-<epoch>.ckpt` | Full checkpoints; `<epoch>` is the zero-padded zero-based epoch index. |
+| `best.json`, `latest.json` | Recovery records, each naming its current checkpoint. Replacing a record commits that role; durable replacement of `latest.json` commits the recoverable epoch boundary, including its bound Best. |
+| `completion.json` | Written once, after all configured epochs are committed and Best agrees with Latest's bound Best, before publication starts. Publication recovery requires it; it does not prove publication. |
+
+Both recovery records are JSON with `schema_version` (`1`), `role` (`best` or
+`latest`), `run_id`, `fingerprint`, `epoch` (the completed epoch's zero-based
+index), `global_step` (completed optimizer updates), `val_accuracy`,
+`checkpoint` (path relative to the staging directory), `checkpoint_sha256` and
+`checkpoint_bytes`. Configuration, exact split and environment are identified
+through `fingerprint` and `fingerprint.json`. A record's `run_id` identifies its
+owning attempt, not necessarily the attempt that produced its checkpoint bytes;
+inherited Best checkpoint origin is preserved separately as lineage metadata.
+
+Before creating a staging workspace, the staging lifecycle recomputes the
+SHA-256 digest of the entire fingerprint payload using the schema-v2 canonical
+JSON encoding and rejects a mismatch with the supplied digest. This verifies
+digest/payload consistency, not the payload's correspondence to material
+experiment inputs.
+
+Before committing recovery records, staging validates the effective
+Trainer settings against the corresponding values in `fingerprint.json`'s
+configuration: device, precision, logging cadence, epoch budget, train and
+validation batch limits, gradient accumulation and clipping threshold. It also
+requires the fixed norm-clipping policy, a single supported CPU, MPS or CUDA
+device, per-epoch validation and an update-indexed scheduler boundary. Every
+listed configuration field must be present and have its schema-valid type and
+domain; only the train and validation batch limits may be null. A missing limit
+is not equivalent to explicit null. A null batch limit maps to Lightning's
+full-loader setting (`1.0`); an integer cap (including `1`) remains a batch
+count and must not be treated as the float fraction `1.0`. Reject missing,
+invalid or mismatched settings rather than storing a recovery record under a
+fingerprint that does not identify the effective Trainer.
+
+This is a partial consistency check, not full fingerprint verification. It does
+not establish that the model, optimizer parameters, data module, persisted split,
+dataset bytes, repository tree or runtime environment match the fingerprint.
+The training entry point computes the fingerprint and constructs the model, data
+module and Trainer from the same validated configuration; it establishes the
+persisted split, dataset bytes, repository tree and runtime environment before
+creating the attempt. The staging validator remains a defensive check of the
+Trainer settings listed above, not a substitute for that input binding.
+
+Only `latest.json` additionally contains `best`: a complete, immutable snapshot
+of the Best recovery record applicable at Latest's boundary, including its
+checkpoint path, digest, size, epoch, update and score. It is not a reference to
+the mutable `best.json` file. The snapshot has role `best`, the same `run_id`
+and `fingerprint` as Latest, and an epoch no later than Latest's epoch.
+
+The latest full checkpoint's callback state preserves the ordered logical
+validation-history prefix through its epoch, with `epoch`, `global_step` and
+`val_accuracy` for each point, and the corresponding best-selection state.
+Require one point per completed epoch, increasing epochs and update counts,
+and agreement with Latest's epoch, update and score. Its earliest maximum must
+match the bound Best record's epoch, update and score. The latest checkpoint's
+digest protects this history alongside the model and recovery state. Future
+resume reconstructs the cross-attempt prefix under the separate contract below;
+metrics from work beyond a committed boundary remain historical, not eligible
+selection points.
+
+For each role, write the new checkpoint under its unique name and flush it to
+disk; verify its digest; write the new record to a temporary file in the same
+directory, flush it and atomically replace the old record. At an improving
+epoch, commit Best first but retain its superseded checkpoint. Then write and
+verify Latest with the updated history and best-selection state, and durably
+replace `latest.json` with its exact Best snapshot. Without an improvement,
+Latest binds the unchanged Best record. Only after Latest is durably committed
+may superseded checkpoints no longer needed by the committed boundary be
+removed; never remove a checkpoint named by Latest or its bound Best.
+
+A crash before Latest commits leaves the previous Latest record, its full
+checkpoint and its bound Best checkpoint valid. Recovery uses that bound Best
+even if `best.json` is ahead; the ahead Best does not make its epoch committed
+or eligible for the recovered trajectory. A checkpoint file named by neither
+a committed role record nor Latest's embedded Best record is never evidence
+of a committed point.
+
+`completion.json` holds `schema_version`, `run_id`, `fingerprint`, the configured
+epoch count, the selected best epoch and both checkpoint digests. Before writing
+it, verify that every configured epoch is committed and `best.json` agrees with
+Latest's bound Best snapshot. Completion uses those verified checkpoint
+identities and does not establish successful publication.
+
+#### Standalone training publication and recovery (S12.4 contract)
+
+Training binds the material inputs and integrates this publication lifecycle.
+Evaluation uses its own publication and recovery protocol. Training and
+evaluation runs from the earlier artifact layout are neither migrated nor
+supported by the current commands.
+
+`DeferredPublicationMLFlowLogger(*, tracking_directory: Path,
+run_id: str)` attaches to an existing training run in the directory's local
+`mlflow.db`, logs synchronously, and disables native checkpoint upload. It
+records `storage_protocol=staged-v1` and `publication_state=pending`. Lightning's
+successful logger finalization does not terminate this run; fit failures remain
+FAILED and fit interruptions KILLED.
+
+`record_training_completion(*, trainer: Trainer, tracking_directory: Path,
+run_id: str) -> None` is called sequentially only after `Trainer.fit` returns
+successfully. It requires the finished fitting Trainer, the matching deferred
+logger and staging callback, and the configured epoch and update budget. A shared
+validator verifies staging before marker creation and again during unfinished-run
+publication or recovery:
+
+- Check record schemas, roles, run IDs and fingerprint, safe staging-relative
+  checkpoint paths, checkpoint sizes and SHA-256 digests, and canonical
+  fingerprint payload/digest consistency.
+- Read the Latest checkpoint's callback state and require one ordered validation
+  point per configured epoch, increasing updates, and agreement between its
+  final point and Latest's epoch, update and score. Its selection must be the
+  earliest maximum; its stored Best, Latest's embedded Best and `best.json`
+  must agree. Check the Best and Latest checkpoint boundary fields and full
+  checkpoint state against their records.
+- For an existing completion marker, verify its identities against the validated
+  records. For marker creation, check the live Trainer's completed epoch and
+  update counts as well. Do not infer completion from a checkpoint alone.
+
+The marker is durably created once before publication, without overwriting an
+existing marker. Its exact fields are `schema_version=1`, `run_id`,
+`fingerprint`, `epochs`, `best_epoch`, `best_checkpoint_sha256` and
+`latest_checkpoint_sha256`. A crash after fit returns but before the marker is
+committed leaves no automatic publication recovery, even when the last epoch
+was committed. Retain staging for owner inspection. This proof assumes a
+trusted local owner and sequential operation; it does not verify the actual
+model, data, split, dataset, repository or environment against the fingerprint.
+
+`publish_training(*, tracking_directory: Path, run_id: str) -> None` publishes
+only a validated completed attempt. The caller must prevent concurrent writers.
+`moe-experiments recover publish --tracking-dir PATH --run-id ID
+--confirm-not-running` calls `recover_publish(*, tracking_directory: Path,
+run_id: str, confirm_not_running: bool) -> None`. Confirmation is required for
+every recovery; it records the owner's inspection, not a process-liveness
+guarantee. Recovery never creates a completion marker, trains, resumes or
+performs inference. Reject missing stores, invalid run IDs, evaluation or legacy
+runs and unsupported artifact locations without creating a new store or run.
+
+The required artifact paths, relative to the run's artifact root, are:
+
+| Artifact path | Content |
+| --- | --- |
+| `config/resolved.json` | Previously logged complete resolved configuration. |
+| `fingerprint/inputs.json` | Canonically encoded complete fingerprint payload. |
+| `checkpoints/best-<epoch>.ckpt`, `checkpoints/latest-<epoch>.ckpt` | Original staged full checkpoint bytes, with their staged names. |
+| `recovery/best.json`, `recovery/latest.json`, `recovery/completion.json` | Original staged records and completion marker. Their checkpoint paths are relative to the run artifact root. |
+| `publication/manifest.json` | Schema-version-1 manifest with `run_id` and a `files` mapping from each other required artifact path to its `sha256` and byte count `bytes`. |
+
+Before success, validate the previously logged configuration against the
+fingerprint configuration except for its excluded `name`, and require the
+`git_commit` and `git_dirty` provenance tags. Their presence is not proof of
+material identity. Require one train and validation loss/accuracy record per
+epoch and the per-layer/expert train and validation routing and conditional
+auxiliary metric names required by the configured model. Validation-accuracy
+records must agree with the checkpoint history. These checks do not impose new
+numerical thresholds or establish metric correctness. LR remains logged at the
+configured cadence without a fixed publication-time sample count.
+
+Publish and reconcile individual files using the local MLflow artifact API.
+For unfinished runs, read existing files, skip matching bytes, and replace
+missing or mismatched files from validated staging. Read back the entire
+required artifact set and verify sizes and digests before setting
+`publication_state=verified`; record the fingerprint and schema-version tags
+and the manifest digest as `publication_manifest_sha256`. The tag is not
+successful completion: only after verification may the publisher set FINISHED,
+then reread and confirm the status before cleanup.
+
+For RUNNING, FAILED or KILLED runs, recovery requires an intact valid completion
+marker and repeats validation and artifact verification, even if a verified tag
+already exists. A FINISHED staged-v1 run is eligible only for read-only
+verification of the published manifest, its tag digest and required artifacts,
+followed by cleanup. It does not need an intact staging marker and must never
+republish or overwrite artifacts. Missing or invalid protocol, tag, manifest or
+artifacts is an error, not permission to repair a FINISHED run. Cleanup may be
+repeated when staging is partially or entirely absent.
+
+An ordinary publication error is recorded as FAILED best-effort; a post-fit
+KeyboardInterrupt is recorded as KILLED best-effort. Preserve an earlier FAILED
+or KILLED status on a failed recovery. If a termination request may have
+succeeded despite an error, reread status before any failure update; if status
+cannot be established, leave it unchanged. Never downgrade a confirmed FINISHED
+run. Surface the original error and retain staging before successful status;
+cleanup failures after success can leave only part of staging. These checks and
+local filesystem operations do not prove physical power-loss durability.
 
 ## Verification requirements
 
@@ -898,7 +1352,9 @@ not a prescribed test count, arrangement or coverage percentage:
   loss reduction and high accuracy within a justified bounded budget.
 - Lifecycle: best-validation selection/reload, config/provenance,
   tracking failure/interrupt handling and preservation of existing outputs.
-- Evaluation: saved config/selected weights, every example and once-only testing.
+- Evaluation: saved config/selected weights, every example, once-only testing,
+  publication recovery without inference and explicit retry only after an
+  incomplete attempt.
 - Recipes: shared settings, architecture and parameter-budget relationships.
 
 Use synthetic/temporary inputs and real checkpoint/tracking integration.
@@ -949,116 +1405,15 @@ was exercised; the optional additional family smoke was skipped.
 
 ## Future comparison and open decisions
 
-These requirements remain approved but are not claims of implemented behavior.
-
-### Future MLflow-owned storage and recovery
-
-This contract describes a future replacement for the current training,
-tracking, evaluation and Task output rules above; those rules remain in force
-until this contract is implemented. No compatibility or migration of existing
-runs is required. Implementing this storage contract does not itself enable
-training resume or authorize extending a completed run.
-
-Use the existing local SQLite database and local MLflow artifact store as the
-permanent run record. Keep shared dataset files and the persisted training
-split as external inputs; record their identities with the run. The resolved
-configuration, provenance, metrics, selected checkpoint, latest full recovery
-checkpoint and final evaluation results belong to MLflow. The database and
-artifact directory must be backed up together; neither staging nor local
-MLflow storage is an off-machine backup.
-
-Create a persistent per-run workspace under the configured tracking directory,
-separate from MLflow's permanent artifacts. Use run IDs to avoid collisions.
-Do not require permanent checkpoint or evaluation JSON files in `models/`.
-Temporary artifact downloads for evaluation may be removed after use. Once
-publication and run status are verified, remove successful-run staging. Retain
-staging for incomplete, interrupted or failed training and evaluation runs
-indefinitely until the owner explicitly decides to discard it. Never silently
-delete existing run data or treat a surviving checkpoint as proof of success.
-
-At each completed training epoch, after validation, preserve two distinct roles:
-
-- **Best:** the full checkpoint selected by maximum validation accuracy,
-  retaining the earliest epoch on ties. This remains the evaluation checkpoint.
-- **Latest:** a full recovery checkpoint at the most recent committed epoch
-  boundary, even when that epoch is not the best. This is future resume input,
-  not a substitute for best-validation selection.
-
-The recovery record must identify the run, epoch, update, checkpoint integrity,
-configuration, exact split and other material inputs. Preserve model, optimizer,
-scheduler, callback and relevant soft temperature state, plus the random,
-loader and augmentation state needed to continue from that boundary. Record
-sufficient toolchain and environment provenance to assess compatibility. The
-checkpoint and its recovery record must be mutually consistent; interrupted
-writes must leave a previously committed valid recovery point intact. Do not
-claim exact replay on unsupported or nondeterministic backends.
-
-After training completes, publish **both** best and latest full checkpoints
-and required selection/recovery metadata as MLflow artifacts. Verify artifact
-integrity against the staged files before recording successful completion and
-before deleting staging. If training, publication or status recording fails,
-retain the working files and surface the failure. A crash can leave a running
-or partially published run; inspection or recovery must not invent successful
-completion. Recovery may retry publication of a provably completed run without
-retraining; it must not automatically resume training or promote an incomplete
-run to successful. Repeating cleanup after a crash must not damage artifacts.
-
-Evaluation continues to require a successful source and its selected best
-weights. Maintain a source-level reservation and a linked record for each
-evaluation attempt. Stage a completed results payload before publication; store
-metrics and `evaluation/results.json` in the evaluation run. No permanent local
-JSON is required. If publication fails after a complete payload is safely staged,
-recovery publishes that payload without inference. If inference fails or is
-interrupted and no complete payload survives, an explicit recovery command may
-retry the full test evaluation. Do not retry automatically. This is an
-intentional exception to the current once-only inference rule, not permission to
-repeat a successfully completed evaluation or tune on test results.
-
-Each retry uses the same verified source checkpoint, configuration, official
-test data and evaluation settings. Retain the reservation and all prior attempt
-records; link each retry to its source and preceding attempts rather than erasing
-failures. A crash may leave an attempt apparently running; inspect it before
-starting another, under the existing sequential single-owner policy. Publish a
-complete result only after the full test set has been evaluated. Preserve source
-artifacts, metrics and status; record the retry and disclose it in reporting.
-
-Replace local-output-based Task freshness with a versioned fingerprint of all
-material training inputs: resolved numerical configuration, exact ordered split,
-dataset identity, relevant source and orchestration code, toolchain and runtime
-environment. Include actual relevant working-tree content, not only the Git
-commit or dirty flag; do not make directory locations or timestamps stand in
-for content. Store the fingerprint and its input identities in MLflow. Specify
-canonicalization and the exact input inventory before implementation so that
-unchanged inputs have a stable identity and material changes cannot silently
-reuse a prior run. The fingerprint identifies a logical job, distinct from an
-MLflow attempt ID; it does not promise identical numerical results.
-
-Within the selected tracking store and experiment, an unchanged invocation with
-a successful matching job checks its required artifacts and skips training. A
-missing or invalid artifact is an error, not permission to retrain. With no
-successful match, an incomplete, failed or interrupted matching job stops for
-inspection rather than starting automatically. A new fingerprint starts a new
-job; intentionally repeating identical inputs requires an explicit new-attempt
-action. Define deterministic selection if several successful attempts share a
-fingerprint. Never use `--force` or Task freshness to bypass recovery or the
-source-level evaluation reservation and successful-result guard.
-
-Implementation must verify with small real local checkpoint/MLflow lifecycles:
-best versus latest selection, epoch-boundary state, failed and interrupted
-retention, crash-safe replacement, byte-identical publication, incomplete
-publication recovery, fingerprint changes and unchanged-job skipping, missing
-artifacts, explicit repeated attempts, evaluation publication without repeated
-inference, and explicit full-test retry after an incomplete evaluation. Tests use
-synthetic inputs; no official test evaluation or full run is needed. Any new
-boundary double or numerical replay criterion requires its own Plan approval.
-Resume execution and its cross-attempt history follow the separate future
-contract below.
+These future requirements remain approved; their implementation status is
+stated separately from the active contracts above.
 
 ### Future interrupted-training resume
 
-This contract depends on the future MLflow-owned storage and recovery contract;
-neither is implemented yet. It applies to an interrupted or failed training
-attempt continuing toward its **original** configured epoch and update budget.
+This contract depends on the MLflow-owned storage and recovery lifecycle
+implemented for training in S12.5. Resume itself is not implemented. It applies
+to an interrupted or failed training attempt continuing toward its **original**
+configured epoch and update budget.
 It does not extend a successfully completed run, change its schedule, perform
 fine-tuning or authorize model selection using test results. A failure after
 training completed but before successful publication uses publication recovery,
@@ -1077,10 +1432,12 @@ recovery point cannot be resumed; starting fresh is a separate explicit action.
 
 Before creating a new attempt or modifying retained files, validate the recovery
 record, checkpoint integrity and original material-input fingerprint against the
-resolved saved configuration, exact ordered split, dataset identity, relevant
-code and toolchain/runtime environment. Paths may differ if the validated inputs
-are identical. Reject mismatches and unsupported restoration explicitly; no
-`--force`, current recipe override or silent fallback changes the experiment.
+resolved saved configuration, exact ordered split, dataset identity, the
+schema-version-2 full-repository Git tree identity and clean-worktree
+requirement, and toolchain/runtime environment. Paths may differ if the
+validated inputs are identical. Reject mismatches and unsupported restoration
+explicitly; no `--force`, current recipe override or silent fallback changes
+the experiment.
 The original persisted split remains an external required input. The resume
 interface must identify the source run and provide the paths needed to verify
 that data, tracking and repository inputs match; exact options are decided before
@@ -1089,12 +1446,23 @@ implementation.
 Create a new MLflow training attempt linked to its immediate predecessor and
 logical job. Preserve the predecessor's status, metrics, artifacts and retained
 staging; never erase failed work or turn the predecessor into a successful run.
-Use a separate new staging workspace, with the verified recovery state and the
-best-selection state from the committed boundary. Preserve earlier attempt
-lineage across multiple interruptions. A new failure retains the new staging
-indefinitely; a successful attempt follows the storage contract's verified
-publication and cleanup rules. The owner alone decides whether to discard each
-incomplete attempt's retained staging.
+Use a separate new staging workspace, with the verified recovery state and
+best-selection history established from the predecessor's committed Latest and
+its bound Best, not an ahead `best.json`. Copy that selected Best checkpoint
+without changing its bytes into the new workspace and create an attempt-local
+Best recovery record. Only its owning `run_id` and staging-relative checkpoint
+path change; preserve the selected epoch, update, score, fingerprint, digest and
+size. New Latest records bind this attempt-local Best record, so both records
+belong to the new attempt even when its selected checkpoint originated earlier.
+
+Preserve the predecessor run ID and complete source Best recovery record as
+immutable lineage metadata; do not rewrite the copied checkpoint's original
+provenance or modify the predecessor's records. Retain earlier attempt lineage
+across multiple interruptions. Exact lineage serialization is decided before
+resume implementation. A new failure retains the new staging indefinitely; a
+successful attempt follows the storage contract's verified publication and
+cleanup rules. The owner alone decides whether to discard each incomplete
+attempt's retained staging.
 
 Restore the full epoch-boundary state: model parameters and buffers, optimizer,
 learning-rate scheduler, progress and callback state, and soft-routing
@@ -1118,7 +1486,7 @@ lineage/history evidence to validate the selection without relying on failed
 staging that the owner might later discard. Do not mark the continuation
 successful unless its original budget and complete selection history are
 verified. Final evaluation uses the successful continuation's selected best
-weights and the future evaluation reservation/retry rules above.
+weights and the evaluation reservation/retry rules above.
 
 Same-stack replay must be verified for supported deterministic configurations:
 compare uninterrupted training with an interrupted epoch-boundary continuation,
@@ -1144,7 +1512,7 @@ evaluate official test data as verification.
 The reference's attention scaling, second FFN GELU and token initialization
 remain deferred to separately approved one-factor ablations.
 No additional S8.7 smoke verification or S8.8 launch/reporting update is planned;
-existing launch instructions apply with AA recipes and distinct outputs.
+existing launch instructions apply with AA recipes and distinct MLflow runs.
 Report protocol, capacity and budget differences; do not attribute improvement
 to an individual change without a controlled comparison.
 
@@ -1186,8 +1554,9 @@ recipe with explicit parameter selection rather than a new name alone.
   split seed 42 and other settings. Any owner-selected device change applies
   consistently to all recipes before launching. No CLI seed/device overrides,
   automatic recipe discovery, recipe generator or multi-run scheduler.
-  Supply each recipe and distinct checkpoint/result paths explicitly, sharing
-  prepared data, persisted split and tracking store. Preserve experiment recipes.
+  Supply each recipe explicitly, sharing prepared data, persisted split and the
+  tracking store. Evaluate each training run by ID using its MLflow artifacts.
+  Preserve experiment recipes.
 - Select each run's best-validation checkpoint and evaluate it once on the
   official test set; ordinary training never invokes this.
   Preserve resolved config, git provenance, classification and per-layer routing

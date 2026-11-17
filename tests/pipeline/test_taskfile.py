@@ -2,6 +2,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from moe_experiments.training.tracking import sqlite_tracking_uri
+
 ROOT: Path = Path(__file__).resolve().parents[2]
 TASKFILE: Path = ROOT / "Taskfile.yml"
 
@@ -48,12 +50,31 @@ def test_tracking_uses_explicit_local_storage(tmp_path: Path) -> None:
         ],
         directory=tmp_path,
     )
-    assert f"sqlite:///{storage}/mlflow.db" in output
+    expected_backend_arg = (
+        "--backend-store-uri "
+        '"$(uv run python -c '
+        "'import sys; from pathlib import Path; "
+        "from moe_experiments.training.tracking import sqlite_tracking_uri; "
+        "print(sqlite_tracking_uri("
+        'database_path=Path(sys.argv[1]) / "mlflow.db"))\' '
+        f'"{storage}")"'
+    )
+    assert expected_backend_arg in output
     assert f"{storage}/artifacts" in output
     assert "--no-serve-artifacts" in output
     assert "--host 127.0.0.1" in output
     assert '--port "5123"' in output
     assert not storage.exists()
+
+    reserved = tmp_path / "tracking with spaces?query#fragment"
+    expected_uri = (
+        f"sqlite:///{tmp_path.as_posix()}"
+        "/tracking%20with%20spaces%3Fquery%23fragment/mlflow.db"
+    )
+    assert (
+        sqlite_tracking_uri(database_path=reserved / "mlflow.db")
+        == expected_uri
+    )
 
 
 def test_test_target_forwards_pytest_arguments(tmp_path: Path) -> None:
