@@ -41,7 +41,7 @@ optim:
     weight_decay: 0.05
     betas: [0.9, 0.999]
     eps: 0.00000001
-  epochs: 200
+  epochs: 500
   warmup_epochs: 10
   min_lr: 0.000001
   gradient_clip_val: 1.0
