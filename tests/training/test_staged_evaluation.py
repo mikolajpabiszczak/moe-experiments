@@ -801,3 +801,35 @@ def test_failed_publication_recovers_staged_results_without_inference(
         succeed(arguments=source.evaluate_arguments(), device=device)
     assert not forwards
     assert len(source.attempts()) == 1
+
+
+def test_deleted_retry_attempt_blocks_further_evaluation(
+    source: Source, device: torch.device
+) -> None:
+    # Regression: soft-deleting a successful retry must not hide it from
+    # attempt-history checks and allow re-evaluating the test set.
+    def interrupt() -> None:
+        raise RuntimeError("injected inference failure")
+
+    with head_forward_hook(action=interrupt):
+        fail(arguments=source.evaluate_arguments(), device=device)
+    (first,) = source.attempts()
+    first_id = first.info.run_id
+
+    succeed(
+        arguments=source.recover_arguments(attempt=first_id, retry=True),
+        device=device,
+    )
+    _, second = source.attempts()
+    second_id = second.info.run_id
+    source.client.delete_run(run_id=second_id)
+
+    with head_forward_hook(action=None) as forwards:
+        error = fail(
+            arguments=source.recover_arguments(attempt=first_id, retry=True),
+            device=device,
+        )
+
+    assert not forwards
+    assert isinstance(error, ValueError)
+    assert "deleted" in str(object=error).lower()
