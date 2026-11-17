@@ -11,7 +11,6 @@ from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.config.loader import load_config
 from moe_experiments.data.datamodule import CIFAR100DataModule
-from moe_experiments.data.split import load_split
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
@@ -141,8 +140,8 @@ def train(
         train_drop_last=data.train_drop_last,
     )
     data_module.prepare_data()
-    persisted_split = load_split(path=split_path)
     data_module.setup(stage="fit")
+    persisted_split = data_module.persisted_split
     fingerprint = compute_fingerprint(
         config=experiment,
         split=persisted_split,

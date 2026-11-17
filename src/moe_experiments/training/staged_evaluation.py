@@ -19,7 +19,7 @@ from lightning.pytorch import (
     seed_everything,
 )
 from loguru import logger
-from mlflow.entities import Run
+from mlflow.entities import Run, ViewType
 from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from torch import Tensor
@@ -142,14 +142,28 @@ def _prepare_inference(
 
 
 def _tagged_attempts(*, client: MlflowClient, source: Run) -> list[Run]:
-    return client.search_runs(
-        experiment_ids=[source.info.experiment_id],
-        filter_string=f"tags.source_run_id = '{source.info.run_id}'",
-    )
+    attempts: list[Run] = []
+    page_token: str | None = None
+    while True:
+        page = client.search_runs(
+            experiment_ids=[source.info.experiment_id],
+            filter_string=f"tags.source_run_id = '{source.info.run_id}'",
+            run_view_type=ViewType.ALL,
+            page_token=page_token,
+        )
+        attempts.extend(page)
+        page_token = page.token
+        if page_token is None:
+            return attempts
 
 
 def _attempts(*, client: MlflowClient, source: Run) -> list[Run]:
     runs = _tagged_attempts(client=client, source=source)
+    if any(run.info.lifecycle_stage != "active" for run in runs):
+        raise ValueError(
+            "Evaluation attempts include deleted runs; "
+            "inspect them before proceeding"
+        )
     attempts = sorted(
         runs, key=lambda run: int(run.data.tags["evaluation_attempt"])
     )

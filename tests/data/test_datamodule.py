@@ -529,6 +529,26 @@ def test_autoaugment_changes_training_but_not_validation_or_test(
         )
 
 
+def test_persisted_split_reuses_single_loaded_snapshot(
+    make_module: Callable[..., CIFAR100DataModule],
+) -> None:
+    module = make_module(
+        data=DataConfig(
+            train_size=4,
+            val_size=49996,
+            batch_size=2,
+            crop_padding=0,
+            horizontal_flip_prob=0.0,
+        )
+    )
+    module.setup(stage="fit")
+    assert module.split_path is not None
+    module.split_path.unlink()
+    snapshot = module.persisted_split
+    assert len(snapshot.train_indices) == 4
+    assert len(snapshot.val_indices) == 49996
+
+
 def test_configured_loader_controls_are_used(
     make_module: Callable[..., CIFAR100DataModule],
 ) -> None:

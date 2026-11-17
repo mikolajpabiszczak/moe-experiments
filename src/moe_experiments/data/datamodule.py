@@ -174,6 +174,20 @@ class CIFAR100DataModule(LightningDataModule):
             self._split = split
         return self._split
 
+    @property
+    def persisted_split(self) -> DataSplit:
+        """Return the validated train/validation split, loading once if needed.
+
+        Returns:
+            Validated train and validation indices with their split seed.
+
+        Raises:
+            ValueError: If no split path was configured or the split does not
+                match the configured seed and partition sizes.
+            OSError: If the split file cannot be read.
+        """
+        return self._load_split()
+
     def _load_dataset(
         self, *, train: bool, transform: v2.Compose
     ) -> Dataset[_Sample]:
