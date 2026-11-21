@@ -1,10 +1,6 @@
 import hashlib
-import json
 import math
-import os
 import random
-import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Literal, TypedDict, override
 
@@ -16,6 +12,14 @@ from pydantic import ValidationError
 
 from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
+from moe_experiments.training._checkpoint_format import (
+    EPOCH_BOUNDARY_STATE_KEY,
+)
+from moe_experiments.training._durable_files import (
+    sync_directory,
+    sync_file,
+    write_json,
+)
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     _canonical_json_bytes,
@@ -43,46 +47,6 @@ class _Record(TypedDict):
 
 class _LatestRecord(_Record):
     best: _Record
-
-
-def _sync_file_descriptor(*, descriptor: int) -> None:
-    if sys.platform == "darwin":
-        import fcntl
-
-        # macOS fsync alone does not request the stronger drive-cache flush.
-        fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
-    else:
-        os.fsync(fd=descriptor)
-
-
-def _sync_file(*, path: Path) -> None:
-    with path.open(mode="rb") as stream:
-        _sync_file_descriptor(descriptor=stream.fileno())
-
-
-def _sync_directory(*, path: Path) -> None:
-    descriptor = os.open(path=path, flags=os.O_RDONLY)
-    try:
-        os.fsync(fd=descriptor)
-    finally:
-        os.close(fd=descriptor)
-
-
-def _write_json(*, path: Path, value: object) -> None:
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as stream:
-        temporary = Path(stream.name)
-        json.dump(obj=value, fp=stream, sort_keys=True, allow_nan=False)
-        stream.flush()
-        _sync_file_descriptor(descriptor=stream.fileno())
-    os.replace(src=temporary, dst=path)
-    _sync_directory(path=path.parent)
 
 
 def _file_identity(*, path: Path) -> tuple[str, int]:
@@ -157,12 +121,12 @@ class EpochBoundaryCheckpoint(Checkpoint):
         self._validate_trainer(trainer=trainer)
         staging = self.tracking_directory / "staging"
         staging.mkdir(exist_ok=True)
-        _sync_directory(path=self.tracking_directory)
+        sync_directory(path=self.tracking_directory)
         self._workspace.mkdir()
-        _sync_directory(path=staging)
+        sync_directory(path=staging)
         self._checkpoints.mkdir()
-        _sync_directory(path=self._workspace)
-        _write_json(
+        sync_directory(path=self._workspace)
+        write_json(
             path=self._workspace / "fingerprint.json",
             value={
                 "digest": self.fingerprint.digest,
@@ -376,7 +340,7 @@ class EpochBoundaryCheckpoint(Checkpoint):
             best = self._save_checkpoint(
                 trainer=trainer, role="best", point=point
             )
-            _write_json(path=self._workspace / "best.json", value=best)
+            write_json(path=self._workspace / "best.json", value=best)
             self._best = best
         best = self._best
         assert best is not None
@@ -384,7 +348,7 @@ class EpochBoundaryCheckpoint(Checkpoint):
             trainer=trainer, role="latest", point=point
         )
         latest: _LatestRecord = {**latest_record, "best": best}
-        _write_json(path=self._workspace / "latest.json", value=latest)
+        write_json(path=self._workspace / "latest.json", value=latest)
         self._latest = latest
         self._validation = None
         self._remove_superseded(
@@ -402,8 +366,8 @@ class EpochBoundaryCheckpoint(Checkpoint):
         if path.exists() or path.is_symlink():
             raise FileExistsError(f"Checkpoint already exists: {path}")
         trainer.save_checkpoint(filepath=path, weights_only=False)
-        _sync_file(path=path)
-        _sync_directory(path=self._checkpoints)
+        sync_file(path=path)
+        sync_directory(path=self._checkpoints)
         digest, size = _file_identity(path=path)
         if _file_identity(path=path) != (digest, size):
             raise RuntimeError(
@@ -437,7 +401,17 @@ class EpochBoundaryCheckpoint(Checkpoint):
                 (self._workspace / record["checkpoint"]).unlink()
                 removed = True
         if removed:
-            _sync_directory(path=self._checkpoints)
+            sync_directory(path=self._checkpoints)
+
+    @property
+    @override
+    def state_key(self) -> str:
+        """Return the stable key for the callback's persisted state.
+
+        Returns:
+            The key under which Lightning stores the epoch-boundary state.
+        """
+        return EPOCH_BOUNDARY_STATE_KEY
 
     @override
     def state_dict(self) -> dict[str, Any]:
