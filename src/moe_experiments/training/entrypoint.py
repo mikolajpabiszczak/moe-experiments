@@ -248,17 +248,6 @@ def train(
             enable_model_summary=True,
         )
         trainer.fit(model=module, datamodule=data_module)
-    except BaseException:
-        try:
-            tracking_logger.finalize(status="failed")
-        except Exception as cleanup_error:
-            logger.exception(
-                "Could not finalize training run {} after fit error: {}",
-                run_id,
-                cleanup_error,
-            )
-        raise
-    try:
         record_training_completion(
             trainer=trainer,
             tracking_directory=tracking_directory,
@@ -269,15 +258,7 @@ def train(
             run_id=run_id,
         )
     except BaseException:
-        try:
-            tracking_logger.finalize(status="failed")
-        except Exception as cleanup_error:
-            logger.exception(
-                "Could not finalize training run {} after completion "
-                "error: {}",
-                run_id,
-                cleanup_error,
-            )
+        tracking_logger._finalize_after_error(run_id=run_id)
         raise
     logger.info(
         "Published verified MLflow run {} with fingerprint {}",

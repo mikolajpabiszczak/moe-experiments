@@ -54,6 +54,7 @@ from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
     _local_training_run,
 )
+from moe_experiments.training.tracking import _mark_failed as _mark_failed
 
 
 class _Completion(BaseModel):
@@ -752,26 +753,6 @@ def _published_bundle(
         config_path=paths[CONFIG_ARTIFACT],
     )
     return bundle
-
-
-def _mark_failed(
-    *, client: MlflowClient, run_id: str, error: BaseException
-) -> None:
-    try:
-        run = client.get_run(run_id=run_id)
-        if run.info.status == "RUNNING":
-            client.set_terminated(
-                run_id=run_id,
-                status="KILLED"
-                if isinstance(error, KeyboardInterrupt)
-                else "FAILED",
-            )
-    except Exception as cleanup_error:
-        logger.exception(
-            "Could not record publication failure for run {}: {}",
-            run_id,
-            cleanup_error,
-        )
 
 
 def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
