@@ -1,15 +1,12 @@
 import hashlib
 import json
-import math
 import os
 import shutil
 import tempfile
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Annotated, cast
 
-import torch
 import typer
 from lightning.pytorch import Trainer
 from lightning.pytorch.trainer.states import TrainerFn, TrainerStatus
@@ -19,12 +16,13 @@ from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.training._checkpoint_evidence import (
+    validate_completed_checkpoints,
+)
 from moe_experiments.training._checkpoint_format import (
-    EPOCH_BOUNDARY_STATE_KEY,
     CheckpointRecord,
     LatestCheckpointRecord,
     ValidationPoint,
-    select_best,
 )
 from moe_experiments.training._durable_files import (
     flush_and_sync,
@@ -142,88 +140,6 @@ def _read_checkpoint_records(
     return best, latest
 
 
-def _checkpoint(
-    *, path: Path, record: CheckpointRecord, config: ExperimentConfig
-) -> dict[str, object]:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"Checkpoint is not a regular file: {path}")
-    if _file_identity(path=path) != (
-        record.checkpoint_sha256,
-        record.checkpoint_bytes,
-    ):
-        raise ValueError("Checkpoint size or digest does not match its record")
-    saved = torch.load(f=path, map_location="cpu", weights_only=True)
-    if not isinstance(saved, dict):
-        raise ValueError("Checkpoint is not a mapping")
-    if (
-        saved.get("epoch") != record.epoch
-        or saved.get("global_step") != record.global_step
-    ):
-        raise ValueError("Checkpoint boundary does not match its record")
-    state = saved.get("state_dict")
-    optimizers = saved.get("optimizer_states")
-    schedulers = saved.get("lr_schedulers")
-    callbacks = saved.get("callbacks")
-    rng = saved.get("recovery_rng")
-    data = saved.get("CIFAR100DataModule")
-    if (
-        not isinstance(state, dict)
-        or not state
-        or not isinstance(optimizers, list)
-        or len(optimizers) != 1
-        or not isinstance(optimizers[0], dict)
-        or not optimizers[0]
-        or not isinstance(schedulers, list)
-        or len(schedulers) != 1
-        or not isinstance(schedulers[0], dict)
-        or not schedulers[0]
-        or not isinstance(callbacks, dict)
-        or not isinstance(rng, dict)
-        or "python" not in rng
-        or not isinstance(rng.get("torch_cpu"), torch.Tensor)
-        or not isinstance(data, dict)
-        or not isinstance(data.get("generators"), dict)
-        or set(data["generators"]) != {"train", "val", "test"}
-        or not all(
-            isinstance(value, torch.Tensor)
-            for value in data["generators"].values()
-        )
-    ):
-        raise ValueError("Checkpoint lacks full recovery state")
-    if config.runtime.device in {"mps", "cuda"} and not isinstance(
-        rng.get("accelerator"), torch.Tensor
-    ):
-        raise ValueError("Checkpoint lacks accelerator RNG state")
-    moe = config.model.moe
-    if moe is not None and moe.routing_mode == "soft_moe":
-        alpha = state.get("soft_alpha")
-        if (
-            not isinstance(alpha, torch.Tensor)
-            or alpha.numel() != 1
-            or not math.isfinite(float(alpha.item()))
-            or float(alpha.item()) <= 0.0
-        ):
-            raise ValueError("Checkpoint lacks valid soft temperature")
-    return cast(dict[str, object], saved)
-
-
-def _callback_state(*, saved: dict[str, object]) -> dict[str, object]:
-    callbacks = saved.get("callbacks")
-    if not isinstance(callbacks, dict):
-        raise ValueError("Checkpoint lacks callback state")
-    state = callbacks.get(EPOCH_BOUNDARY_STATE_KEY)
-    if not isinstance(state, dict):
-        raise ValueError("Checkpoint lacks epoch-boundary selection state")
-    return cast(dict[str, object], state)
-
-
-def _history(*, state: dict[str, object]) -> list[ValidationPoint]:
-    values = state.get("history")
-    if not isinstance(values, list):
-        raise ValueError("Checkpoint lacks validation history")
-    return [ValidationPoint.model_validate(obj=value) for value in values]
-
-
 def _validate_bundle(
     *,
     run_id: str,
@@ -234,57 +150,18 @@ def _validate_bundle(
     completion: _Completion | None,
     paths: dict[str, Path],
 ) -> _Bundle:
-    if best.role != "best" or latest.best.role != "best":
-        raise ValueError("Recovery records have invalid roles")
-    # The reader validated both paths; matching Best also binds embedded Best.
-    best_path = best.checkpoint
-    latest_path = latest.checkpoint
-    if latest.best != best or best.epoch > latest.epoch:
-        raise ValueError("Latest does not bind the committed Best record")
-    if best_path not in paths or latest_path not in paths:
-        raise ValueError("Recovery checkpoints are missing")
-    best_saved = _checkpoint(path=paths[best_path], record=best, config=config)
-    latest_saved = _checkpoint(
-        path=paths[latest_path], record=latest, config=config
-    )
-    latest_state = _callback_state(saved=latest_saved)
-    history = _history(state=latest_state)
     epochs = config.optim.epochs
-    if (
-        len(history) != epochs
-        or [point.epoch for point in history] != list(range(epochs))
-        or any(
-            left.global_step >= right.global_step
-            for left, right in pairwise(history)
-        )
-        or latest.epoch != epochs - 1
-    ):
-        raise ValueError(
-            "Checkpoint lacks a complete ordered validation history"
-        )
-    last = history[-1]
-    if (last.epoch, last.global_step, last.val_accuracy) != (
-        latest.epoch,
-        latest.global_step,
-        latest.val_accuracy,
-    ):
-        raise ValueError("Latest record disagrees with checkpoint history")
-    selected = history[0]
-    for point in history[1:]:
-        selected = select_best(incumbent=selected, candidate=point)
-    if (
-        (selected.epoch, selected.global_step, selected.val_accuracy)
-        != (best.epoch, best.global_step, best.val_accuracy)
-        or latest_state.get("selection") != selected.model_dump()
-        or latest_state.get("best") != best.model_dump()
-    ):
-        raise ValueError("Checkpoint selection does not match earliest Best")
-    best_state = _callback_state(saved=best_saved)
-    if (
-        _history(state=best_state) != history[: best.epoch + 1]
-        or best_state.get("selection") != selected.model_dump()
-    ):
-        raise ValueError("Best checkpoint selection does not match history")
+    moe = config.model.moe
+    history = validate_completed_checkpoints(
+        best=best,
+        latest=latest,
+        paths=paths,
+        epochs=epochs,
+        requires_accelerator_rng=config.runtime.device in {"mps", "cuda"},
+        requires_soft_temperature=(
+            moe is not None and moe.routing_mode == "soft_moe"
+        ),
+    )
     expected = _Completion(
         schema_version=1,
         run_id=run_id,

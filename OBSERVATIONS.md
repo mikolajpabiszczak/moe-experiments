@@ -3697,3 +3697,22 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Keep the interrupt callback and reread run status if a
   termination might already have occurred. Keep verified success and staging
   cleanup separate from failure recording.
+
+### 2026-11-21 · Architecture · Isolate completed checkpoint evidence
+- **Context:** Behavior-preserving maintenance on baseline `4adf8e5`,
+  implemented in `53ab126`.
+- **Observation:** Publication now consumes verified validation history without
+  interpreting raw Lightning checkpoint state. The checkpoint evidence module
+  owns checks for full state, Best and Latest agreement, ordered history, and
+  the earliest maximum. Publication still owns the separate completion marker.
+- **Evidence / reasoning:** The existing publication, staging, staging
+  preflight, and evaluation suites passed on both versions with synthetic inputs
+  and local tracking. Debtmap 0.24.1 reported a headline change from 507.67 to
+  386.23. The two original function findings (68.47 combined) were replaced by
+  findings of 12.81 and 11.75, and the 34.58 publication file-level finding
+  dropped out. The listed scores sum to 454.13 before and 375.64 after; those
+  totals differ from the headlines.
+- **Consequence:** Staged and published verification share the checkpoint
+  checks; neither the verified history nor the checkpoint files replace a
+  persisted completion marker when recovering publication. This is not
+  validation for interrupted-training resume.
