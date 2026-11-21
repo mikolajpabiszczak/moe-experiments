@@ -7,7 +7,7 @@ import tempfile
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal, cast
+from typing import Annotated, cast
 
 import torch
 import typer
@@ -21,6 +21,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
+    CheckpointRecord,
+    LatestCheckpointRecord,
+    ValidationPoint,
+    select_best,
 )
 from moe_experiments.training._durable_files import (
     flush_and_sync,
@@ -52,26 +56,6 @@ from moe_experiments.training.tracking import (
 )
 
 
-class _Record(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-
-    schema_version: int = Field(ge=1, le=1)
-    role: Literal["best", "latest"]
-    run_id: str
-    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
-    epoch: int = Field(ge=0)
-    global_step: int = Field(gt=0)
-    val_accuracy: float = Field(ge=0.0, le=1.0)
-    checkpoint: str
-    checkpoint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    checkpoint_bytes: int = Field(gt=0)
-
-
-class _LatestRecord(_Record):
-    role: Literal["latest"]
-    best: _Record
-
-
 class _Completion(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -84,22 +68,14 @@ class _Completion(BaseModel):
     latest_checkpoint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class _HistoryPoint(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-
-    epoch: int = Field(ge=0)
-    global_step: int = Field(gt=0)
-    val_accuracy: float = Field(ge=0.0, le=1.0)
-
-
 @dataclass(frozen=True)
 class _Bundle:
     fingerprint: FingerprintResult
     config: ExperimentConfig
-    best: _Record
-    latest: _LatestRecord
+    best: CheckpointRecord
+    latest: LatestCheckpointRecord
     completion: _Completion
-    history: list[_HistoryPoint]
+    history: list[ValidationPoint]
     paths: dict[str, Path]
 
 
@@ -153,19 +129,20 @@ def _workspace(*, directory: Path, run_id: str) -> Path:
     return workspace
 
 
-def _record_path(*, record: _Record, run_id: str, digest: str) -> str:
-    expected = f"checkpoints/{record.role}-{record.epoch:06}.ckpt"
-    if (
-        record.run_id != run_id
-        or record.fingerprint != digest
-        or record.checkpoint != expected
-    ):
-        raise ValueError("Recovery record has invalid ownership or path")
-    return expected
+def _read_checkpoint_records(
+    *, best_file: Path, latest_file: Path, run_id: str, digest: str
+) -> tuple[CheckpointRecord, LatestCheckpointRecord]:
+    best = CheckpointRecord.model_validate(obj=_read_object(path=best_file))
+    latest = LatestCheckpointRecord.model_validate(
+        obj=_read_object(path=latest_file)
+    )
+    best.validate_binding(run_id=run_id, digest=digest)
+    latest.validate_binding(run_id=run_id, digest=digest)
+    return best, latest
 
 
 def _checkpoint(
-    *, path: Path, record: _Record, config: ExperimentConfig
+    *, path: Path, record: CheckpointRecord, config: ExperimentConfig
 ) -> dict[str, object]:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Checkpoint is not a regular file: {path}")
@@ -239,11 +216,11 @@ def _callback_state(*, saved: dict[str, object]) -> dict[str, object]:
     return cast(dict[str, object], state)
 
 
-def _history(*, state: dict[str, object]) -> list[_HistoryPoint]:
+def _history(*, state: dict[str, object]) -> list[ValidationPoint]:
     values = state.get("history")
     if not isinstance(values, list):
         raise ValueError("Checkpoint lacks validation history")
-    return [_HistoryPoint.model_validate(obj=value) for value in values]
+    return [ValidationPoint.model_validate(obj=value) for value in values]
 
 
 def _validate_bundle(
@@ -251,20 +228,16 @@ def _validate_bundle(
     run_id: str,
     fingerprint: FingerprintResult,
     config: ExperimentConfig,
-    best: _Record,
-    latest: _LatestRecord,
+    best: CheckpointRecord,
+    latest: LatestCheckpointRecord,
     completion: _Completion | None,
     paths: dict[str, Path],
 ) -> _Bundle:
     if best.role != "best" or latest.best.role != "best":
         raise ValueError("Recovery records have invalid roles")
-    best_path = _record_path(
-        record=best, run_id=run_id, digest=fingerprint.digest
-    )
-    latest_path = _record_path(
-        record=latest, run_id=run_id, digest=fingerprint.digest
-    )
-    _record_path(record=latest.best, run_id=run_id, digest=fingerprint.digest)
+    # The reader validated both paths; matching Best also binds embedded Best.
+    best_path = best.checkpoint
+    latest_path = latest.checkpoint
     if latest.best != best or best.epoch > latest.epoch:
         raise ValueError("Latest does not bind the committed Best record")
     if best_path not in paths or latest_path not in paths:
@@ -295,7 +268,9 @@ def _validate_bundle(
         latest.val_accuracy,
     ):
         raise ValueError("Latest record disagrees with checkpoint history")
-    selected = max(history, key=lambda point: point.val_accuracy)
+    selected = history[0]
+    for point in history[1:]:
+        selected = select_best(incumbent=selected, candidate=point)
     if (
         (selected.epoch, selected.global_step, selected.val_accuracy)
         != (best.epoch, best.global_step, best.val_accuracy)
@@ -347,14 +322,12 @@ def _staged_bundle(
     ):
         raise ValueError("Invalid staged fingerprint")
     fingerprint, config = _fingerprint(payload=payload, digest=digest)
-    best = _Record.model_validate(
-        obj=_read_object(path=workspace / "best.json")
+    best, latest = _read_checkpoint_records(
+        best_file=workspace / "best.json",
+        latest_file=workspace / "latest.json",
+        run_id=run_id,
+        digest=digest,
     )
-    latest = _LatestRecord.model_validate(
-        obj=_read_object(path=workspace / "latest.json")
-    )
-    best_path = _record_path(record=best, run_id=run_id, digest=digest)
-    latest_path = _record_path(record=latest, run_id=run_id, digest=digest)
     marker_path = workspace / "completion.json"
     if require_completion:
         completion = _Completion.model_validate(
@@ -367,8 +340,8 @@ def _staged_bundle(
             )
         completion = None
     paths = {
-        best_path: workspace / best_path,
-        latest_path: workspace / latest_path,
+        best.checkpoint: workspace / best.checkpoint,
+        latest.checkpoint: workspace / latest.checkpoint,
         BEST_RECORD_ARTIFACT: workspace / "best.json",
         LATEST_RECORD_ARTIFACT: workspace / "latest.json",
         COMPLETION_ARTIFACT: marker_path,
@@ -751,18 +724,18 @@ def _published_bundle(
         payload=payload
     ):
         raise ValueError("Published fingerprint payload is not canonical")
-    best = _Record.model_validate(
-        obj=_read_object(path=paths[BEST_RECORD_ARTIFACT])
-    )
-    latest = _LatestRecord.model_validate(
-        obj=_read_object(path=paths[LATEST_RECORD_ARTIFACT])
+    best, latest = _read_checkpoint_records(
+        best_file=paths[BEST_RECORD_ARTIFACT],
+        latest_file=paths[LATEST_RECORD_ARTIFACT],
+        run_id=run_id,
+        digest=digest,
     )
     completion = _Completion.model_validate(
         obj=_read_object(path=paths[COMPLETION_ARTIFACT])
     )
-    best_path = _record_path(record=best, run_id=run_id, digest=digest)
-    latest_path = _record_path(record=latest, run_id=run_id, digest=digest)
-    manifest.validate_checkpoints(best=best_path, latest=latest_path)
+    manifest.validate_checkpoints(
+        best=best.checkpoint, latest=latest.checkpoint
+    )
     bundle = _validate_bundle(
         run_id=run_id,
         fingerprint=fingerprint,
