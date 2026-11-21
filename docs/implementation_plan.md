@@ -633,7 +633,8 @@ failing tests, and surgical implementation following the project standards.
 
 ## Phase 11: Performance investigation and optimization
 
-Deferred investigation backlog, not approved implementation or promised speedups.
+Completed investigation. The S11.1 component benchmark tooling is retired;
+the steps below record the historical work and its evidence.
 The [preliminary MPS review](../OBSERVATIONS.md#2026-10-16--implementation--preliminary-mps-performance-review)
 identified routing diagnostics, scalar synchronization, expert dispatch and
 data loading as candidates. Its synthetic FFN timings are not full-training
@@ -644,13 +645,6 @@ whole pipeline. Model-component benchmarks need no Trainer, MLflow, checkpoint
 I/O or training run. Whole-pipeline throughput measurement is an optional,
 separately approved follow-up, not an acceptance requirement for Phase 11.
 Component improvements must not be reported as whole-training speedups.
-
-All steps remain unchecked and require fresh Plan and Review gates. S11.1
-establishes the baseline before any optimization; S11.2-S11.5 are separate
-candidates, not a mandatory combined rewrite. Choose their order from measured
-bottlenecks. Define numerical tolerances, regression risks and performance
-acceptance criteria before each implementation, then review correctness,
-runtime and memory against the same component baseline workload.
 
 Preserve current experiment contracts unless a separate revision is approved:
 raw gates, stable ties, capacity/drop behavior, gradients, metric definitions
