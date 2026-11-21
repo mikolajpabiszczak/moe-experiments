@@ -27,7 +27,7 @@ def test_entry_points_show_central_command_tree(
     assert result.returncode == 0, result.stderr
     assert all(
         name in result.stdout
-        for name in ("data", "train", "evaluate", "benchmark")
+        for name in ("data", "train", "evaluate", "recover")
     )
 
 
@@ -57,7 +57,7 @@ def test_root_help_does_not_start_work(
     assert "Usage:" in result.output
     assert all(
         name in result.output
-        for name in ("data", "train", "evaluate", "benchmark")
+        for name in ("data", "train", "evaluate", "recover")
     )
     assert not list(tmp_path.iterdir())
 
@@ -70,7 +70,6 @@ def test_root_help_does_not_start_work(
         (["data", "split"], "--output"),
         (["train"], "--tracking-dir"),
         (["evaluate"], "--tracking-dir"),
-        (["benchmark"], "--output"),
     ],
 )
 def test_command_help_does_not_require_inputs(
@@ -101,15 +100,6 @@ def test_command_help_does_not_require_inputs(
         ["data", "split"],
         ["train"],
         ["evaluate"],
-        ["benchmark"],
-        ["benchmark", "--config", "benchmark.yaml"],
-        [
-            "benchmark",
-            "--config",
-            "benchmark.yaml",
-            "--output",
-            "report.json",
-        ],
     ],
 )
 def test_invalid_commands_and_missing_options_do_not_start_work(
@@ -123,6 +113,17 @@ def test_invalid_commands_and_missing_options_do_not_start_work(
     assert result.exit_code == 2, result.output
     assert "Usage:" in result.output
     assert isinstance(result.exception, SystemExit)
+    assert not list(tmp_path.iterdir())
+
+
+def test_retired_benchmark_command_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(path=tmp_path)
+    result = CliRunner().invoke(app=app, args=["benchmark"])
+
+    assert result.exit_code == 2, result.output
+    assert "No such command" in result.output, result.output
     assert not list(tmp_path.iterdir())
 
 
