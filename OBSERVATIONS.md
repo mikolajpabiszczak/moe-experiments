@@ -3617,3 +3617,15 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Share the file and directory sync operations but leave the
   completion marker's linking and rollback in publication. Allow more than
   six minutes for the combined lifecycle checks on this machine.
+
+### 2026-11-21 · Implementation · Preserve the persisted epoch-boundary key
+- **Context:** Durable run staging ticket 02; pre-change baseline `32f85be`.
+- **Observation:** Lightning's inherited callback key was the class's qualified
+  name, `EpochBoundaryCheckpoint`. Both Best and Latest used this literal.
+- **Evidence / reasoning:** The existing completion and publication tests
+  produced staged and published checkpoints before the change. The new code
+  published the old staged run with identical checkpoint digests and verified
+  the already-published run without rewriting its manifest or checkpoints.
+  Inspecting newly generated checkpoints also confirmed the same literal key.
+- **Consequence:** The key is an explicit format constant. The callback's name
+  can change without invalidating existing staged or published checkpoints.
