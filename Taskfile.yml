@@ -57,6 +57,10 @@ tasks:
 
   data:split:
     desc: Persist training/validation indices using CONFIG
+    # Task stores one source checksum per label, so each output needs its own.
+    label: >-
+      data:split:{{ternary (osClean .OUTPUT) (joinPath .TASKFILE_DIR .OUTPUT)
+      (osIsAbs .OUTPUT) | sha256sum}}
     vars:
       OUTPUT: '{{.OUTPUT | default .SPLIT}}'
     requires:
