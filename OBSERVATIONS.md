@@ -3727,3 +3727,15 @@ for recipe provenance and baseline-count wording only.
   evaluation begins.
 - **Consequence:** Wait for lifecycle tag and evaluation metric writes without
   changing the process-wide logging preference.
+
+### 2026-11-21 · Library · Task split checksums are keyed by label
+- **Context:** Split freshness fix; regression in `c5122e3`, fix in `97de54d`.
+- **Observation:** Task 3.54.0 stores one source checksum per label. The
+  `generates` list checks whether the requested output exists; it does not
+  associate the stored checksum with that path.
+- **Evidence / reasoning:** After writing seed 42 to `one.json` and seed 43
+  to `two.json`, requesting seed 43 for `one.json` left it at 42. The same
+  regression passes when each output has its own label.
+- **Consequence:** Hash the normalized absolute output path into the label.
+  Keep the recipe in `sources` so changing it invalidates that output's
+  single freshness record, even when switching back to an earlier recipe.
