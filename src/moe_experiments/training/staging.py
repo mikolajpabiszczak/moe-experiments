@@ -12,6 +12,9 @@ from pydantic import ValidationError
 
 from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
+from moe_experiments.training._checkpoint_format import (
+    EPOCH_BOUNDARY_STATE_KEY,
+)
 from moe_experiments.training._durable_files import (
     sync_directory,
     sync_file,
@@ -399,6 +402,16 @@ class EpochBoundaryCheckpoint(Checkpoint):
                 removed = True
         if removed:
             sync_directory(path=self._checkpoints)
+
+    @property
+    @override
+    def state_key(self) -> str:
+        """Return the stable key for the callback's persisted state.
+
+        Returns:
+            The key under which Lightning stores the epoch-boundary state.
+        """
+        return EPOCH_BOUNDARY_STATE_KEY
 
     @override
     def state_dict(self) -> dict[str, Any]:

@@ -19,6 +19,9 @@ from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.training._checkpoint_format import (
+    EPOCH_BOUNDARY_STATE_KEY,
+)
 from moe_experiments.training._durable_files import (
     flush_and_sync,
     sync_directory,
@@ -230,13 +233,11 @@ def _checkpoint(
     return cast(dict[str, object], saved)
 
 
-def _callback_state(
-    *, saved: dict[str, object], callback_key: str
-) -> dict[str, object]:
+def _callback_state(*, saved: dict[str, object]) -> dict[str, object]:
     callbacks = saved.get("callbacks")
     if not isinstance(callbacks, dict):
         raise ValueError("Checkpoint lacks callback state")
-    state = callbacks.get(callback_key)
+    state = callbacks.get(EPOCH_BOUNDARY_STATE_KEY)
     if not isinstance(state, dict):
         raise ValueError("Checkpoint lacks epoch-boundary selection state")
     return cast(dict[str, object], state)
@@ -258,7 +259,6 @@ def _validate_bundle(
     latest: _LatestRecord,
     completion: _Completion | None,
     paths: dict[str, Path],
-    callback_key: str,
 ) -> _Bundle:
     if best.role != "best" or latest.best.role != "best":
         raise ValueError("Recovery records have invalid roles")
@@ -277,9 +277,7 @@ def _validate_bundle(
     latest_saved = _checkpoint(
         path=paths[latest_path], record=latest, config=config
     )
-    latest_state = _callback_state(
-        saved=latest_saved, callback_key=callback_key
-    )
+    latest_state = _callback_state(saved=latest_saved)
     history = _history(state=latest_state)
     epochs = config.optim.epochs
     if (
@@ -309,7 +307,7 @@ def _validate_bundle(
         or latest_state.get("best") != best.model_dump()
     ):
         raise ValueError("Checkpoint selection does not match earliest Best")
-    best_state = _callback_state(saved=best_saved, callback_key=callback_key)
+    best_state = _callback_state(saved=best_saved)
     if (
         _history(state=best_state) != history[: best.epoch + 1]
         or best_state.get("selection") != selected.model_dump()
@@ -372,9 +370,6 @@ def _staged_bundle(
                 f"Completion marker already exists: {marker_path}"
             )
         completion = None
-    callback_key = EpochBoundaryCheckpoint(
-        tracking_directory=directory, run_id=run_id, fingerprint=fingerprint
-    ).state_key
     paths = {
         best_path: workspace / best_path,
         latest_path: workspace / latest_path,
@@ -390,7 +385,6 @@ def _staged_bundle(
         latest=latest,
         completion=completion,
         paths=paths,
-        callback_key=callback_key,
     )
 
 
@@ -715,7 +709,7 @@ def _publish_files(
 
 
 def _published_bundle(
-    *, client: MlflowClient, run: Run, directory: Path, temporary: Path
+    *, client: MlflowClient, run: Run, destination: Path
 ) -> _Bundle:
     run_id = run.info.run_id
     tags = run.data.tags
@@ -728,7 +722,7 @@ def _published_bundle(
         client=client,
         run_id=run_id,
         artifact="publication/manifest.json",
-        destination=temporary,
+        destination=destination,
     )
     manifest_digest = _identity(path=manifest_path).sha256
     if tags.get("publication_manifest_sha256") != manifest_digest:
@@ -768,7 +762,7 @@ def _published_bundle(
             client=client,
             run_id=run_id,
             artifact=artifact,
-            destination=temporary,
+            destination=destination,
         )
         if _identity(path=path) != identity:
             raise ValueError(
@@ -797,9 +791,6 @@ def _published_bundle(
     latest_path = _record_path(record=latest, run_id=run_id, digest=digest)
     if set(manifest.files) != required | {best_path, latest_path}:
         raise ValueError("Published manifest does not match recovery records")
-    callback_key = EpochBoundaryCheckpoint(
-        tracking_directory=directory, run_id=run_id, fingerprint=fingerprint
-    ).state_key
     bundle = _validate_bundle(
         run_id=run_id,
         fingerprint=fingerprint,
@@ -808,7 +799,6 @@ def _published_bundle(
         latest=latest,
         completion=completion,
         paths=paths,
-        callback_key=callback_key,
     )
     _validate_run_contents(
         client=client,
@@ -859,8 +849,7 @@ def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
                 _published_bundle(
                     client=client,
                     run=run,
-                    directory=directory,
-                    temporary=temporary,
+                    destination=temporary,
                 )
             else:
                 bundle = _staged_bundle(
@@ -929,7 +918,7 @@ def verify_published_training(
         RuntimeError: If a checkpoint cannot be loaded.
         MlflowException: If a tracking or artifact operation fails.
     """
-    directory, client, run = _local_training_run(
+    _, client, run = _local_training_run(
         tracking_directory=tracking_directory, run_id=run_id
     )
     if (
@@ -937,9 +926,7 @@ def verify_published_training(
         or run.data.tags.get("storage_protocol") != "staged-v1"
     ):
         raise ValueError("Source must be a FINISHED staged-v1 training run")
-    bundle = _published_bundle(
-        client=client, run=run, directory=directory, temporary=destination
-    )
+    bundle = _published_bundle(client=client, run=run, destination=destination)
     config = ExperimentConfig.model_validate_json(
         json_data=bundle.paths["config/resolved.json"].read_text(
             encoding="utf-8"

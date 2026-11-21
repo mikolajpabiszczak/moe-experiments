@@ -65,10 +65,12 @@ def write_json(*, path: Path, value: object) -> None:
 
     Args:
         path: Destination in an existing directory.
-        value: JSON-serializable value with finite numbers.
+        value: JSON-serializable value with finite numbers and mutually
+            sortable keys within each mapping.
 
     Raises:
-        TypeError: If the value is not JSON-serializable.
+        TypeError: If the value is not JSON-serializable or keys in a mapping
+            cannot be sorted together.
         ValueError: If the value contains a non-finite number or a cycle.
         OSError: If the write, replacement, or sync fails.
     """
