@@ -413,14 +413,26 @@ def assert_verified_attempt(
     return metrics
 
 
-@pytest.mark.parametrize(argnames="soft", argvalues=[False, True])
+@pytest.mark.parametrize(
+    argnames=("soft", "async_logging"),
+    argvalues=[(False, False), (True, False), (False, True)],
+    ids=["dense", "soft", "background-logging"],
+)
 def test_evaluation_publishes_selected_best_once_and_skips_reruns(
     arguments: list[str],
     dataset_boundary: DatasetBoundary,
     device: torch.device,
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     soft: bool,
+    async_logging: bool,
 ) -> None:
+    if async_logging:
+        # Regression: a queued MLflow write is not yet visible to readers.
+        monkeypatch.setenv(name="MLFLOW_ENABLE_ASYNC_LOGGING", value="true")
+        monkeypatch.setenv(
+            name="MLFLOW_ASYNC_LOGGING_BUFFERING_SECONDS", value="1"
+        )
     source = make_source(
         arguments=arguments, device=device, tmp_path=tmp_path, soft=soft
     )
@@ -451,6 +463,12 @@ def test_evaluation_publishes_selected_best_once_and_skips_reruns(
             assert isinstance(alpha, torch.Tensor)
             alphas.append(alpha.item())
         if owners and module is owners[-1].model.head:
+            if not batches:
+                (attempt,) = source.attempts()
+                assert (
+                    source.source_run().data.tags.get("evaluation_run_id")
+                    == attempt.info.run_id
+                )
             # Regression: scratch artifacts must not change repository status.
             assert git_status() == git_before
             assert isinstance(output, torch.Tensor)

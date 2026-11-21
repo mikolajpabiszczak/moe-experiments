@@ -3716,3 +3716,14 @@ for recipe provenance and baseline-count wording only.
   checks; neither the verified history nor the checkpoint files replace a
   persisted completion marker when recovering publication. This is not
   validation for interrupted-training resume.
+
+### 2026-11-21 · Library · Wait for MLflow lifecycle writes
+- **Context:** Audit finding 1; regression in `fb179b0`.
+- **Observation:** Direct `MlflowClient` tag and metric writes inherit
+  `MLFLOW_ENABLE_ASYNC_LOGGING` unless they specify `synchronous`.
+- **Evidence / reasoning:** With background buffering enabled, the real
+  SQLite integration test finished fitting but failed to read back the
+  publication tags. A queued reservation can likewise be absent before
+  evaluation begins.
+- **Consequence:** Wait for lifecycle tag and evaluation metric writes without
+  changing the process-wide logging preference.
