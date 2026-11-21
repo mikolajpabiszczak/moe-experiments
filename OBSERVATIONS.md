@@ -3629,3 +3629,19 @@ for recipe provenance and baseline-count wording only.
   Inspecting newly generated checkpoints also confirmed the same literal key.
 - **Consequence:** The key is an explicit format constant. The callback's name
   can change without invalidating existing staged or published checkpoints.
+
+### 2026-11-21 · Architecture · Share evaluation publication after staging
+- **Context:** Behavior-preserving evaluation publication refactor; baseline
+  `6f1e296`.
+- **Observation:** Fresh evaluation and recovery both validated staged results,
+  published the file, and cleaned the workspace after confirmed success.
+  Recovery from staged results does not need inference or prepared test data.
+- **Evidence / reasoning:** The existing staged-evaluation tests verify that
+  recovery publishes the original bytes without inference, rejects a mismatched
+  payload, and cleans staging after success. Keeping this sequence private to
+  staged evaluation avoids a new interface between Python files.
+- **Consequence:** Both paths share the publication sequence. Inference and
+  the initial write stay in fresh evaluation, while the CLI commands retain
+  their distinct reservation and retry rules. A shared failure guard spans
+  the initial write and publication in fresh evaluation so Ctrl-C between
+  those operations still records an interrupted attempt.

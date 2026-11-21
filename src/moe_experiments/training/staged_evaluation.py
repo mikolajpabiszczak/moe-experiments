@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 import shutil
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, override
@@ -373,6 +374,37 @@ def _publish_results(
         raise RuntimeError("Evaluation run status could not be verified")
 
 
+def _publish_staged_results(
+    *,
+    client: MlflowClient,
+    attempt: Run,
+    published: PublishedTraining,
+    workspace: Path,
+    temporary: Path,
+) -> None:
+    path = workspace / "results.json"
+    results = _read_results(path=path, attempt=attempt, published=published)
+    _publish_results(
+        client=client,
+        run_id=attempt.info.run_id,
+        path=path,
+        results=results,
+        temporary=temporary,
+    )
+    _remove_workspace(workspace=workspace)
+
+
+@contextmanager
+def _record_attempt_failure(
+    *, client: MlflowClient, run_id: str
+) -> Iterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        _mark_failed(client=client, run_id=run_id, error=error)
+        raise
+
+
 def _infer_and_publish(
     *,
     directory: Path,
@@ -384,7 +416,7 @@ def _infer_and_publish(
     temporary: Path,
 ) -> None:
     config = published.config
-    try:
+    with _record_attempt_failure(client=client, run_id=run_id):
         samples = _TestSamples()
         trainer = Trainer(
             accelerator=config.runtime.device,
@@ -424,21 +456,18 @@ def _infer_and_publish(
             sample_count=samples.count,
             metrics={name: float(value) for name, value in metrics.items()},
         )
-        path = _workspace(directory=directory, run_id=run_id) / "results.json"
-        write_json(path=path, value=results.model_dump(mode="json"))
-        _publish_results(
+        workspace = _workspace(directory=directory, run_id=run_id)
+        write_json(
+            path=workspace / "results.json",
+            value=results.model_dump(mode="json"),
+        )
+        _publish_staged_results(
             client=client,
-            run_id=run_id,
-            path=path,
-            results=_read_results(
-                path=path, attempt=attempt, published=published
-            ),
+            attempt=attempt,
+            published=published,
+            workspace=workspace,
             temporary=temporary,
         )
-        _remove_workspace(workspace=path.parent)
-    except BaseException as error:
-        _mark_failed(client=client, run_id=run_id, error=error)
-        raise
     logger.info(
         "Evaluation run {} of source {} published", run_id, published.run_id
     )
@@ -650,20 +679,14 @@ def recover_evaluation(
                 raise ValueError(
                     "Staged results exist; recover without --retry-inference"
                 )
-            try:
-                _publish_results(
+            with _record_attempt_failure(client=client, run_id=run_id):
+                _publish_staged_results(
                     client=client,
-                    run_id=run_id,
-                    path=staged,
-                    results=_read_results(
-                        path=staged, attempt=attempt, published=published
-                    ),
+                    attempt=attempt,
+                    published=published,
+                    workspace=workspace,
                     temporary=temporary,
                 )
-                _remove_workspace(workspace=workspace)
-            except BaseException as error:
-                _mark_failed(client=client, run_id=run_id, error=error)
-                raise
             logger.info("Recovered evaluation run {} publication", run_id)
             return
         if not retry_inference:
