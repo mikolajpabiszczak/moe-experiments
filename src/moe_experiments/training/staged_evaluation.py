@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from torch import Tensor
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
+from moe_experiments.training._durable_files import sync_directory, write_json
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
@@ -34,7 +35,6 @@ from moe_experiments.training.publication import (
     _mark_failed,
     verify_published_training,
 )
-from moe_experiments.training.staging import _sync_directory, _write_json
 from moe_experiments.training.tracking import (
     _git_output,
     _isolated_local_run,
@@ -257,7 +257,7 @@ def _workspace(*, directory: Path, run_id: str) -> Path:
 def _remove_workspace(*, workspace: Path) -> None:
     if workspace.exists():
         shutil.rmtree(path=workspace)
-        _sync_directory(path=workspace.parent)
+        sync_directory(path=workspace.parent)
 
 
 def _reserve(
@@ -314,7 +314,7 @@ def _reserve(
             )
         workspace = _workspace(directory=directory, run_id=run_id)
         workspace.mkdir(parents=True)
-        _sync_directory(path=workspace.parent)
+        sync_directory(path=workspace.parent)
     except BaseException as error:
         _mark_failed(client=client, run_id=run_id, error=error)
         raise
@@ -425,7 +425,7 @@ def _infer_and_publish(
             metrics={name: float(value) for name, value in metrics.items()},
         )
         path = _workspace(directory=directory, run_id=run_id) / "results.json"
-        _write_json(path=path, value=results.model_dump(mode="json"))
+        write_json(path=path, value=results.model_dump(mode="json"))
         _publish_results(
             client=client,
             run_id=run_id,

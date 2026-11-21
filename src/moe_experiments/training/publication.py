@@ -19,6 +19,10 @@ from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.training._durable_files import (
+    flush_and_sync,
+    sync_directory,
+)
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     JsonValue,
@@ -27,8 +31,6 @@ from moe_experiments.training.fingerprint import (
 from moe_experiments.training.staging import (
     EpochBoundaryCheckpoint,
     _file_identity,
-    _sync_directory,
-    _sync_file_descriptor,
 )
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
@@ -406,16 +408,15 @@ def _write_completion(*, path: Path, completion: _Completion) -> None:
         ) as stream:
             temporary = Path(stream.name)
             json.dump(obj=completion.model_dump(), fp=stream, sort_keys=True)
-            stream.flush()
-            _sync_file_descriptor(descriptor=stream.fileno())
+            flush_and_sync(stream=stream.file)
         os.link(src=temporary, dst=path)
         linked = True
-        _sync_directory(path=path.parent)
+        sync_directory(path=path.parent)
     except BaseException:
         if linked:
             try:
                 path.unlink()
-                _sync_directory(path=path.parent)
+                sync_directory(path=path.parent)
             except OSError as cleanup_error:
                 logger.exception(
                     "Could not remove uncertain completion marker: {}",
@@ -874,7 +875,7 @@ def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
                 )
         if workspace.exists():
             shutil.rmtree(path=workspace)
-            _sync_directory(path=workspace.parent)
+            sync_directory(path=workspace.parent)
     except BaseException as error:
         _mark_failed(client=client, run_id=run_id, error=error)
         raise
