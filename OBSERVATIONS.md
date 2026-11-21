@@ -3645,3 +3645,15 @@ for recipe provenance and baseline-count wording only.
   their distinct reservation and retry rules. A shared failure guard spans
   the initial write and publication in fresh evaluation so Ctrl-C between
   those operations still records an interrupted attempt.
+
+### 2026-11-21 · Architecture · Share the training publication manifest rules
+- **Context:** Behavior-preserving training publication refactor; baseline
+  `184ba4d`.
+- **Observation:** The writer assembled the artifact map while the verifier
+  independently listed its required entries and checked the checkpoint names.
+- **Evidence / reasoning:** Both paths now use the same manifest membership
+  rule. The verifier still checks path safety before downloads and checks
+  exact membership after reading the Best and Latest records.
+- **Consequence:** A change to manifest membership has one owner. Unfinished
+  recovery still reconciles artifacts, while finished-run verification never
+  rewrites them.
