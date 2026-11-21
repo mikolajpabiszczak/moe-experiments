@@ -3683,3 +3683,17 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** The selector compares two explicit points. Staging compares
   them once; publication applies the same comparison in epoch order. The
   eight staging tests passed with the original assertions unchanged.
+
+### 2026-11-21 · Architecture · Share training run failure recording
+- **Context:** Behavior-preserving maintenance of staged training attempts.
+- **Observation:** Run initialization and publication now use the same
+  best-effort failure recording. The training command keeps one failure guard
+  across fit, completion, and publication.
+- **Evidence / reasoning:** Lightning 2.6.6 calls exception hooks before logger
+  finalization. During normal Ctrl-C handling the logger can detect the
+  interrupt itself, but if a later exception hook raises first, the interrupt
+  callback can already have saved the original classification. An MLflow
+  termination request can also commit before reporting an error to the caller.
+- **Consequence:** Keep the interrupt callback and reread run status if a
+  termination might already have occurred. Keep verified success and staging
+  cleanup separate from failure recording.

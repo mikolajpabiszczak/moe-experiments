@@ -209,6 +209,27 @@ def _local_training_run(
     return directory, client, run
 
 
+def _mark_failed(
+    *,
+    client: MlflowClient,
+    run_id: str,
+    error: BaseException,
+    known_running: bool = False,
+) -> None:
+    try:
+        # A termination write can succeed even if MLflow reports an error.
+        if not known_running and (
+            client.get_run(run_id=run_id).info.status != "RUNNING"
+        ):
+            return
+        status = "KILLED" if isinstance(error, KeyboardInterrupt) else "FAILED"
+        client.set_terminated(run_id=run_id, status=status)
+    except Exception as cleanup_error:
+        logger.exception(
+            "Could not record failure for run {}: {}", run_id, cleanup_error
+        )
+
+
 class DeferredPublicationMLFlowLogger(MLFlowLogger):
     """Log an existing staged training run without premature success.
 
@@ -249,16 +270,11 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             client.set_tag(
                 run_id=run_id, key="publication_state", value="pending"
             )
-        except Exception:
-            try:
-                client.set_terminated(run_id=run_id, status="FAILED")
-            except Exception as cleanup_error:
-                logger.exception(
-                    "Failed to terminate MLflow run {} after logger "
-                    "initialization error: {}",
-                    run_id,
-                    cleanup_error,
-                )
+        except Exception as error:
+            # Attachment checked RUNNING and has only attempted tag writes.
+            _mark_failed(
+                client=client, run_id=run_id, error=error, known_running=True
+            )
             raise
 
     @override
@@ -283,6 +299,16 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         run = self.experiment.get_run(run_id=self.run_id)
         if run.info.status == "RUNNING":
             super().finalize(status=status)
+
+    def _finalize_after_error(self, *, run_id: str) -> None:
+        try:
+            self.finalize(status="failed")
+        except Exception as cleanup_error:
+            logger.exception(
+                "Could not record failure for run {}: {}",
+                run_id,
+                cleanup_error,
+            )
 
 
 def prepare_training_store(
@@ -401,47 +427,27 @@ def create_deferred_training_run(
             "fingerprint_schema_version": "2",
         },
     )
-    tracking_logger: DeferredPublicationMLFlowLogger | None = None
+    run_id = run.info.run_id
     try:
         tracking_logger = DeferredPublicationMLFlowLogger(
-            tracking_directory=tracking_directory, run_id=run.info.run_id
+            tracking_directory=tracking_directory, run_id=run_id
         )
         client.log_dict(
-            run_id=run.info.run_id,
+            run_id=run_id,
             dictionary=resolved_config,
             artifact_file="config/resolved.json",
         )
         client.log_text(
-            run_id=run.info.run_id,
+            run_id=run_id,
             text=_canonical_json_bytes(payload=fingerprint.payload).decode(
                 encoding="utf-8"
             ),
             artifact_file="fingerprint/inputs.json",
         )
     except BaseException as error:
-        try:
-            if tracking_logger is None:
-                current = client.get_run(run_id=run.info.run_id)
-                if current.info.status == "RUNNING":
-                    client.set_terminated(
-                        run_id=run.info.run_id,
-                        status=(
-                            "KILLED"
-                            if isinstance(error, KeyboardInterrupt)
-                            else "FAILED"
-                        ),
-                    )
-            else:
-                tracking_logger.finalize(status="failed")
-        except Exception as cleanup_error:
-            logger.exception(
-                "Failed to terminate MLflow run {} after training-run "
-                "initialization error: {}",
-                run.info.run_id,
-                cleanup_error,
-            )
+        _mark_failed(client=client, run_id=run_id, error=error)
         raise
-    return tracking_logger, run.info.run_id
+    return tracking_logger, run_id
 
 
 class MLFlowInterruptCallback(Callback):
