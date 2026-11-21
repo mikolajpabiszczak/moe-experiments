@@ -3602,3 +3602,18 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** An unreserved source with runs tagged with its
   `source_run_id` stops before inference, naming the orphans. The owner
   resolves orphans manually; no automatic adoption or retry exists.
+
+### 2026-11-21 · Implementation · Share sync without changing the commit operation
+- **Context:** Durable run staging ticket 01; baseline `8a1226f`.
+- **Observation:** Training and evaluation replace JSON records atomically.
+  Publication instead links its completion marker without overwriting an
+  existing marker and owns rollback if the post-link sync fails.
+- **Evidence / reasoning:** Both paths flush and sync the open temporary file
+  before publishing its directory entry, but replacement and exclusive linking
+  are not interchangeable. The CPU baseline passed the three lifecycle test
+  files in 371.48 seconds; the staged-evaluation file alone took 344.30 seconds
+  in a separate run with timings. A six-minute limit was too short for the
+  combined selection on this machine.
+- **Consequence:** Share the file and directory sync operations but leave the
+  completion marker's linking and rollback in publication. Allow more than
+  six minutes for the combined lifecycle checks on this machine.
