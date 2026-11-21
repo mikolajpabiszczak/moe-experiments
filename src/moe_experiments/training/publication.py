@@ -26,6 +26,17 @@ from moe_experiments.training._durable_files import (
     flush_and_sync,
     sync_directory,
 )
+from moe_experiments.training._publication_manifest import (
+    BEST_RECORD_ARTIFACT,
+    COMPLETION_ARTIFACT,
+    CONFIG_ARTIFACT,
+    FINGERPRINT_ARTIFACT,
+    LATEST_RECORD_ARTIFACT,
+    MANIFEST_ARTIFACT,
+    ArtifactIdentity,
+    PublicationManifest,
+    parse_manifest_for_download,
+)
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     JsonValue,
@@ -79,21 +90,6 @@ class _HistoryPoint(BaseModel):
     epoch: int = Field(ge=0)
     global_step: int = Field(gt=0)
     val_accuracy: float = Field(ge=0.0, le=1.0)
-
-
-class _Identity(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    bytes: int = Field(gt=0)
-
-
-class _Manifest(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    schema_version: int = Field(ge=1, le=1)
-    run_id: str
-    files: dict[str, _Identity]
 
 
 @dataclass(frozen=True)
@@ -373,9 +369,9 @@ def _staged_bundle(
     paths = {
         best_path: workspace / best_path,
         latest_path: workspace / latest_path,
-        "recovery/best.json": workspace / "best.json",
-        "recovery/latest.json": workspace / "latest.json",
-        "recovery/completion.json": marker_path,
+        BEST_RECORD_ARTIFACT: workspace / "best.json",
+        LATEST_RECORD_ARTIFACT: workspace / "latest.json",
+        COMPLETION_ARTIFACT: marker_path,
     }
     return _validate_bundle(
         run_id=run_id,
@@ -560,9 +556,9 @@ def _validate_run_contents(
             raise ValueError("Validation metrics disagree with staged history")
 
 
-def _identity(*, path: Path) -> _Identity:
+def _identity(*, path: Path) -> ArtifactIdentity:
     digest, size = _file_identity(path=path)
-    return _Identity(sha256=digest, bytes=size)
+    return ArtifactIdentity(sha256=digest, bytes=size)
 
 
 def _download(
@@ -592,7 +588,7 @@ def _matches(
     client: MlflowClient,
     run_id: str,
     artifact: str,
-    identity: _Identity,
+    identity: ArtifactIdentity,
     destination: Path,
 ) -> bool:
     if not _artifact_exists(client=client, run_id=run_id, artifact=artifact):
@@ -621,38 +617,41 @@ def _publish_files(
     config_path = _download(
         client=client,
         run_id=run_id,
-        artifact="config/resolved.json",
+        artifact=CONFIG_ARTIFACT,
         destination=sources,
     )
     _validate_run_contents(
         client=client, run=run, bundle=bundle, config_path=config_path
     )
-    inputs = sources / "fingerprint" / "inputs.json"
+    inputs = sources / FINGERPRINT_ARTIFACT
     inputs.parent.mkdir()
     inputs.write_bytes(
         data=_canonical_json_bytes(payload=bundle.fingerprint.payload)
     )
     paths = {
         **bundle.paths,
-        "fingerprint/inputs.json": inputs,
-        "config/resolved.json": config_path,
+        FINGERPRINT_ARTIFACT: inputs,
+        CONFIG_ARTIFACT: config_path,
     }
-    manifest = _Manifest(
+    manifest = PublicationManifest(
         schema_version=1,
         run_id=run_id,
         files={path: _identity(path=source) for path, source in paths.items()},
     )
-    manifest_path = sources / "publication" / "manifest.json"
+    manifest.validate_checkpoints(
+        best=bundle.best.checkpoint, latest=bundle.latest.checkpoint
+    )
+    manifest_path = sources / MANIFEST_ARTIFACT
     manifest_path.parent.mkdir()
     manifest_path.write_text(
-        data=json.dumps(obj=manifest.model_dump(mode="json"), sort_keys=True),
+        data=manifest.encode(),
         encoding="utf-8",
     )
     manifest_identity = _identity(path=manifest_path)
-    paths["publication/manifest.json"] = manifest_path
+    paths[MANIFEST_ARTIFACT] = manifest_path
     identities = {
         **manifest.files,
-        "publication/manifest.json": manifest_identity,
+        MANIFEST_ARTIFACT: manifest_identity,
     }
     client.set_tag(run_id=run_id, key="publication_state", value="publishing")
     for artifact, source in paths.items():
@@ -721,41 +720,15 @@ def _published_bundle(
     manifest_path = _download(
         client=client,
         run_id=run_id,
-        artifact="publication/manifest.json",
+        artifact=MANIFEST_ARTIFACT,
         destination=destination,
     )
     manifest_digest = _identity(path=manifest_path).sha256
     if tags.get("publication_manifest_sha256") != manifest_digest:
         raise ValueError("Published manifest digest does not match its tag")
-    manifest = _Manifest.model_validate(obj=_read_object(path=manifest_path))
-    if manifest.run_id != run_id:
-        raise ValueError("Published manifest belongs to another run")
-    required = {
-        "config/resolved.json",
-        "fingerprint/inputs.json",
-        "recovery/best.json",
-        "recovery/latest.json",
-        "recovery/completion.json",
-    }
-    for artifact in manifest.files:
-        path = PurePosixPath(artifact)
-        if (
-            str(object=path) != artifact
-            or "\\" in artifact
-            or path.is_absolute()
-            or ".." in path.parts
-            or len(path.parts) != 2
-            or path.parts[0]
-            not in {"config", "fingerprint", "recovery", "checkpoints"}
-        ):
-            raise ValueError(
-                "Published manifest contains an unsafe artifact path"
-            )
-    if (
-        not required.issubset(manifest.files)
-        or len(manifest.files) != len(required) + 2
-    ):
-        raise ValueError("Published manifest lacks the required artifact set")
+    manifest = parse_manifest_for_download(
+        data=_read_object(path=manifest_path), run_id=run_id
+    )
     paths: dict[str, Path] = {}
     for artifact, identity in manifest.files.items():
         path = _download(
@@ -769,28 +742,27 @@ def _published_bundle(
                 f"Published artifact failed verification: {artifact}"
             )
         paths[artifact] = path
-    payload = _read_object(path=paths["fingerprint/inputs.json"])
+    payload = _read_object(path=paths[FINGERPRINT_ARTIFACT])
     digest = tags.get("fingerprint")
     if not isinstance(digest, str):
         raise ValueError("Finished run lacks fingerprint tag")
     fingerprint, config = _fingerprint(payload=payload, digest=digest)
-    if paths["fingerprint/inputs.json"].read_bytes() != _canonical_json_bytes(
+    if paths[FINGERPRINT_ARTIFACT].read_bytes() != _canonical_json_bytes(
         payload=payload
     ):
         raise ValueError("Published fingerprint payload is not canonical")
     best = _Record.model_validate(
-        obj=_read_object(path=paths["recovery/best.json"])
+        obj=_read_object(path=paths[BEST_RECORD_ARTIFACT])
     )
     latest = _LatestRecord.model_validate(
-        obj=_read_object(path=paths["recovery/latest.json"])
+        obj=_read_object(path=paths[LATEST_RECORD_ARTIFACT])
     )
     completion = _Completion.model_validate(
-        obj=_read_object(path=paths["recovery/completion.json"])
+        obj=_read_object(path=paths[COMPLETION_ARTIFACT])
     )
     best_path = _record_path(record=best, run_id=run_id, digest=digest)
     latest_path = _record_path(record=latest, run_id=run_id, digest=digest)
-    if set(manifest.files) != required | {best_path, latest_path}:
-        raise ValueError("Published manifest does not match recovery records")
+    manifest.validate_checkpoints(best=best_path, latest=latest_path)
     bundle = _validate_bundle(
         run_id=run_id,
         fingerprint=fingerprint,
@@ -804,7 +776,7 @@ def _published_bundle(
         client=client,
         run=run,
         bundle=bundle,
-        config_path=paths["config/resolved.json"],
+        config_path=paths[CONFIG_ARTIFACT],
     )
     return bundle
 
@@ -928,9 +900,7 @@ def verify_published_training(
         raise ValueError("Source must be a FINISHED staged-v1 training run")
     bundle = _published_bundle(client=client, run=run, destination=destination)
     config = ExperimentConfig.model_validate_json(
-        json_data=bundle.paths["config/resolved.json"].read_text(
-            encoding="utf-8"
-        )
+        json_data=bundle.paths[CONFIG_ARTIFACT].read_text(encoding="utf-8")
     )
     return PublishedTraining(
         run_id=run_id,
