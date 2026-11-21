@@ -73,6 +73,30 @@ def test_split_task_tracks_recipe_and_output(tmp_path: Path) -> None:
     assert output.read_bytes() == contents
 
 
+def test_split_task_tracks_freshness_per_output(tmp_path: Path) -> None:
+    config_42 = tmp_path / "seed 42.yaml"
+    config_43 = tmp_path / "seed 43.yaml"
+    for config, seed in ((config_42, 42), (config_43, 43)):
+        config.write_text(
+            data=f"name: smoke\nseed: 1\ndata:\n  split_seed: {seed}\n",
+            encoding="utf-8",
+        )
+    first = tmp_path / "one.json"
+    second = tmp_path / "two.json"
+    # Regression: generating a second file must not make the first look fresh.
+    for config, output, expected in (
+        (config_42, first, 42),
+        (config_43, second, 43),
+        (config_43, first, 43),
+    ):
+        result = run_split_task(
+            config=config, output=output, working_directory=tmp_path
+        )
+        assert result.returncode == 0, result.stderr
+        split = json.loads(s=output.read_text(encoding="utf-8"))
+        assert split["split_seed"] == expected
+
+
 def test_split_task_requires_explicit_paths(tmp_path: Path) -> None:
     result = subprocess.run(
         args=["task", "--taskfile", str(ROOT / "Taskfile.yml"), "data:split"],
