@@ -2,7 +2,6 @@
 
 import typer
 
-from moe_experiments.benchmarks.components import benchmark_components
 from moe_experiments.data.download import download_dataset, verify_dataset
 from moe_experiments.data.split import write_split
 from moe_experiments.training.entrypoint import train
@@ -34,4 +33,3 @@ recover_app.command(name="evaluation")(recover_evaluation)
 app.add_typer(typer_instance=recover_app, name="recover")
 app.command(name="train")(train)
 app.command(name="evaluate")(evaluate)
-app.command(name="benchmark")(benchmark_components)
