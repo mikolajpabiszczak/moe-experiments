@@ -1,8 +1,7 @@
 import hashlib
-import math
 import random
 from pathlib import Path
-from typing import Any, Literal, TypedDict, override
+from typing import Any, override
 
 import torch
 from lightning.pytorch import LightningModule, Trainer
@@ -14,6 +13,12 @@ from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
+    CheckpointRecord,
+    CheckpointRole,
+    LatestCheckpointRecord,
+    ValidationPoint,
+    checkpoint_path,
+    select_best,
 )
 from moe_experiments.training._durable_files import (
     sync_directory,
@@ -24,29 +29,6 @@ from moe_experiments.training.fingerprint import (
     FingerprintResult,
     _canonical_json_bytes,
 )
-
-
-class _HistoryPoint(TypedDict):
-    epoch: int
-    global_step: int
-    val_accuracy: float
-
-
-class _Record(TypedDict):
-    schema_version: int
-    role: Literal["best", "latest"]
-    run_id: str
-    fingerprint: str
-    epoch: int
-    global_step: int
-    val_accuracy: float
-    checkpoint: str
-    checkpoint_sha256: str
-    checkpoint_bytes: int
-
-
-class _LatestRecord(_Record):
-    best: _Record
 
 
 def _file_identity(*, path: Path) -> tuple[str, int]:
@@ -87,11 +69,11 @@ class EpochBoundaryCheckpoint(Checkpoint):
         self.fingerprint = fingerprint
         self._workspace = tracking_directory / "staging" / run_id
         self._checkpoints = self._workspace / "checkpoints"
-        self._history: list[_HistoryPoint] = []
-        self._selection: _HistoryPoint | None = None
-        self._best: _Record | None = None
-        self._latest: _LatestRecord | None = None
-        self._validation: _HistoryPoint | None = None
+        self._history: list[ValidationPoint] = []
+        self._selection: ValidationPoint | None = None
+        self._best: CheckpointRecord | None = None
+        self._latest: LatestCheckpointRecord | None = None
+        self._validation: ValidationPoint | None = None
 
     @override
     def setup(
@@ -291,19 +273,17 @@ class EpochBoundaryCheckpoint(Checkpoint):
         epoch = trainer.current_epoch
         step = trainer.global_step
         if (
-            not math.isfinite(accuracy)
-            or not 0.0 <= accuracy <= 1.0
-            or self._validation is not None
+            self._validation is not None
             or epoch != len(self._history)
-            or step <= 0
-            or (self._history and step <= self._history[-1]["global_step"])
+            or (self._history and step <= self._history[-1].global_step)
         ):
             raise ValueError("Invalid or repeated epoch validation")
-        self._validation = {
-            "epoch": epoch,
-            "global_step": step,
-            "val_accuracy": accuracy,
-        }
+        try:
+            self._validation = ValidationPoint(
+                epoch=epoch, global_step=step, val_accuracy=accuracy
+            )
+        except ValidationError as error:
+            raise ValueError("Invalid or repeated epoch validation") from error
 
     @override
     def on_train_epoch_end(
@@ -324,15 +304,17 @@ class EpochBoundaryCheckpoint(Checkpoint):
         point = self._validation
         if (
             point is None
-            or point["epoch"] != trainer.current_epoch
-            or point["global_step"] != trainer.global_step
+            or point.epoch != trainer.current_epoch
+            or point.global_step != trainer.global_step
         ):
             raise ValueError("Training epoch lacks matching validation")
         self._history.append(point)
         previous_best = self._best
         previous_latest = self._latest
-        if previous_best is None or (
-            point["val_accuracy"] > previous_best["val_accuracy"]
+        # Only compare the incumbent and the new point, in epoch order.
+        if (
+            previous_best is None
+            or select_best(incumbent=previous_best, candidate=point) is point
         ):
             self._selection = point
             # A Best checkpoint cannot contain its own not-yet-known digest.
@@ -340,15 +322,21 @@ class EpochBoundaryCheckpoint(Checkpoint):
             best = self._save_checkpoint(
                 trainer=trainer, role="best", point=point
             )
-            write_json(path=self._workspace / "best.json", value=best)
+            write_json(
+                path=self._workspace / "best.json", value=best.model_dump()
+            )
             self._best = best
         best = self._best
         assert best is not None
         latest_record = self._save_checkpoint(
             trainer=trainer, role="latest", point=point
         )
-        latest: _LatestRecord = {**latest_record, "best": best}
-        write_json(path=self._workspace / "latest.json", value=latest)
+        latest = LatestCheckpointRecord.model_validate(
+            obj={**latest_record.model_dump(), "best": best}
+        )
+        write_json(
+            path=self._workspace / "latest.json", value=latest.model_dump()
+        )
         self._latest = latest
         self._validation = None
         self._remove_superseded(
@@ -359,10 +347,11 @@ class EpochBoundaryCheckpoint(Checkpoint):
         self,
         *,
         trainer: Trainer,
-        role: Literal["best", "latest"],
-        point: _HistoryPoint,
-    ) -> _Record:
-        path = self._checkpoints / f"{role}-{point['epoch']:06}.ckpt"
+        role: CheckpointRole,
+        point: ValidationPoint,
+    ) -> CheckpointRecord:
+        relative_path = checkpoint_path(role=role, epoch=point.epoch)
+        path = self._workspace / relative_path
         if path.exists() or path.is_symlink():
             raise FileExistsError(f"Checkpoint already exists: {path}")
         trainer.save_checkpoint(filepath=path, weights_only=False)
@@ -373,32 +362,32 @@ class EpochBoundaryCheckpoint(Checkpoint):
             raise RuntimeError(
                 f"Checkpoint changed during verification: {path}"
             )
-        return {
-            "schema_version": 1,
-            "role": role,
-            "run_id": self.run_id,
-            "fingerprint": self.fingerprint.digest,
-            "epoch": point["epoch"],
-            "global_step": point["global_step"],
-            "val_accuracy": point["val_accuracy"],
-            "checkpoint": path.relative_to(self._workspace).as_posix(),
-            "checkpoint_sha256": digest,
-            "checkpoint_bytes": size,
-        }
+        return CheckpointRecord(
+            schema_version=1,
+            role=role,
+            run_id=self.run_id,
+            fingerprint=self.fingerprint.digest,
+            epoch=point.epoch,
+            global_step=point.global_step,
+            val_accuracy=point.val_accuracy,
+            checkpoint=relative_path,
+            checkpoint_sha256=digest,
+            checkpoint_bytes=size,
+        )
 
     def _remove_superseded(
         self,
         *,
-        previous_best: _Record | None,
-        previous_latest: _LatestRecord | None,
+        previous_best: CheckpointRecord | None,
+        previous_latest: LatestCheckpointRecord | None,
     ) -> None:
         assert self._best is not None
         assert self._latest is not None
-        retained = {self._best["checkpoint"], self._latest["checkpoint"]}
+        retained = {self._best.checkpoint, self._latest.checkpoint}
         removed = False
         for record in (previous_best, previous_latest):
-            if record is not None and record["checkpoint"] not in retained:
-                (self._workspace / record["checkpoint"]).unlink()
+            if record is not None and record.checkpoint not in retained:
+                (self._workspace / record.checkpoint).unlink()
                 removed = True
         if removed:
             sync_directory(path=self._checkpoints)
@@ -421,9 +410,11 @@ class EpochBoundaryCheckpoint(Checkpoint):
             Ordered history, selected point and current Best recovery record.
         """
         return {
-            "history": self._history,
-            "selection": self._selection,
-            "best": self._best,
+            "history": [point.model_dump() for point in self._history],
+            "selection": self._selection.model_dump()
+            if self._selection
+            else None,
+            "best": self._best.model_dump() if self._best else None,
         }
 
     @override
