@@ -3657,3 +3657,29 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** A change to manifest membership has one owner. Unfinished
   recovery still reconciles artifacts, while finished-run verification never
   rewrites them.
+
+### 2026-11-21 · Architecture · Share Best and Latest checkpoint evidence rules
+- **Context:** Behavior-preserving checkpoint evidence refactor; baseline
+  `9e1b9ec`.
+- **Observation:** Epoch staging and publication independently declared the
+  record fields, named the checkpoint, and encoded earliest-Best selection.
+- **Evidence / reasoning:** Both paths now use the same record schema and
+  selection rule. Staging compares only the incumbent and the new point;
+  publication checks Best against the entire ordered history read from disk.
+- **Consequence:** The rule can change in one place without coupling staging's
+  durable write order to publication. Staged-v1 records and callback state
+  still persist as plain data, and only a successfully returned fit can
+  authorize creation of the separate completion marker.
+
+### 2026-11-21 · Library · Runtime iterable checks can advance the Python RNG
+- **Context:** Checkpoint evidence refactor; staging verifies that Latest
+  captures the Python RNG state at the epoch boundary.
+- **Observation:** The first post-change run failed three staging cases with
+  an RNG mismatch. The failing selector accepted an iterable of validation
+  points during checkpoint staging.
+- **Evidence / reasoning:** A focused probe showed that calling the selector
+  with the Jaxtyping/Beartype import hook installed advanced Python's RNG.
+  Direct model validation and serialization did not reproduce the change.
+- **Consequence:** The selector compares two explicit points. Staging compares
+  them once; publication applies the same comparison in epoch order. The
+  eight staging tests passed with the original assertions unchanged.
