@@ -265,10 +265,16 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         self.tracking_directory = directory
         try:
             client.set_tag(
-                run_id=run_id, key="storage_protocol", value="staged-v1"
+                run_id=run_id,
+                key="storage_protocol",
+                value="staged-v1",
+                synchronous=True,
             )
             client.set_tag(
-                run_id=run_id, key="publication_state", value="pending"
+                run_id=run_id,
+                key="publication_state",
+                value="pending",
+                synchronous=True,
             )
         except Exception as error:
             # Attachment checked RUNNING and has only attempted tag writes.

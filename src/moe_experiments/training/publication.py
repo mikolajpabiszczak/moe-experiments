@@ -504,7 +504,12 @@ def _publish_files(
         **manifest.files,
         MANIFEST_ARTIFACT: manifest_identity,
     }
-    client.set_tag(run_id=run_id, key="publication_state", value="publishing")
+    client.set_tag(
+        run_id=run_id,
+        key="publication_state",
+        value="publishing",
+        synchronous=True,
+    )
     for artifact, source in paths.items():
         identity = identities[artifact]
         if not _matches(
@@ -535,15 +540,29 @@ def _publish_files(
                 f"Staged artifact changed during publication: {artifact}"
             )
     client.set_tag(
-        run_id=run_id, key="fingerprint", value=bundle.fingerprint.digest
+        run_id=run_id,
+        key="fingerprint",
+        value=bundle.fingerprint.digest,
+        synchronous=True,
     )
-    client.set_tag(run_id=run_id, key="fingerprint_schema_version", value="2")
+    client.set_tag(
+        run_id=run_id,
+        key="fingerprint_schema_version",
+        value="2",
+        synchronous=True,
+    )
     client.set_tag(
         run_id=run_id,
         key="publication_manifest_sha256",
         value=manifest_identity.sha256,
+        synchronous=True,
     )
-    client.set_tag(run_id=run_id, key="publication_state", value="verified")
+    client.set_tag(
+        run_id=run_id,
+        key="publication_state",
+        value="verified",
+        synchronous=True,
+    )
     tagged = client.get_run(run_id=run_id)
     if (
         tagged.data.tags.get("fingerprint") != bundle.fingerprint.digest

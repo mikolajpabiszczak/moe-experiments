@@ -310,8 +310,12 @@ def _reserve(
             artifact_file="config/resolved.json",
         )
         if previous is None:
+            # Inference must not start before MLflow records the reservation.
             client.set_tag(
-                run_id=published.run_id, key="evaluation_run_id", value=run_id
+                run_id=published.run_id,
+                key="evaluation_run_id",
+                value=run_id,
+                synchronous=True,
             )
         workspace = _workspace(directory=directory, run_id=run_id)
         workspace.mkdir(parents=True)
@@ -346,6 +350,7 @@ def _publish_results(
             key=key,
             value=value,
             step=results.selected_global_step,
+            synchronous=True,
         )
     identity = _identity(path=path)
     client.log_artifact(
@@ -361,8 +366,18 @@ def _publish_results(
     )
     if _identity(path=published) != identity:
         raise RuntimeError("Published results failed verification")
-    client.set_tag(run_id=run_id, key="results_sha256", value=identity.sha256)
-    client.set_tag(run_id=run_id, key="publication_state", value="verified")
+    client.set_tag(
+        run_id=run_id,
+        key="results_sha256",
+        value=identity.sha256,
+        synchronous=True,
+    )
+    client.set_tag(
+        run_id=run_id,
+        key="publication_state",
+        value="verified",
+        synchronous=True,
+    )
     tags = client.get_run(run_id=run_id).data.tags
     if (
         tags.get("results_sha256") != identity.sha256
