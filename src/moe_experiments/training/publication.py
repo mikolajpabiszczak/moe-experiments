@@ -39,6 +39,7 @@ from moe_experiments.training._publication_manifest import (
     PublicationManifest,
     parse_manifest_for_download,
 )
+from moe_experiments.training._run_status import finish_run, record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     JsonValue,
@@ -52,7 +53,6 @@ from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
     _local_training_run,
 )
-from moe_experiments.training.tracking import _mark_failed as _mark_failed
 
 
 class _Completion(BaseModel):
@@ -572,9 +572,7 @@ def _publish_files(
         or tagged.data.tags.get("publication_state") != "verified"
     ):
         raise RuntimeError("Publication tags could not be verified")
-    client.set_terminated(run_id=run_id, status="FINISHED")
-    if client.get_run(run_id=run_id).info.status != "FINISHED":
-        raise RuntimeError("Training run status could not be verified")
+    finish_run(client=client, run_id=run_id, run_kind="Training")
 
 
 def _published_bundle(
@@ -688,7 +686,11 @@ def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
             shutil.rmtree(path=workspace)
             sync_directory(path=workspace.parent)
     except BaseException as error:
-        _mark_failed(client=client, run_id=run_id, error=error)
+        record_run_failure(
+            client=client,
+            run_id=run_id,
+            interrupted=isinstance(error, KeyboardInterrupt),
+        )
         raise
 
 
