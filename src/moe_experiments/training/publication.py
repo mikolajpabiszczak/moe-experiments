@@ -37,6 +37,7 @@ from moe_experiments.training._epoch_metrics import (
     accuracy_name,
     required_training_names,
 )
+from moe_experiments.training._publication_commit import commit_publication
 from moe_experiments.training._publication_manifest import (
     BEST_RECORD_ARTIFACT,
     COMPLETION_ARTIFACT,
@@ -47,7 +48,7 @@ from moe_experiments.training._publication_manifest import (
     PublicationManifest,
     parse_manifest_for_download,
 )
-from moe_experiments.training._run_status import finish_run, record_run_failure
+from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     JsonValue,
@@ -497,40 +498,16 @@ def _publish_files(
             raise RuntimeError(
                 f"Staged artifact changed during publication: {artifact}"
             )
-    client.set_tag(
+    commit_publication(
+        client=client,
         run_id=run_id,
-        key="fingerprint",
-        value=bundle.fingerprint.digest,
-        synchronous=True,
+        expected_tags={
+            "fingerprint": bundle.fingerprint.digest,
+            "fingerprint_schema_version": "2",
+            "publication_manifest_sha256": manifest_identity.sha256,
+        },
+        run_kind="Training",
     )
-    client.set_tag(
-        run_id=run_id,
-        key="fingerprint_schema_version",
-        value="2",
-        synchronous=True,
-    )
-    client.set_tag(
-        run_id=run_id,
-        key="publication_manifest_sha256",
-        value=manifest_identity.sha256,
-        synchronous=True,
-    )
-    client.set_tag(
-        run_id=run_id,
-        key="publication_state",
-        value="verified",
-        synchronous=True,
-    )
-    tagged = client.get_run(run_id=run_id)
-    if (
-        tagged.data.tags.get("fingerprint") != bundle.fingerprint.digest
-        or tagged.data.tags.get("fingerprint_schema_version") != "2"
-        or tagged.data.tags.get("publication_manifest_sha256")
-        != manifest_identity.sha256
-        or tagged.data.tags.get("publication_state") != "verified"
-    ):
-        raise RuntimeError("Publication tags could not be verified")
-    finish_run(client=client, run_id=run_id, run_kind="Training")
 
 
 def _published_bundle(
