@@ -36,7 +36,8 @@ from moe_experiments.training._evaluation_eligibility import (
     retry_recovery,
     verify_finished_recovery,
 )
-from moe_experiments.training._run_status import finish_run, record_run_failure
+from moe_experiments.training._publication_commit import commit_publication
+from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.build import (
     build_cifar100_data_module,
     build_classification_module,
@@ -326,25 +327,12 @@ def _publish_results(
     )
     if published_identity != identity:
         raise RuntimeError("Published results failed verification")
-    client.set_tag(
+    commit_publication(
+        client=client,
         run_id=run_id,
-        key="results_sha256",
-        value=identity.sha256,
-        synchronous=True,
+        expected_tags={"results_sha256": identity.sha256},
+        run_kind="Evaluation",
     )
-    client.set_tag(
-        run_id=run_id,
-        key="publication_state",
-        value="verified",
-        synchronous=True,
-    )
-    tags = client.get_run(run_id=run_id).data.tags
-    if (
-        tags.get("results_sha256") != identity.sha256
-        or tags.get("publication_state") != "verified"
-    ):
-        raise RuntimeError("Evaluation publication tags could not be verified")
-    finish_run(client=client, run_id=run_id, run_kind="Evaluation")
 
 
 def _publish_staged_results(

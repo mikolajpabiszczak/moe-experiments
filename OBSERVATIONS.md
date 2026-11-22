@@ -3857,3 +3857,30 @@ for recipe provenance and baseline-count wording only.
   tracking order visible in the callers. Read-only publication verification
   still retrieves checkpoint bytes before evaluation preflight; preflight
   remains before loading checkpoint state or mutating the tracking store.
+
+### 2026-11-22 · Implementation · Share publication commit mechanics, not evidence
+- **Context:** Prove publication once, maintenance Step 1; baseline
+  `3ff78c2`, implementation `8fd0931`. No full experiment runs.
+- **Observation:** Training and evaluation now use one synchronous tag write and
+  readback sequence before recording FINISHED. Artifact evidence checks and
+  cleanup remain with each publisher; FINISHED verification stays read-only.
+- **Evidence / reasoning:** The unchanged publication, staged evaluation,
+  entrypoint and tracking suites passed before and after. Whole-`src`
+  Debtmap 0.24.1 fell from 300.77 to 268.38 (−32.39). The 32.39-point
+  `_publish_files` finding disappeared, with no new findings.
+- **Consequence:** Keep publication-specific evidence in the callers and apply
+  changes to the tag commit sequence in one place.
+
+### 2026-11-22 · Implementation · One record per published artifact
+- **Context:** Prove publication once, maintenance Step 2; baseline
+  `db9bc58`, implementation `74664cc`. No full experiment runs.
+- **Observation:** Training publication uses one ordered list of artifact paths,
+  sources and identities for manifest creation, upload reconciliation and
+  verification. The manifest's own record joins the list after encoding, so
+  both passes include it without adding a self-entry to the manifest.
+- **Evidence / reasoning:** The unchanged publication and staged evaluation
+  suites passed before and after. Whole-`src` Debtmap 0.24.1 stayed at 268.38
+  with the same 16 findings, down 32.39 from the initial scan. The owner
+  approved proceeding despite no incremental improvement.
+- **Consequence:** Both passes read the source and identity from the same
+  record. This simplifies bookkeeping but adds no measured debt reduction.
