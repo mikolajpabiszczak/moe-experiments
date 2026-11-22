@@ -849,8 +849,10 @@ process-liveness guarantee. The source is verified as above.
   10000 samples and valid metrics, is published without inference.
 - An existing but invalid staged payload is an error requiring inspection.
 - Without a staged payload, recovery fails unless `--retry-inference` is given,
-  which then requires `--root` and `--repository`. The source's Best SHA-256
-  must equal the attempt's `checkpoint_sha256`. A RUNNING prior attempt is
+  which then requires `--root` and `--repository`. The attempt's
+  `mlflow.parentRunId` must name the verified source before retry can run
+  inference or change any attempt record. The source's Best SHA-256 must
+  equal the attempt's `checkpoint_sha256`. A RUNNING prior attempt is
   marked FAILED; its record and staging are retained. Attempt N+1 is created as
   above with `evaluation_attempt=N+1` and `previous_evaluation_run_id`, without
   changing the reservation, then runs inference, staging and publication.
