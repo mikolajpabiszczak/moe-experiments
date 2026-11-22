@@ -6,10 +6,10 @@ from urllib.parse import quote, unquote, urlparse
 
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.loggers import MLFlowLogger as NativeMLFlowLogger
-from loguru import logger
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
+from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     _canonical_json_bytes,
@@ -209,27 +209,6 @@ def _local_training_run(
     return directory, client, run
 
 
-def _mark_failed(
-    *,
-    client: MlflowClient,
-    run_id: str,
-    error: BaseException,
-    known_running: bool = False,
-) -> None:
-    try:
-        # A termination write can succeed even if MLflow reports an error.
-        if not known_running and (
-            client.get_run(run_id=run_id).info.status != "RUNNING"
-        ):
-            return
-        status = "KILLED" if isinstance(error, KeyboardInterrupt) else "FAILED"
-        client.set_terminated(run_id=run_id, status=status)
-    except Exception as cleanup_error:
-        logger.exception(
-            "Could not record failure for run {}: {}", run_id, cleanup_error
-        )
-
-
 class DeferredPublicationMLFlowLogger(MLFlowLogger):
     """Log an existing staged training run without premature success.
 
@@ -263,6 +242,7 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             log_model=False,
         )
         self.tracking_directory = directory
+        self._attached_client = client
         self._attached_run_id = run_id
         try:
             client.set_tag(
@@ -277,10 +257,13 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
                 value="pending",
                 synchronous=True,
             )
-        except Exception as error:
+        except Exception:
             # Attachment checked RUNNING and has only attempted tag writes.
-            _mark_failed(
-                client=client, run_id=run_id, error=error, known_running=True
+            record_run_failure(
+                client=client,
+                run_id=run_id,
+                interrupted=False,
+                known_running=True,
             )
             raise
 
@@ -298,25 +281,20 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         """
         if status in ("success", "finished"):
             return
-        # Detect Ctrl+C without requiring the optional interruption callback.
-        if status == "failed" and isinstance(
-            sys.exception(), KeyboardInterrupt
-        ):
-            self.interrupted = True
-        try:
-            # Lightning can fail before the native logger first initializes.
-            run = self.experiment.get_run(run_id=self._attached_run_id)
-            if run.info.status == "RUNNING":
-                super().finalize(status=status)
-        except Exception as cleanup_error:
-            if status != "failed":
-                raise
-            # Lightning calls this before reraising the original fit error.
-            logger.exception(
-                "Could not record failure for run {}: {}",
-                self._attached_run_id,
-                cleanup_error,
+        if status == "failed":
+            # Preserve any interrupt the callback saved before a later hook.
+            if isinstance(sys.exception(), KeyboardInterrupt):
+                self.interrupted = True
+            # Lightning may fail before its native logger initializes.
+            record_run_failure(
+                client=self._attached_client,
+                run_id=self._attached_run_id,
+                interrupted=self.interrupted,
             )
+            return
+        run = self.experiment.get_run(run_id=self._attached_run_id)
+        if run.info.status == "RUNNING":
+            super().finalize(status=status)
 
 
 def prepare_training_store(
@@ -453,7 +431,11 @@ def create_deferred_training_run(
             artifact_file="fingerprint/inputs.json",
         )
     except BaseException as error:
-        _mark_failed(client=client, run_id=run_id, error=error)
+        record_run_failure(
+            client=client,
+            run_id=run_id,
+            interrupted=isinstance(error, KeyboardInterrupt),
+        )
         raise
     return tracking_logger, run_id
 

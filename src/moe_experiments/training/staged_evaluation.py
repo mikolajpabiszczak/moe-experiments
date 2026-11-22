@@ -32,13 +32,13 @@ from moe_experiments.training._evaluation_eligibility import (
     retry_recovery,
     verify_finished_recovery,
 )
+from moe_experiments.training._run_status import finish_run, record_run_failure
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
     PublishedTraining,
     _download,
     _identity,
-    _mark_failed,
     verify_published_training,
 )
 from moe_experiments.training.tracking import (
@@ -300,7 +300,11 @@ def _reserve(
         workspace.mkdir(parents=True)
         sync_directory(path=workspace.parent)
     except BaseException as error:
-        _mark_failed(client=client, run_id=run_id, error=error)
+        record_run_failure(
+            client=client,
+            run_id=run_id,
+            interrupted=isinstance(error, KeyboardInterrupt),
+        )
         raise
     return run_id
 
@@ -363,9 +367,7 @@ def _publish_results(
         or tags.get("publication_state") != "verified"
     ):
         raise RuntimeError("Evaluation publication tags could not be verified")
-    client.set_terminated(run_id=run_id, status="FINISHED")
-    if client.get_run(run_id=run_id).info.status != "FINISHED":
-        raise RuntimeError("Evaluation run status could not be verified")
+    finish_run(client=client, run_id=run_id, run_kind="Evaluation")
 
 
 def _publish_staged_results(
@@ -395,7 +397,11 @@ def _record_attempt_failure(
     try:
         yield
     except BaseException as error:
-        _mark_failed(client=client, run_id=run_id, error=error)
+        record_run_failure(
+            client=client,
+            run_id=run_id,
+            interrupted=isinstance(error, KeyboardInterrupt),
+        )
         raise
 
 
