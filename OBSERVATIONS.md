@@ -3820,3 +3820,21 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** `_artifact_files.py` owns measurement and measured download
   using the existing MLflow client. Callers still own validation order, which
   evidence to compare, and whether to repair or reject a mismatch.
+
+### 2026-11-22 · Implementation · Share the epoch metric inventory
+- **Context:** Candidate 1, behavior-preserving maintenance; baseline
+  `ace3f0a`, implementation `1d5a430`. No full experiment runs.
+- **Observation:** Epoch logging and publication now use the same names.
+  The routing name order matches the logger's accumulated values, but
+  publication still determines which keys are required from verified config,
+  independently of what was logged. Per-layer top-k `aux_loss` remains a
+  diagnostic even when the two auxiliary training keys are disabled.
+- **Evidence / reasoning:** The unchanged module, publication, entrypoint
+  and staged evaluation suites passed before and after. The same whole-`src`
+  Debtmap 0.24.1 command scored 352.09 before and 325.63 after (−26.46).
+  The 29.48-point `_metric_names` finding disappeared. The adjacent
+  `_validate_run_contents` finding rose from 19.79 to 23.13, and the new
+  naming module had no finding.
+- **Consequence:** Change a naming rule in one place, but keep tests' expected
+  persisted names independent so a shared naming mistake cannot hide behind
+  agreement between logging and publication.
