@@ -1,10 +1,78 @@
-"""Assemble production classification models from resolved configuration."""
+"""Assemble and preflight production components from resolved configuration."""
+
+from pathlib import Path
 
 import torch
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.models.vit import ViT
 from moe_experiments.training.module import ClassificationModule
+
+
+def validate_execution_preflight(*, config: ExperimentConfig) -> None:
+    """Reject unsupported execution settings before starting lifecycle work.
+
+    Args:
+        config: Resolved experiment configuration to check.
+
+    Raises:
+        ValueError: If soft routing requests a nonzero auxiliary loss weight.
+        RuntimeError: If the requested CUDA or MPS device is unavailable.
+    """
+    moe = config.model.moe
+    if (
+        moe is not None
+        and moe.routing_mode == "soft_moe"
+        and moe.aux_loss_weight != 0.0
+    ):
+        raise ValueError("soft_moe requires aux_loss_weight=0.0")
+
+    device = config.runtime.device
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("Requested CUDA device is unavailable")
+    if device == "mps" and not torch.backends.mps.is_available():
+        raise RuntimeError("Requested MPS device is unavailable")
+
+
+def build_cifar100_data_module(
+    *, config: ExperimentConfig, root: Path, split_path: Path | None
+) -> CIFAR100DataModule:
+    """Construct a data module without resolving paths or preparing data.
+
+    Args:
+        config: Resolved experiment configuration with model and data settings.
+        root: Resolved prepared CIFAR-100 root.
+        split_path: Resolved persisted split path, or None for test-only setup.
+
+    Returns:
+        Data module ready for the caller to prepare and set up.
+
+    Raises:
+        ValueError: If model settings are incompatible with native CIFAR-100
+            or dropping incomplete batches would leave no training batches.
+    """
+    settings = config.model
+    data = config.data
+    return CIFAR100DataModule(
+        root=root,
+        split_path=split_path,
+        seed=config.seed,
+        image_size=settings.image_size,
+        in_channels=settings.in_channels,
+        num_classes=settings.num_classes,
+        dataset=data.dataset,
+        train_size=data.train_size,
+        val_size=data.val_size,
+        split_seed=data.split_seed,
+        crop_padding=data.crop_padding,
+        horizontal_flip_prob=data.horizontal_flip_prob,
+        autoaugment=data.autoaugment,
+        batch_size=data.batch_size,
+        num_workers=data.num_workers,
+        pin_memory=data.pin_memory,
+        train_drop_last=data.train_drop_last,
+    )
 
 
 def build_classification_module(

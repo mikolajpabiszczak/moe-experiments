@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import Annotated
 
-import torch
 import typer
 from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.callbacks import LearningRateMonitor
@@ -10,8 +9,11 @@ from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.config.loader import load_config
-from moe_experiments.data.datamodule import CIFAR100DataModule
-from moe_experiments.training.build import build_classification_module
+from moe_experiments.training.build import (
+    build_cifar100_data_module,
+    build_classification_module,
+    validate_execution_preflight,
+)
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     compute_fingerprint,
@@ -102,42 +104,13 @@ def train(
         MlflowException: If MLflow tracking operations fail.
     """
     experiment = load_config(path=config)
-    moe = experiment.model.moe
-    if (
-        moe is not None
-        and moe.routing_mode == "soft_moe"
-        and moe.aux_loss_weight != 0.0
-    ):
-        raise ValueError("soft_moe requires aux_loss_weight=0.0")
-
+    validate_execution_preflight(config=experiment)
     device = experiment.runtime.device
-    if device == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("Requested CUDA device is unavailable")
-    if device == "mps" and not torch.backends.mps.is_available():
-        raise RuntimeError("Requested MPS device is unavailable")
 
     root_path = root.resolve()
     split_path = split.resolve()
-    data = experiment.data
-    model_settings = experiment.model
-    data_module = CIFAR100DataModule(
-        root=root_path,
-        split_path=split_path,
-        seed=experiment.seed,
-        image_size=model_settings.image_size,
-        in_channels=model_settings.in_channels,
-        num_classes=model_settings.num_classes,
-        dataset=data.dataset,
-        train_size=data.train_size,
-        val_size=data.val_size,
-        split_seed=data.split_seed,
-        crop_padding=data.crop_padding,
-        horizontal_flip_prob=data.horizontal_flip_prob,
-        autoaugment=data.autoaugment,
-        batch_size=data.batch_size,
-        num_workers=data.num_workers,
-        pin_memory=data.pin_memory,
-        train_drop_last=data.train_drop_last,
+    data_module = build_cifar100_data_module(
+        config=experiment, root=root_path, split_path=split_path
     )
     data_module.prepare_data()
     data_module.setup(stage="fit")
