@@ -3857,3 +3857,16 @@ for recipe provenance and baseline-count wording only.
   tracking order visible in the callers. Read-only publication verification
   still retrieves checkpoint bytes before evaluation preflight; preflight
   remains before loading checkpoint state or mutating the tracking store.
+
+### 2026-11-22 · Implementation · Share publication commit mechanics, not evidence
+- **Context:** Prove publication once, maintenance Step 1; baseline
+  `3ff78c2`, implementation `8fd0931`. No full experiment runs.
+- **Observation:** Training and evaluation now use one synchronous tag write and
+  readback sequence before recording FINISHED. Artifact evidence checks and
+  cleanup remain with each publisher; FINISHED verification stays read-only.
+- **Evidence / reasoning:** The unchanged publication, staged evaluation,
+  entrypoint and tracking suites passed before and after. Whole-`src`
+  Debtmap 0.24.1 fell from 300.77 to 268.38 (−32.39). The 32.39-point
+  `_publish_files` finding disappeared, with no new findings.
+- **Consequence:** Keep publication-specific evidence in the callers and apply
+  changes to the tag commit sequence in one place.
