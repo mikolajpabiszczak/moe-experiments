@@ -3782,3 +3782,24 @@ for recipe provenance and baseline-count wording only.
   finalization, so Lightning and the CLI fallback share it. Preserve the run ID
   for diagnostics even if reading the run fails, and leave successful status to
   verified publication.
+
+### 2026-11-22 · Architecture · Share MLflow run-status operations
+- **Context:** Candidate 1, behavior-preserving maintenance; baseline
+  `25604ae`, implementation `820fa6f`. No experiment runs.
+- **Observation:** The private run-status module owns best-effort failure
+  recording and strict FINISHED write/readback. The deferred logger can use
+  its validated client and attached run ID before Lightning initializes its
+  native logger. The active exception and the callback's saved interrupt flag
+  still distinguish Ctrl-C from ordinary failures.
+- **Evidence / reasoning:** A termination can commit before returning an error.
+  The failure path rereads status when an earlier termination may have
+  committed and leaves it alone if the read fails or the run is not RUNNING.
+  The unchanged tracking, entrypoint, publication and staged-evaluation suites
+  passed before and after, including early fit failure, interrupt status,
+  original exception identity, a lost FINISHED reply, async logging and
+  recovery. Ruff lint and formatting, type checking and Git whitespace checks
+  passed.
+- **Consequence:** Each publisher still verifies its own evidence and
+  synchronous lifecycle tags before finishing, and cleans staging only after
+  confirmed success. Explicit evaluation retry still requires the prior
+  RUNNING attempt's FAILED write to succeed before creating its successor.
