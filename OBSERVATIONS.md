@@ -3765,3 +3765,20 @@ for recipe provenance and baseline-count wording only.
   paths rejected it as inconsistent.
 - **Consequence:** Preserve the key-presence check before interpreting the
   reservation value. A malformed reservation does not permit first inference.
+
+### 2026-11-22 · Implementation · Preserve the original fit error
+- **Context:** Deferred training failure recording; baseline `f8246a5`,
+  corrected regression `1a8c656`.
+- **Observation:** Lightning finalizes loggers before reraising a fit error.
+  A second error during the MLflow termination write could therefore replace
+  the exception that explains why fitting stopped.
+- **Evidence / reasoning:** The original test omitted Trainer settings, allowing
+  Lightning setup warnings to preempt its failure callback. The reviewed setup
+  correction reused the fixture's epoch and logging settings and the existing
+  train-loader advisory scope. With the corrected test, the unfixed logger
+  surfaced the injected termination error; the fixed logger separately logged
+  that error and the caller received the original fit exception object.
+- **Consequence:** The deferred logger guards failure recording inside
+  finalization, so Lightning and the CLI fallback share it. Preserve the run ID
+  for diagnostics even if reading the run fails, and leave successful status to
+  verified publication.

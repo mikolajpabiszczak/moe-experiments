@@ -258,7 +258,7 @@ def train(
             run_id=run_id,
         )
     except BaseException:
-        tracking_logger._finalize_after_error(run_id=run_id)
+        tracking_logger.finalize(status="failed")
         raise
     logger.info(
         "Published verified MLflow run {} with fingerprint {}",
