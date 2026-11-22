@@ -16,6 +16,11 @@ from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field
 
 from moe_experiments.config.experiment import ExperimentConfig
+from moe_experiments.training._artifact_files import (
+    ArtifactIdentity,
+    identify_file,
+    read_artifact,
+)
 from moe_experiments.training._checkpoint_evidence import (
     validate_completed_checkpoints,
 )
@@ -35,7 +40,6 @@ from moe_experiments.training._publication_manifest import (
     FINGERPRINT_ARTIFACT,
     LATEST_RECORD_ARTIFACT,
     MANIFEST_ARTIFACT,
-    ArtifactIdentity,
     PublicationManifest,
     parse_manifest_for_download,
 )
@@ -45,10 +49,7 @@ from moe_experiments.training.fingerprint import (
     JsonValue,
     _canonical_json_bytes,
 )
-from moe_experiments.training.staging import (
-    EpochBoundaryCheckpoint,
-    _file_identity,
-)
+from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
     _local_training_run,
@@ -407,21 +408,6 @@ def _validate_run_contents(
             raise ValueError("Validation metrics disagree with staged history")
 
 
-def _identity(*, path: Path) -> ArtifactIdentity:
-    digest, size = _file_identity(path=path)
-    return ArtifactIdentity(sha256=digest, bytes=size)
-
-
-def _download(
-    *, client: MlflowClient, run_id: str, artifact: str, destination: Path
-) -> Path:
-    return Path(
-        client.download_artifacts(
-            run_id=run_id, path=artifact, dst_path=str(object=destination)
-        )
-    )
-
-
 def _artifact_exists(
     *, client: MlflowClient, run_id: str, artifact: str
 ) -> bool:
@@ -444,13 +430,13 @@ def _matches(
 ) -> bool:
     if not _artifact_exists(client=client, run_id=run_id, artifact=artifact):
         return False
-    downloaded = _download(
+    _, downloaded_identity = read_artifact(
         client=client,
         run_id=run_id,
         artifact=artifact,
         destination=destination,
     )
-    return _identity(path=downloaded) == identity
+    return downloaded_identity == identity
 
 
 def _publish_files(
@@ -465,11 +451,10 @@ def _publish_files(
     downloads = temporary / "downloads"
     sources.mkdir()
     downloads.mkdir()
-    config_path = _download(
-        client=client,
-        run_id=run_id,
-        artifact=CONFIG_ARTIFACT,
-        destination=sources,
+    config_path = Path(
+        client.download_artifacts(
+            run_id=run_id, path=CONFIG_ARTIFACT, dst_path=str(object=sources)
+        )
     )
     _validate_run_contents(
         client=client, run=run, bundle=bundle, config_path=config_path
@@ -487,7 +472,9 @@ def _publish_files(
     manifest = PublicationManifest(
         schema_version=1,
         run_id=run_id,
-        files={path: _identity(path=source) for path, source in paths.items()},
+        files={
+            path: identify_file(path=source) for path, source in paths.items()
+        },
     )
     manifest.validate_checkpoints(
         best=bundle.best.checkpoint, latest=bundle.latest.checkpoint
@@ -498,7 +485,7 @@ def _publish_files(
         data=manifest.encode(),
         encoding="utf-8",
     )
-    manifest_identity = _identity(path=manifest_path)
+    manifest_identity = identify_file(path=manifest_path)
     paths[MANIFEST_ARTIFACT] = manifest_path
     identities = {
         **manifest.files,
@@ -535,7 +522,7 @@ def _publish_files(
             raise RuntimeError(
                 f"Published artifact failed verification: {artifact}"
             )
-        if _identity(path=paths[artifact]) != identity:
+        if identify_file(path=paths[artifact]) != identity:
             raise RuntimeError(
                 f"Staged artifact changed during publication: {artifact}"
             )
@@ -585,27 +572,26 @@ def _published_bundle(
         or tags.get("fingerprint_schema_version") != "2"
     ):
         raise ValueError("Finished run lacks verified publication tags")
-    manifest_path = _download(
+    manifest_path, manifest_identity = read_artifact(
         client=client,
         run_id=run_id,
         artifact=MANIFEST_ARTIFACT,
         destination=destination,
     )
-    manifest_digest = _identity(path=manifest_path).sha256
-    if tags.get("publication_manifest_sha256") != manifest_digest:
+    if tags.get("publication_manifest_sha256") != manifest_identity.sha256:
         raise ValueError("Published manifest digest does not match its tag")
     manifest = parse_manifest_for_download(
         data=_read_object(path=manifest_path), run_id=run_id
     )
     paths: dict[str, Path] = {}
     for artifact, identity in manifest.files.items():
-        path = _download(
+        path, downloaded_identity = read_artifact(
             client=client,
             run_id=run_id,
             artifact=artifact,
             destination=destination,
         )
-        if _identity(path=path) != identity:
+        if downloaded_identity != identity:
             raise ValueError(
                 f"Published artifact failed verification: {artifact}"
             )

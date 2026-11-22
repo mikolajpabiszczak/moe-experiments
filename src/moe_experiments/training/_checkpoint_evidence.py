@@ -7,6 +7,7 @@ from typing import cast
 
 import torch
 
+from moe_experiments.training._artifact_files import measure_file
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
     CheckpointRecord,
@@ -14,7 +15,6 @@ from moe_experiments.training._checkpoint_format import (
     ValidationPoint,
     select_best,
 )
-from moe_experiments.training.staging import _file_identity
 
 
 def _has_single_state(*, value: object) -> bool:
@@ -81,7 +81,7 @@ def _checkpoint(
 ) -> dict[str, object]:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Checkpoint is not a regular file: {path}")
-    if _file_identity(path=path) != (
+    if measure_file(path=path) != (
         record.checkpoint_sha256,
         record.checkpoint_bytes,
     ):

@@ -4,6 +4,8 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from moe_experiments.training._artifact_files import ArtifactIdentity
+
 CONFIG_ARTIFACT: Final = "config/resolved.json"
 FINGERPRINT_ARTIFACT: Final = "fingerprint/inputs.json"
 BEST_RECORD_ARTIFACT: Final = "recovery/best.json"
@@ -20,15 +22,6 @@ _REQUIRED: Final = frozenset(
         COMPLETION_ARTIFACT,
     }
 )
-
-
-class ArtifactIdentity(BaseModel):
-    """Digest and size of a file included in training publication."""
-
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    bytes: int = Field(gt=0)
 
 
 class PublicationManifest(BaseModel):

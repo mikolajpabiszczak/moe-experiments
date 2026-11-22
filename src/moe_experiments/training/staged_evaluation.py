@@ -25,6 +25,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from torch import Tensor
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
+from moe_experiments.training._artifact_files import (
+    identify_file,
+    read_artifact,
+)
 from moe_experiments.training._durable_files import sync_directory, write_json
 from moe_experiments.training._evaluation_eligibility import (
     finished_evaluation,
@@ -37,8 +41,6 @@ from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
     PublishedTraining,
-    _download,
-    _identity,
     verify_published_training,
 )
 from moe_experiments.training.tracking import (
@@ -215,13 +217,13 @@ def _verify_finished(
     destination = Path(
         tempfile.mkdtemp(dir=temporary, prefix="published-results-")
     )
-    path = _download(
+    path, identity = read_artifact(
         client=client,
         run_id=attempt.info.run_id,
         artifact="evaluation/results.json",
         destination=destination,
     )
-    if _identity(path=path).sha256 != tags.get("results_sha256"):
+    if identity.sha256 != tags.get("results_sha256"):
         raise ValueError("Published results digest does not match its tag")
     _read_results(path=path, attempt=attempt, published=published)
 
@@ -335,11 +337,11 @@ def _publish_results(
             step=results.selected_global_step,
             synchronous=True,
         )
-    identity = _identity(path=path)
+    identity = identify_file(path=path)
     client.log_artifact(
         run_id=run_id, local_path=str(object=path), artifact_path="evaluation"
     )
-    published = _download(
+    _, published_identity = read_artifact(
         client=client,
         run_id=run_id,
         artifact="evaluation/results.json",
@@ -347,7 +349,7 @@ def _publish_results(
             tempfile.mkdtemp(dir=temporary, prefix="published-results-")
         ),
     )
-    if _identity(path=published) != identity:
+    if published_identity != identity:
         raise RuntimeError("Published results failed verification")
     client.set_tag(
         run_id=run_id,

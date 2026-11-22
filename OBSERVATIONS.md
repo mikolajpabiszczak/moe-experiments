@@ -3803,3 +3803,20 @@ for recipe provenance and baseline-count wording only.
   synchronous lifecycle tags before finishing, and cleans staging only after
   confirmed success. Explicit evaluation retry still requires the prior
   RUNNING attempt's FAILED write to succeed before creating its successor.
+
+### 2026-11-22 · Architecture · Share artifact identity and readback
+- **Context:** Candidate 2, behavior-preserving maintenance; baseline
+  `6bb192b`, implementation `bd67a06`. No experiment runs.
+- **Observation:** Checkpoint staging and verification need raw file measurement,
+  not the publication model's positive-size check. Training and evaluation
+  publication both need measured readback, but they compare different evidence
+  depending on whether they are publishing bytes or checking a digest tag.
+- **Evidence / reasoning:** The unchanged staging, publication,
+  staged-evaluation and entrypoint suites passed before and after. They cover
+  exact Best and Latest bytes, corrupt readback, unfinished-run replacement,
+  finished-run rejection, and evaluation recovery without repeated inference.
+  Ruff lint and formatting, type checking, Git whitespace checks and the
+  implementation commit hooks passed.
+- **Consequence:** `_artifact_files.py` owns measurement and measured download
+  using the existing MLflow client. Callers still own validation order, which
+  evidence to compare, and whether to repair or reject a mismatch.
