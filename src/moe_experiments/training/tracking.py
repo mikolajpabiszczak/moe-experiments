@@ -263,6 +263,7 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             log_model=False,
         )
         self.tracking_directory = directory
+        self._attached_run_id = run_id
         try:
             client.set_tag(
                 run_id=run_id,
@@ -302,11 +303,9 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             sys.exception(), KeyboardInterrupt
         ):
             self.interrupted = True
-        run_id: str | None = None
         try:
             # Lightning can fail before the native logger first initializes.
-            run_id = self.run_id
-            run = self.experiment.get_run(run_id=run_id)
+            run = self.experiment.get_run(run_id=self._attached_run_id)
             if run.info.status == "RUNNING":
                 super().finalize(status=status)
         except Exception as cleanup_error:
@@ -315,7 +314,7 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             # Lightning calls this before reraising the original fit error.
             logger.exception(
                 "Could not record failure for run {}: {}",
-                run_id,
+                self._attached_run_id,
                 cleanup_error,
             )
 
