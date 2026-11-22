@@ -84,6 +84,13 @@ class _Bundle:
     paths: dict[str, Path]
 
 
+@dataclass(frozen=True)
+class _PublicationFile:
+    artifact: str
+    source: Path
+    identity: ArtifactIdentity
+
+
 def _read_object(*, path: Path) -> dict[str, JsonValue]:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Expected a regular file: {path}")
@@ -436,17 +443,22 @@ def _publish_files(
     inputs.write_bytes(
         data=_canonical_json_bytes(payload=bundle.fingerprint.payload)
     )
-    paths = {
-        **bundle.paths,
-        FINGERPRINT_ARTIFACT: inputs,
-        CONFIG_ARTIFACT: config_path,
-    }
+    files = [
+        _PublicationFile(
+            artifact=artifact,
+            source=source,
+            identity=identify_file(path=source),
+        )
+        for artifact, source in {
+            **bundle.paths,
+            FINGERPRINT_ARTIFACT: inputs,
+            CONFIG_ARTIFACT: config_path,
+        }.items()
+    ]
     manifest = PublicationManifest(
         schema_version=1,
         run_id=run_id,
-        files={
-            path: identify_file(path=source) for path, source in paths.items()
-        },
+        files={file.artifact: file.identity for file in files},
     )
     manifest.validate_checkpoints(
         best=bundle.best.checkpoint, latest=bundle.latest.checkpoint
@@ -457,46 +469,45 @@ def _publish_files(
         data=manifest.encode(),
         encoding="utf-8",
     )
-    manifest_identity = identify_file(path=manifest_path)
-    paths[MANIFEST_ARTIFACT] = manifest_path
-    identities = {
-        **manifest.files,
-        MANIFEST_ARTIFACT: manifest_identity,
-    }
+    manifest_file = _PublicationFile(
+        artifact=MANIFEST_ARTIFACT,
+        source=manifest_path,
+        identity=identify_file(path=manifest_path),
+    )
+    files.append(manifest_file)
     client.set_tag(
         run_id=run_id,
         key="publication_state",
         value="publishing",
         synchronous=True,
     )
-    for artifact, source in paths.items():
-        identity = identities[artifact]
+    for file in files:
         if not _matches(
             client=client,
             run_id=run_id,
-            artifact=artifact,
-            identity=identity,
+            artifact=file.artifact,
+            identity=file.identity,
             destination=downloads,
         ):
             client.log_artifact(
                 run_id=run_id,
-                local_path=str(object=source),
-                artifact_path=str(object=PurePosixPath(artifact).parent),
+                local_path=str(object=file.source),
+                artifact_path=str(object=PurePosixPath(file.artifact).parent),
             )
-    for artifact, identity in identities.items():
+    for file in files:
         if not _matches(
             client=client,
             run_id=run_id,
-            artifact=artifact,
-            identity=identity,
+            artifact=file.artifact,
+            identity=file.identity,
             destination=downloads,
         ):
             raise RuntimeError(
-                f"Published artifact failed verification: {artifact}"
+                f"Published artifact failed verification: {file.artifact}"
             )
-        if identify_file(path=paths[artifact]) != identity:
+        if identify_file(path=file.source) != file.identity:
             raise RuntimeError(
-                f"Staged artifact changed during publication: {artifact}"
+                f"Staged artifact changed during publication: {file.artifact}"
             )
     commit_publication(
         client=client,
@@ -504,7 +515,7 @@ def _publish_files(
         expected_tags={
             "fingerprint": bundle.fingerprint.digest,
             "fingerprint_schema_version": "2",
-            "publication_manifest_sha256": manifest_identity.sha256,
+            "publication_manifest_sha256": manifest_file.identity.sha256,
         },
         run_kind="Training",
     )
