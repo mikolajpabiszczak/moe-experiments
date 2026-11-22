@@ -37,7 +37,11 @@ from moe_experiments.training._evaluation_eligibility import (
     verify_finished_recovery,
 )
 from moe_experiments.training._run_status import finish_run, record_run_failure
-from moe_experiments.training.build import build_classification_module
+from moe_experiments.training.build import (
+    build_cifar100_data_module,
+    build_classification_module,
+    validate_execution_preflight,
+)
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
     PublishedTraining,
@@ -98,18 +102,7 @@ def _prepare_inference(
     *, published: PublishedTraining, root: Path
 ) -> tuple[ClassificationModule, CIFAR100DataModule]:
     config = published.config
-    moe = config.model.moe
-    if (
-        moe is not None
-        and moe.routing_mode == "soft_moe"
-        and moe.aux_loss_weight != 0.0
-    ):
-        raise ValueError("soft_moe requires aux_loss_weight=0.0")
-    device = config.runtime.device
-    if device == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("Requested CUDA device is unavailable")
-    if device == "mps" and not torch.backends.mps.is_available():
-        raise RuntimeError("Requested MPS device is unavailable")
+    validate_execution_preflight(config=config)
     seed_everything(seed=config.seed, workers=True)
     module = build_classification_module(config=config)
     checkpoint = torch.load(
@@ -123,26 +116,8 @@ def _prepare_inference(
         raise ValueError(
             "Selected soft temperature must be finite and positive"
         )
-    settings = config.model
-    data = config.data
-    data_module = CIFAR100DataModule(
-        root=root.resolve(),
-        split_path=None,
-        seed=config.seed,
-        image_size=settings.image_size,
-        in_channels=settings.in_channels,
-        num_classes=settings.num_classes,
-        dataset=data.dataset,
-        train_size=data.train_size,
-        val_size=data.val_size,
-        split_seed=data.split_seed,
-        crop_padding=data.crop_padding,
-        horizontal_flip_prob=data.horizontal_flip_prob,
-        autoaugment=data.autoaugment,
-        batch_size=data.batch_size,
-        num_workers=data.num_workers,
-        pin_memory=data.pin_memory,
-        train_drop_last=data.train_drop_last,
+    data_module = build_cifar100_data_module(
+        config=config, root=root.resolve(), split_path=None
     )
     data_module.prepare_data()
     data_module.setup(stage="test")
