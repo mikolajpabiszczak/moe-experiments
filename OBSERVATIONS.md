@@ -3870,3 +3870,17 @@ for recipe provenance and baseline-count wording only.
   `_publish_files` finding disappeared, with no new findings.
 - **Consequence:** Keep publication-specific evidence in the callers and apply
   changes to the tag commit sequence in one place.
+
+### 2026-11-22 · Implementation · One record per published artifact
+- **Context:** Prove publication once, maintenance Step 2; baseline
+  `db9bc58`, implementation `74664cc`. No full experiment runs.
+- **Observation:** Training publication uses one ordered list of artifact paths,
+  sources and identities for manifest creation, upload reconciliation and
+  verification. The manifest's own record joins the list after encoding, so
+  both passes include it without adding a self-entry to the manifest.
+- **Evidence / reasoning:** The unchanged publication and staged evaluation
+  suites passed before and after. Whole-`src` Debtmap 0.24.1 stayed at 268.38
+  with the same 16 findings, down 32.39 from the initial scan. The owner
+  approved proceeding despite no incremental improvement.
+- **Consequence:** Both passes read the source and identity from the same
+  record. This simplifies bookkeeping but adds no measured debt reduction.
