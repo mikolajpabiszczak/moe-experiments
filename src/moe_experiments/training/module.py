@@ -14,6 +14,14 @@ from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.moe.ffn import MoEFFN
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
+from moe_experiments.training._epoch_metrics import (
+    TRAIN_AUX_LOSS,
+    TRAIN_CLASSIFICATION_LOSS,
+    accuracy_name,
+    loss_name,
+    routing_count_names,
+    routing_mean_names,
+)
 from moe_experiments.training.loss import classification_loss
 from moe_experiments.training.schedule import (
     build_lr_scheduler,
@@ -231,17 +239,11 @@ class ClassificationModule(LightningModule):
         layer_metrics: dict[int, RoutingMetrics],
     ) -> None:
         for layer, metrics in layer_metrics.items():
-            mean_names = (
-                "router_entropy",
-                "aux_loss",
-                *(
-                    f"expert_fraction_expert_{expert}"
-                    for expert in range(metrics.expert_fraction.numel())
-                ),
-                *(
-                    f"mean_router_prob_expert_{expert}"
-                    for expert in range(metrics.mean_router_prob.numel())
-                ),
+            mean_names = routing_mean_names(
+                stage=stage,
+                layer=layer,
+                routing_mode="top_k",
+                num_experts=metrics.expert_fraction.numel(),
             )
             mean_values = torch.cat(
                 tensors=(
@@ -277,7 +279,12 @@ class ClassificationModule(LightningModule):
                 across steps, then logged by the stage's epoch-end hook.
         """
         for layer, metrics in layer_metrics.items():
-            mean_names = ("mean_active_experts", "k", "router_entropy")
+            mean_names = routing_mean_names(
+                stage=stage,
+                layer=layer,
+                routing_mode="soft_moe",
+                num_experts=metrics.capacity_overflow.numel(),
+            )
             mean_values = torch.stack(
                 tensors=(
                     metrics.mean_active_experts,
@@ -341,27 +348,29 @@ class ClassificationModule(LightningModule):
                 means = accumulator.mean_sum / accumulator.token_count
                 for index, name in enumerate(accumulator.mean_names):
                     self.log(
-                        name=f"{stage}_moe_layer_{layer}_{name}",
+                        name=name,
                         value=means[index],
                         on_step=False,
                         on_epoch=True,
                         reduce_fx="mean",
                         batch_size=accumulator.token_count,
                     )
+                dropped_name, overflow_names = routing_count_names(
+                    stage=stage,
+                    layer=layer,
+                    num_experts=accumulator.capacity_overflow.numel(),
+                )
                 self.log(
-                    name=f"{stage}_moe_layer_{layer}_tokens_dropped",
+                    name=dropped_name,
                     value=accumulator.tokens_dropped,
                     on_step=False,
                     on_epoch=True,
                     reduce_fx="sum",
                     batch_size=accumulator.token_count,
                 )
-                for expert in range(accumulator.capacity_overflow.numel()):
+                for expert, name in enumerate(overflow_names):
                     self.log(
-                        name=(
-                            f"{stage}_moe_layer_{layer}"
-                            f"_capacity_overflow_expert_{expert}"
-                        ),
+                        name=name,
                         value=accumulator.capacity_overflow[expert],
                         on_step=False,
                         on_epoch=True,
@@ -441,8 +450,8 @@ class ClassificationModule(LightningModule):
         ):
             loss = classification + self._aux_loss_weight * auxiliary
             for name, value in (
-                ("train_classification_loss", classification),
-                ("train_aux_loss", auxiliary),
+                (TRAIN_CLASSIFICATION_LOSS, classification),
+                (TRAIN_AUX_LOSS, auxiliary),
             ):
                 self.log(
                     name=name,
@@ -453,7 +462,7 @@ class ClassificationModule(LightningModule):
                     batch_size=images.shape[0],
                 )
         self.log(
-            name=f"{stage}_loss",
+            name=loss_name(stage=stage),
             value=loss,
             on_step=False,
             on_epoch=True,
@@ -464,7 +473,7 @@ class ClassificationModule(LightningModule):
             preds=logits, target=targets
         )
         self.log(
-            name=f"{stage}_accuracy",
+            name=accuracy_name(stage=stage),
             value=accuracy,
             on_step=False,
             on_epoch=True,

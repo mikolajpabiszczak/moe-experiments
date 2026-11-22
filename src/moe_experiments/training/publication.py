@@ -33,6 +33,10 @@ from moe_experiments.training._durable_files import (
     flush_and_sync,
     sync_directory,
 )
+from moe_experiments.training._epoch_metrics import (
+    accuracy_name,
+    required_training_names,
+)
 from moe_experiments.training._publication_manifest import (
     BEST_RECORD_ARTIFACT,
     COMPLETION_ARTIFACT,
@@ -338,47 +342,6 @@ def record_training_completion(
     )
 
 
-def _metric_names(*, config: ExperimentConfig) -> set[str]:
-    names = {
-        f"{stage}_{metric}"
-        for stage in ("train", "val")
-        for metric in ("loss", "accuracy")
-    }
-    moe = config.model.moe
-    if moe is None:
-        return names
-    if moe.routing_mode == "top_k" and moe.aux_loss_weight > 0.0:
-        names.update({"train_classification_loss", "train_aux_loss"})
-    for stage in ("train", "val"):
-        for layer in range(config.model.num_layers):
-            prefix = f"{stage}_moe_layer_{layer}_"
-            if moe.routing_mode == "soft_moe":
-                names.update(
-                    prefix + name
-                    for name in (
-                        "mean_active_experts",
-                        "k",
-                        "router_entropy",
-                        "tokens_dropped",
-                    )
-                )
-            else:
-                names.update(
-                    prefix + name
-                    for name in (
-                        "router_entropy",
-                        "aux_loss",
-                        "tokens_dropped",
-                    )
-                )
-                for expert in range(moe.num_experts):
-                    names.add(f"{prefix}expert_fraction_expert_{expert}")
-                    names.add(f"{prefix}mean_router_prob_expert_{expert}")
-            for expert in range(moe.num_experts):
-                names.add(f"{prefix}capacity_overflow_expert_{expert}")
-    return names
-
-
 def _validate_run_contents(
     *, client: MlflowClient, run: Run, bundle: _Bundle, config_path: Path
 ) -> None:
@@ -394,14 +357,22 @@ def _validate_run_contents(
     ) not in {"true", "false"}:
         raise ValueError("Run lacks Git provenance")
     expected_steps = [point.global_step - 1 for point in bundle.history]
-    for name in sorted(_metric_names(config=bundle.config)):
+    moe = bundle.config.model.moe
+    names = required_training_names(
+        routing_mode=moe.routing_mode if moe is not None else None,
+        num_layers=bundle.config.model.num_layers,
+        num_experts=moe.num_experts if moe is not None else 0,
+        auxiliary_training=moe is not None and moe.aux_loss_weight > 0.0,
+    )
+    val_accuracy = accuracy_name(stage="val")
+    for name in sorted(names):
         metrics = sorted(
             client.get_metric_history(run_id=run.info.run_id, key=name),
             key=lambda metric: metric.step,
         )
         if [metric.step for metric in metrics] != expected_steps:
             raise ValueError(f"Run lacks complete metric history: {name}")
-        if name == "val_accuracy" and any(
+        if name == val_accuracy and any(
             metric.value != point.val_accuracy
             for metric, point in zip(metrics, bundle.history, strict=True)
         ):
