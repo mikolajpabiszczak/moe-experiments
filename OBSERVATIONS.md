@@ -3838,3 +3838,22 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Change a naming rule in one place, but keep tests' expected
   persisted names independent so a shared naming mistake cannot hide behind
   agreement between logging and publication.
+
+### 2026-11-22 · Implementation · Share data assembly, not lifecycle
+- **Context:** Candidate 2, behavior-preserving maintenance; baseline
+  `417c2e2`, implementation `0010c7a`. No full experiment runs.
+- **Observation:** Training and staged evaluation now share constructor wiring
+  and preflight checks. Training still validates a persisted split before
+  fingerprinting and seeds only for a new attempt. Evaluation still uses the
+  verified saved config, requires no split, and rejects invalid inputs before
+  reserving a test attempt.
+- **Evidence / reasoning:** The unchanged entrypoint and staged evaluation tests
+  passed before and after, and the full CPU suite passed after the change.
+  Whole-`src` Debtmap 0.24.1 fell from 325.63 to 300.77 (−24.86). The `train`
+  finding fell from 41.76 to 28.12, the 11.22-point `_prepare_inference`
+  finding disappeared, and neither helper had a finding.
+- **Consequence:** Change shared settings forwarding or execution checks in
+  `training/build.py`; keep path resolution, split policy, seed timing and
+  tracking order visible in the callers. Read-only publication verification
+  still retrieves checkpoint bytes before evaluation preflight; preflight
+  remains before loading checkpoint state or mutating the tracking store.
