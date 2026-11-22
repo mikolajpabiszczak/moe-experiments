@@ -285,14 +285,15 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
 
     @override
     def finalize(self, status: str = "success") -> None:
-        """Leave successful fit status to the verified publisher.
+        """Record fit failures best-effort and defer successful publication.
 
         Args:
             status: Lightning's completion status; failed and interrupted
                 fits use the existing FAILED/KILLED mapping.
 
         Raises:
-            MlflowException: If recording a failed or interrupted fit fails.
+            MlflowException: If recording a status other than Lightning's
+                standard fit statuses fails.
         """
         if status in ("success", "finished"):
             return
@@ -301,15 +302,17 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
             sys.exception(), KeyboardInterrupt
         ):
             self.interrupted = True
-        # Lightning can fail before the native logger initializes on first use.
-        run = self.experiment.get_run(run_id=self.run_id)
-        if run.info.status == "RUNNING":
-            super().finalize(status=status)
-
-    def _finalize_after_error(self, *, run_id: str) -> None:
+        run_id: str | None = None
         try:
-            self.finalize(status="failed")
+            # Lightning can fail before the native logger first initializes.
+            run_id = self.run_id
+            run = self.experiment.get_run(run_id=run_id)
+            if run.info.status == "RUNNING":
+                super().finalize(status=status)
         except Exception as cleanup_error:
+            if status != "failed":
+                raise
+            # Lightning calls this before reraising the original fit error.
             logger.exception(
                 "Could not record failure for run {}: {}",
                 run_id,
