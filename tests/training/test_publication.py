@@ -406,10 +406,12 @@ def test_fit_error_survives_failed_termination(
     output = StringIO()
     handler = loguru_logger.add(sink=output, format="{level} {message}")
     try:
-        with device_advisories(device=device):
+        with device_advisories(device=device), loader_advisory(stage="train"):
             trainer = Trainer(
                 accelerator=device.type,
                 devices=1,
+                max_epochs=case.config.optim.epochs,
+                log_every_n_steps=case.config.runtime.log_every_n_steps,
                 logger=case.tracking,
                 callbacks=[FailAtFitStart()],
                 enable_checkpointing=False,
