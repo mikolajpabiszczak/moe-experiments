@@ -3753,3 +3753,15 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** The eligibility module decides from supplied records and
   staged-result presence. The commands still obtain evidence and perform
   inference, writes, and cleanup; no storage or inference adapter is needed.
+
+### 2026-11-22 · Library · A null MLflow tag is not an absent reservation
+- **Context:** Independent review of the evaluation eligibility refactor;
+  correction `9b0aa95`.
+- **Observation:** Local MLflow can return a tag whose key is present but whose
+  value is null. Using only `tags.get(...)` cannot distinguish that record from
+  one with no reservation.
+- **Evidence / reasoning:** A temporary SQLite MLflow store with a null
+  reservation tag returned that value on run lookup; both corrected eligibility
+  paths rejected it as inconsistent.
+- **Consequence:** Preserve the key-presence check before interpreting the
+  reservation value. A malformed reservation does not permit first inference.
