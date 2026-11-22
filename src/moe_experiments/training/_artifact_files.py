@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ArtifactIdentity(BaseModel):
-    """SHA-256 digest and byte count of a nonempty artifact file."""
+    """Digest and size of a file included in training publication."""
 
     model_config = ConfigDict(strict=True, extra="forbid")
 
