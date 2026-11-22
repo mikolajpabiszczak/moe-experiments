@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Literal, override
 from urllib.parse import unquote, urlparse
@@ -19,6 +20,7 @@ from lightning.pytorch import (
     seed_everything,
 )
 from lightning.pytorch.callbacks import LearningRateMonitor
+from loguru import logger as loguru_logger
 from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.config.moe import MoEConfig
@@ -357,6 +359,71 @@ def test_early_fit_failure_terminates_uninitialized_deferred_run(
     case = make_publication_case(fail_during_prepare=True)
     run = case.client.get_run(run_id=case.run_id)
     assert run.info.status == "FAILED"
+
+
+def test_fit_error_survives_failed_termination(
+    tmp_path: Path,
+    cifar_archive: CifarArchive,
+    dataset_boundary: DatasetBoundary,
+    make_module: Callable[..., CIFAR100DataModule],
+    device: torch.device,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: Lightning finalizes loggers before reraising a fit error.
+    case = make_case(
+        tmp_path=tmp_path,
+        cifar_archive=cifar_archive,
+        make_module=make_module,
+        device=device,
+        soft=False,
+    )
+    target_run_id = case.tracking.run_id
+    assert isinstance(target_run_id, str)
+    fit_error = RuntimeError("fit start failed")
+
+    class FailAtFitStart(Callback):
+        @override
+        def on_fit_start(
+            self, trainer: Trainer, pl_module: LightningModule
+        ) -> None:
+            raise fit_error
+
+    original = MlflowClient.set_terminated
+
+    def fail_termination(
+        self: MlflowClient,
+        run_id: str,
+        status: str | None = None,
+        end_time: int | None = None,
+    ) -> None:
+        if run_id == target_run_id and status == "FAILED":
+            raise RuntimeError("termination unavailable")
+        original(self, run_id=run_id, status=status, end_time=end_time)
+
+    monkeypatch.setattr(
+        target=MlflowClient, name="set_terminated", value=fail_termination
+    )
+    output = StringIO()
+    handler = loguru_logger.add(sink=output, format="{level} {message}")
+    try:
+        with device_advisories(device=device):
+            trainer = Trainer(
+                accelerator=device.type,
+                devices=1,
+                logger=case.tracking,
+                callbacks=[FailAtFitStart()],
+                enable_checkpointing=False,
+                enable_progress_bar=False,
+                enable_model_summary=False,
+            )
+            with pytest.raises(expected_exception=RuntimeError) as caught:
+                trainer.fit(model=case.module, datamodule=case.data)
+    finally:
+        loguru_logger.remove(handler_id=handler)
+
+    assert caught.value is fit_error
+    assert target_run_id in output.getvalue()
+    assert "termination unavailable" in output.getvalue()
 
 
 def test_publication_verifies_artifacts_before_success_and_cleans_staging(
