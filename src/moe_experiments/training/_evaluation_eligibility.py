@@ -46,8 +46,7 @@ def finished_evaluation(*, source: Run, runs: list[Run]) -> Run | None:
         ValueError: If the attempts are inconsistent, incomplete, or orphaned.
         KeyError: If a reserved attempt lacks its attempt-number tag.
     """
-    reservation = source.data.tags.get("evaluation_run_id")
-    if reservation is None:
+    if "evaluation_run_id" not in source.data.tags:
         if runs:
             names = ", ".join(sorted(run.info.run_id for run in runs))
             raise ValueError(
@@ -56,7 +55,9 @@ def finished_evaluation(*, source: Run, runs: list[Run]) -> Run | None:
             )
         return None
 
-    attempts = _linked_attempts(runs=runs, reservation=reservation)
+    attempts = _linked_attempts(
+        runs=runs, reservation=source.data.tags["evaluation_run_id"]
+    )
     finished = [run for run in attempts if run.info.status == "FINISHED"]
     if not finished:
         raise ValueError(
@@ -69,12 +70,12 @@ def finished_evaluation(*, source: Run, runs: list[Run]) -> Run | None:
 
 
 def recovery_history(
-    *, reservation: str | None, runs: list[Run], run_id: str
+    *, source: Run, runs: list[Run], run_id: str
 ) -> list[Run]:
     """Require a linked history whose latest attempt is the requested run.
 
     Args:
-        reservation: The source's first attempt ID, if reserved.
+        source: Verified training source with its reservation tags.
         runs: All matching attempt records if reserved, including deleted runs.
         run_id: Attempt ID requested for recovery.
 
@@ -86,9 +87,11 @@ def recovery_history(
             or the request does not name the latest attempt.
         KeyError: If a reserved attempt lacks its attempt-number tag.
     """
-    if reservation is None:
+    if "evaluation_run_id" not in source.data.tags:
         raise ValueError("Source has no evaluation reservation")
-    attempts = _linked_attempts(runs=runs, reservation=reservation)
+    attempts = _linked_attempts(
+        runs=runs, reservation=source.data.tags["evaluation_run_id"]
+    )
     if attempts[-1].info.run_id != run_id:
         raise ValueError("Only the latest evaluation attempt is recoverable")
     return attempts

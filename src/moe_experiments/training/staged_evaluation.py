@@ -628,12 +628,11 @@ def recover_evaluation(
             destination=temporary,
         )
         source = client.get_run(run_id=source_id)
-        reservation = source.data.tags.get("evaluation_run_id")
         history = recovery_history(
-            reservation=reservation,
+            source=source,
             runs=(
                 _tagged_attempts(client=client, source=source)
-                if reservation is not None
+                if "evaluation_run_id" in source.data.tags
                 else []
             ),
             run_id=run_id,
