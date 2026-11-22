@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
+from moe_experiments.training._artifact_files import measure_file
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
     CheckpointRecord,
@@ -29,13 +30,6 @@ from moe_experiments.training.fingerprint import (
     FingerprintResult,
     _canonical_json_bytes,
 )
-
-
-def _file_identity(*, path: Path) -> tuple[str, int]:
-    size = path.stat().st_size
-    with path.open(mode="rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    return digest, size
 
 
 class EpochBoundaryCheckpoint(Checkpoint):
@@ -357,8 +351,8 @@ class EpochBoundaryCheckpoint(Checkpoint):
         trainer.save_checkpoint(filepath=path, weights_only=False)
         sync_file(path=path)
         sync_directory(path=self._checkpoints)
-        digest, size = _file_identity(path=path)
-        if _file_identity(path=path) != (digest, size):
+        digest, size = measure_file(path=path)
+        if measure_file(path=path) != (digest, size):
             raise RuntimeError(
                 f"Checkpoint changed during verification: {path}"
             )
