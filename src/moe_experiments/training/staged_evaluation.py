@@ -713,6 +713,10 @@ def recover_evaluation(
             raise ValueError(
                 "--retry-inference requires --root and --repository"
             )
+        if attempt.data.tags.get("mlflow.parentRunId") != published.run_id:
+            raise ValueError(
+                "Attempt parent does not match the verified evaluation source"
+            )
         if (
             attempt.data.tags.get("checkpoint_sha256") != published.best_sha256
             or attempt.data.tags.get("checkpoint_artifact")
