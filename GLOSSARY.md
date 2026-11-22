@@ -18,3 +18,7 @@ that epoch improved Best.
 Evidence that fitting finished successfully and that the recorded Best and
 Latest belong to that completed training attempt. A checkpoint alone is not
 proof of completion.
+
+**Evaluation reservation**:
+A training run's permanent link to its first evaluation attempt. The link stays
+with that first attempt even when a later attempt retries inference.

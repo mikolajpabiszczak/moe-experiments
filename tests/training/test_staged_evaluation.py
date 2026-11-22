@@ -743,6 +743,51 @@ def test_failed_inference_requires_explicit_retry_of_latest_attempt(
     assert len(source.attempts()) == 2
 
 
+def test_retry_rejects_attempt_with_wrong_parent(
+    source: Source, device: torch.device
+) -> None:
+    # Matching Best tags must not authorize retry for a mislinked attempt.
+    attempt = source.client.create_run(
+        experiment_id=source.experiment_id,
+        tags={
+            "source_run_id": source.run_id,
+            "evaluation_protocol": "staged-v1",
+            "evaluation_attempt": "1",
+            "publication_state": "pending",
+            "checkpoint_artifact": source.checkpoint_artifact,
+            "checkpoint_sha256": source.checkpoint_sha256,
+        },
+    )
+    attempt_id = attempt.info.run_id
+    source.client.set_tag(
+        run_id=attempt_id,
+        key="mlflow.parentRunId",
+        value=attempt_id,
+        synchronous=True,
+    )
+    source.client.set_tag(
+        run_id=source.run_id,
+        key="evaluation_run_id",
+        value=attempt_id,
+        synchronous=True,
+    )
+    source.staging(attempt_id).mkdir(parents=True)
+
+    with head_forward_hook(action=None) as forwards:
+        result = run_cli(
+            arguments=source.recover_arguments(attempt=attempt_id, retry=True),
+            device=device,
+        )
+
+    assert not forwards, "Retry ran inference despite the wrong parent"
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert "parent" in str(object=result.exception)
+    assert [run.info.run_id for run in source.attempts()] == [attempt_id]
+    assert source.client.get_run(run_id=attempt_id).info.status == "RUNNING"
+    assert source.source_run().data.tags["evaluation_run_id"] == attempt_id
+
+
 def test_failed_publication_recovers_staged_results_without_inference(
     source: Source, device: torch.device, tmp_path: Path
 ) -> None:

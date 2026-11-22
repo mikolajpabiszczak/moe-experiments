@@ -7,7 +7,6 @@ import shutil
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, override
 
@@ -27,6 +26,12 @@ from torch import Tensor
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.training._durable_files import sync_directory, write_json
+from moe_experiments.training._evaluation_eligibility import (
+    finished_evaluation,
+    recovery_history,
+    retry_recovery,
+    verify_finished_recovery,
+)
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
@@ -156,32 +161,6 @@ def _tagged_attempts(*, client: MlflowClient, source: Run) -> list[Run]:
         page_token = page.token
         if page_token is None:
             return attempts
-
-
-def _attempts(*, client: MlflowClient, source: Run) -> list[Run]:
-    runs = _tagged_attempts(client=client, source=source)
-    if any(run.info.lifecycle_stage != "active" for run in runs):
-        raise ValueError(
-            "Evaluation attempts include deleted runs; "
-            "inspect them before proceeding"
-        )
-    attempts = sorted(
-        runs, key=lambda run: int(run.data.tags["evaluation_attempt"])
-    )
-    numbers = [int(run.data.tags["evaluation_attempt"]) for run in attempts]
-    if (
-        numbers != list(range(1, len(attempts) + 1))
-        or not attempts
-        or attempts[0].info.run_id != source.data.tags["evaluation_run_id"]
-    ):
-        raise ValueError("Evaluation attempts do not match the reservation")
-    for previous, attempt in pairwise(attempts):
-        if (
-            attempt.data.tags.get("previous_evaluation_run_id")
-            != previous.info.run_id
-        ):
-            raise ValueError("Evaluation attempts are not linked in order")
-    return attempts
 
 
 def _validate_results(
@@ -533,39 +512,22 @@ def evaluate(
             tracking_directory=directory, run_id=run_id, destination=temporary
         )
         source = client.get_run(run_id=run_id)
-        if "evaluation_run_id" in source.data.tags:
-            attempts = _attempts(client=client, source=source)
-            finished = [
-                attempt
-                for attempt in attempts
-                if attempt.info.status == "FINISHED"
-            ]
-            if not finished:
-                raise ValueError(
-                    f"Source {run_id} has an incomplete evaluation; inspect "
-                    "it and use `recover evaluation`"
-                )
-            if len(finished) != 1 or finished[0] is not attempts[-1]:
-                raise ValueError("Source has inconsistent finished attempts")
+        finished = finished_evaluation(
+            source=source, runs=_tagged_attempts(client=client, source=source)
+        )
+        if finished is not None:
             _verify_finished(
                 client=client,
-                attempt=finished[0],
+                attempt=finished,
                 published=published,
                 temporary=temporary,
             )
             logger.info(
                 "Source {} already has verified evaluation run {}; skipping",
                 run_id,
-                finished[0].info.run_id,
+                finished.info.run_id,
             )
             return
-        orphans = _tagged_attempts(client=client, source=source)
-        if orphans:
-            names = ", ".join(sorted(run.info.run_id for run in orphans))
-            raise ValueError(
-                f"Source {run_id} has no reservation but has evaluation "
-                f"runs {names}; inspect them before evaluating"
-            )
         module, data_module = _prepare_inference(
             published=published, root=root
         )
@@ -666,17 +628,19 @@ def recover_evaluation(
             destination=temporary,
         )
         source = client.get_run(run_id=source_id)
-        if "evaluation_run_id" not in source.data.tags:
-            raise ValueError("Source has no evaluation reservation")
-        attempts = _attempts(client=client, source=source)
-        if attempts[-1].info.run_id != run_id:
-            raise ValueError(
-                "Only the latest evaluation attempt is recoverable"
-            )
+        history = recovery_history(
+            source=source,
+            runs=(
+                _tagged_attempts(client=client, source=source)
+                if "evaluation_run_id" in source.data.tags
+                else []
+            ),
+            run_id=run_id,
+        )
         workspace = _workspace(directory=directory, run_id=run_id)
-        if attempt.info.status == "FINISHED":
-            if retry_inference:
-                raise ValueError("A finished evaluation cannot be retried")
+        if verify_finished_recovery(
+            attempt=attempt, history=history, retry_inference=retry_inference
+        ):
             _verify_finished(
                 client=client,
                 attempt=attempt,
@@ -686,14 +650,21 @@ def recover_evaluation(
             _remove_workspace(workspace=workspace)
             logger.info("Evaluation run {} is verified", run_id)
             return
-        if any(run.info.status == "FINISHED" for run in attempts):
-            raise ValueError("Source already has a finished evaluation")
         staged = workspace / "results.json"
-        if staged.exists() or staged.is_symlink():
-            if retry_inference:
-                raise ValueError(
-                    "Staged results exist; recover without --retry-inference"
-                )
+        retry_paths = retry_recovery(
+            attempt=attempt,
+            staged_results=staged.exists() or staged.is_symlink(),
+            retry_inference=retry_inference,
+            retry_paths=(
+                (root, repository)
+                if root is not None and repository is not None
+                else None
+            ),
+            source_run_id=published.run_id,
+            best_sha256=published.best_sha256,
+            best_artifact=published.best_artifact,
+        )
+        if retry_paths is None:
             with _record_attempt_failure(client=client, run_id=run_id):
                 _publish_staged_results(
                     client=client,
@@ -704,21 +675,7 @@ def recover_evaluation(
                 )
             logger.info("Recovered evaluation run {} publication", run_id)
             return
-        if not retry_inference:
-            raise ValueError(
-                "Attempt has no staged results; inspect it and use "
-                "--retry-inference to repeat inference"
-            )
-        if root is None or repository is None:
-            raise ValueError(
-                "--retry-inference requires --root and --repository"
-            )
-        if (
-            attempt.data.tags.get("checkpoint_sha256") != published.best_sha256
-            or attempt.data.tags.get("checkpoint_artifact")
-            != published.best_artifact
-        ):
-            raise ValueError("Attempt checkpoint does not match source Best")
+        root, repository = retry_paths
         module, data_module = _prepare_inference(
             published=published, root=root
         )
