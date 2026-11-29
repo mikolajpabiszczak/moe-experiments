@@ -52,6 +52,7 @@ from moe_experiments.training.tracking import (
     _git_output,
     _isolated_local_run,
     _local_store,
+    _staging_workspace,
 )
 
 _PROTOCOL = "staged-v1"
@@ -204,14 +205,6 @@ def _verify_finished(
     _read_results(path=path, attempt=attempt, published=published)
 
 
-def _workspace(*, directory: Path, run_id: str) -> Path:
-    staging = directory / "staging"
-    workspace = staging / run_id
-    if staging.is_symlink() or workspace.is_symlink():
-        raise ValueError("Staging directories must not be symlinks")
-    return workspace
-
-
 def _remove_workspace(*, workspace: Path) -> None:
     if workspace.exists():
         shutil.rmtree(path=workspace)
@@ -274,7 +267,7 @@ def _reserve(
                 value=run_id,
                 synchronous=True,
             )
-        workspace = _workspace(directory=directory, run_id=run_id)
+        workspace = _staging_workspace(directory=directory, run_id=run_id)
         workspace.mkdir(parents=True)
         sync_directory(path=workspace.parent)
     except BaseException as error:
@@ -421,7 +414,7 @@ def _infer_and_publish(
             sample_count=samples.count,
             metrics={name: float(value) for name, value in metrics.items()},
         )
-        workspace = _workspace(directory=directory, run_id=run_id)
+        workspace = _staging_workspace(directory=directory, run_id=run_id)
         write_json(
             path=workspace / "results.json",
             value=results.model_dump(mode="json"),
@@ -608,7 +601,7 @@ def recover_evaluation(
             ),
             run_id=run_id,
         )
-        workspace = _workspace(directory=directory, run_id=run_id)
+        workspace = _staging_workspace(directory=directory, run_id=run_id)
         if verify_finished_recovery(
             attempt=attempt, history=history, retry_inference=retry_inference
         ):

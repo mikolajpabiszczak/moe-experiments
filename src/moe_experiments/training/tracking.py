@@ -131,6 +131,15 @@ def _validate_run_id(*, run_id: str) -> None:
         raise ValueError("Run ID must be a single path component")
 
 
+def _staging_workspace(*, directory: Path, run_id: str) -> Path:
+    _validate_run_id(run_id=run_id)
+    staging = directory / "staging"
+    workspace = staging / run_id
+    if staging.is_symlink() or workspace.is_symlink():
+        raise ValueError("Staging directories must not be symlinks")
+    return workspace
+
+
 def _local_store(
     *, tracking_directory: Path
 ) -> tuple[Path, MlflowClient, Path]:

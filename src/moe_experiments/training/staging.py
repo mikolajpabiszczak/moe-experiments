@@ -30,6 +30,10 @@ from moe_experiments.training.fingerprint import (
     FingerprintResult,
     _canonical_json_bytes,
 )
+from moe_experiments.training.tracking import (
+    _staging_workspace,
+    _validate_run_id,
+)
 
 
 class EpochBoundaryCheckpoint(Checkpoint):
@@ -56,13 +60,10 @@ class EpochBoundaryCheckpoint(Checkpoint):
         fingerprint: FingerprintResult,
     ) -> None:
         super().__init__()
-        if not run_id or run_id in (".", "..") or Path(run_id).name != run_id:
-            raise ValueError("Run ID must be a single path component")
+        _validate_run_id(run_id=run_id)
         self.tracking_directory = tracking_directory
         self.run_id = run_id
         self.fingerprint = fingerprint
-        self._workspace = tracking_directory / "staging" / run_id
-        self._checkpoints = self._workspace / "checkpoints"
         self._history: list[ValidationPoint] = []
         self._selection: ValidationPoint | None = None
         self._best: CheckpointRecord | None = None
@@ -82,7 +83,8 @@ class EpochBoundaryCheckpoint(Checkpoint):
 
         Raises:
             ValueError: If the fingerprint digest does not match its payload
-                or the Trainer does not use supported epoch boundaries.
+                or the Trainer does not use supported epoch boundaries, or if
+                the run identifier is invalid or a staging path is a symlink.
             FileExistsError: If this attempt's workspace already exists.
             OSError: If staging cannot be created or durably written.
         """
@@ -95,7 +97,11 @@ class EpochBoundaryCheckpoint(Checkpoint):
         if digest != self.fingerprint.digest:
             raise ValueError("Fingerprint digest does not match its payload")
         self._validate_trainer(trainer=trainer)
-        staging = self.tracking_directory / "staging"
+        self._workspace = _staging_workspace(
+            directory=self.tracking_directory, run_id=self.run_id
+        )
+        self._checkpoints = self._workspace / "checkpoints"
+        staging = self._workspace.parent
         staging.mkdir(exist_ok=True)
         sync_directory(path=self.tracking_directory)
         self._workspace.mkdir()

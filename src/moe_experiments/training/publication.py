@@ -58,6 +58,7 @@ from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
     _local_training_run,
+    _staging_workspace,
 )
 
 
@@ -133,14 +134,6 @@ def _fingerprint(
     return FingerprintResult(digest=digest, payload=payload), config
 
 
-def _workspace(*, directory: Path, run_id: str) -> Path:
-    staging = directory / "staging"
-    workspace = staging / run_id
-    if staging.is_symlink() or workspace.is_symlink():
-        raise ValueError("Staging directories must not be symlinks")
-    return workspace
-
-
 def _read_checkpoint_records(
     *, best_file: Path, latest_file: Path, run_id: str, digest: str
 ) -> tuple[CheckpointRecord, LatestCheckpointRecord]:
@@ -200,7 +193,7 @@ def _validate_bundle(
 def _staged_bundle(
     *, directory: Path, run_id: str, require_completion: bool
 ) -> _Bundle:
-    workspace = _workspace(directory=directory, run_id=run_id)
+    workspace = _staging_workspace(directory=directory, run_id=run_id)
     if not workspace.is_dir() or (workspace / "checkpoints").is_symlink():
         raise ValueError("Training staging workspace is missing or unsafe")
     fingerprint_file = _read_object(path=workspace / "fingerprint.json")
@@ -344,7 +337,7 @@ def record_training_completion(
             "Fit did not complete its configured epoch and update budget"
         )
     _write_completion(
-        path=_workspace(directory=directory, run_id=run_id)
+        path=_staging_workspace(directory=directory, run_id=run_id)
         / "completion.json",
         completion=bundle.completion,
     )
@@ -604,7 +597,7 @@ def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
         "publication_state"
     ) not in {"pending", "publishing", "verified"}:
         raise ValueError("Run lacks a valid publication state")
-    workspace = _workspace(directory=directory, run_id=run_id)
+    workspace = _staging_workspace(directory=directory, run_id=run_id)
     try:
         with tempfile.TemporaryDirectory(
             dir=directory, prefix=".publication-"
