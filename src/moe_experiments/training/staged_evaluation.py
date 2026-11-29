@@ -43,13 +43,13 @@ from moe_experiments.training.build import (
     build_classification_module,
     validate_execution_preflight,
 )
+from moe_experiments.training.fingerprint import _git_output
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
     PublishedTraining,
     verify_published_training,
 )
 from moe_experiments.training.tracking import (
-    _git_output,
     _isolated_local_run,
     _local_store,
     _staging_workspace,
@@ -221,11 +221,11 @@ def _reserve(
     previous: Run | None,
 ) -> str:
     commit = _git_output(
-        repository_path=repository, arguments=["rev-parse", "HEAD"]
+        repository=repository, arguments=["rev-parse", "HEAD"]
     )
     dirty = bool(
         _git_output(
-            repository_path=repository,
+            repository=repository,
             arguments=["status", "--porcelain=v1", "--untracked-files=all"],
         )
     )

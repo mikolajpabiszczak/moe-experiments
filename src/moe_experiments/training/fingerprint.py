@@ -48,7 +48,7 @@ class FingerprintResult:
 
 def _git_output(*, repository: Path, arguments: list[str]) -> str:
     result = subprocess.run(
-        args=["git", "-C", str(object=repository), *arguments],
+        args=["git", "--no-pager", "-C", str(object=repository), *arguments],
         check=True,
         capture_output=True,
         text=True,

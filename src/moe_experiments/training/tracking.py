@@ -12,11 +12,9 @@ from mlflow.tracking.client import MlflowClient
 from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
+    JsonValue,
     _canonical_json_bytes,
-)
-
-type JsonValue = (
-    str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
+    _git_output,
 )
 
 
@@ -383,10 +381,10 @@ def create_deferred_training_run(
     ):
         raise ValueError("Training requires fingerprint schema version 2")
     commit = _git_output(
-        repository_path=repository_path, arguments=["rev-parse", "HEAD"]
+        repository=repository_path, arguments=["rev-parse", "HEAD"]
     )
     dirty = _git_output(
-        repository_path=repository_path,
+        repository=repository_path,
         arguments=["status", "--porcelain=v1", "--untracked-files=all"],
     )
     if dirty:
@@ -452,18 +450,3 @@ class MLFlowInterruptCallback(Callback):
                 tracking_logger.interrupted = isinstance(
                     exception, KeyboardInterrupt
                 )
-
-
-def _git_output(*, repository_path: Path, arguments: list[str]) -> str:
-    return subprocess.run(
-        args=[
-            "git",
-            "--no-pager",
-            "-C",
-            str(object=repository_path),
-            *arguments,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
