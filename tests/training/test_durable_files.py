@@ -52,3 +52,41 @@ def test_write_json_cleans_up_on_os_error(
     assert target.read_bytes() == original
     # A failed write must not leave the uncommitted JSON behind.
     assert set(tmp_path.iterdir()) == {target}
+
+
+def test_write_json_preserves_original_error_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "record.json"
+    original = b'{"epoch": 1}'
+    target.write_bytes(data=original)
+    sync_error = OSError(errno.EIO, "injected file-sync failure")
+    cleanup_error = PermissionError(errno.EACCES, "injected cleanup denial")
+    original_unlink = Path.unlink
+
+    def fail_sync(**_kwargs: int) -> None:
+        raise sync_error
+
+    def deny_temporary_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.parent == tmp_path and self.match(
+            path_pattern=f".{target.name}.*.tmp"
+        ):
+            raise cleanup_error
+        original_unlink(self=self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=_durable_files,
+            name="_sync_file_descriptor",
+            value=fail_sync,
+        )
+        patch.setattr(target=Path, name="unlink", value=deny_temporary_unlink)
+        with pytest.raises(
+            expected_exception=OSError, match="injected file-sync failure"
+        ) as caught:
+            write_json(path=target, value={"epoch": 2})
+
+    # A second error during cleanup must not hide the original write failure.
+    assert caught.value is sync_error
+    assert any(str(cleanup_error) in note for note in caught.value.__notes__)
+    assert target.read_bytes() == original
