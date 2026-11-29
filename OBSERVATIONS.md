@@ -3920,3 +3920,14 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Record the identity from one post-sync measurement. Keep
   completion and publication verification in place; no wall-clock savings were
   measured.
+
+### 2026-11-30 · Implementation · Share Git output without sharing policy
+- **Context:** Maintenance ticket 04, Git and JSON helper cleanup.
+- **Observation:** Fingerprinting and run tracking used the same Git output
+  pattern, but only tracking explicitly disabled pagination.
+- **Evidence / reasoning:** Tracking already imports fingerprint helpers, and
+  publication already uses the fingerprint module's JSON value type. Keeping
+  both shared definitions there avoids a new utility module. The Git callers
+  still choose whether to read the tree or commit ID and how to handle dirtiness.
+- **Consequence:** Use one no-pager Git helper and one JSON value type. Keep
+  training's clean-worktree requirement and evaluation's dirty provenance tag.
