@@ -1056,6 +1056,9 @@ The staging workspace for a training attempt is
 `<tracking directory>/staging/<run_id>/`, where the tracking directory is the
 one holding `mlflow.db` and `artifacts/`. An evaluation attempt uses its own
 evaluation run ID beneath the same `staging/` directory.
+Run IDs must be a single path component: reject empty IDs, `.` and `..`, and
+IDs containing `/` or `\`. Neither `staging/` nor the per-run workspace may be a
+symlink. Check both paths before creating a checkpoint workspace.
 
 | Path | Role |
 | --- | --- |

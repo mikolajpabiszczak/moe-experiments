@@ -174,6 +174,59 @@ def invoke_setup(
     )
 
 
+@pytest.mark.parametrize(
+    argnames="run_id", argvalues=["", ".", "..", "run/child", r"run\child"]
+)
+def test_checkpoint_rejects_non_component_run_id(
+    tmp_path: Path, run_id: str
+) -> None:
+    # Regression: POSIX Path alone does not reject a backslash in a run ID.
+    _, fingerprint = make_fingerprint()
+
+    with pytest.raises(expected_exception=ValueError, match="path component"):
+        EpochBoundaryCheckpoint(
+            tracking_directory=tmp_path,
+            run_id=run_id,
+            fingerprint=fingerprint,
+        )
+
+
+@pytest.mark.parametrize(argnames="link_name", argvalues=["staging", "run"])
+def test_setup_rejects_symlinked_staging_path(
+    tmp_path: Path, link_name: str
+) -> None:
+    # Regression: fit setup must reject links rather than following them or
+    # treating a linked workspace as an ordinary existing directory.
+    config, fingerprint = make_fingerprint()
+    tracking_directory = tmp_path / "tracking"
+    tracking_directory.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    staging = tracking_directory / "staging"
+    if link_name == "staging":
+        link = staging
+    else:
+        staging.mkdir()
+        link = staging / "run"
+
+    callback = EpochBoundaryCheckpoint(
+        tracking_directory=tracking_directory,
+        run_id="run",
+        fingerprint=fingerprint,
+    )
+    link.symlink_to(target=outside, target_is_directory=True)
+
+    with pytest.raises(expected_exception=ValueError, match="symlink"):
+        callback.setup(
+            trainer=make_trainer(settings=settings_from_config(config=config)),
+            pl_module=LightningModule(),
+            stage="fit",
+        )
+
+    assert link.is_symlink()
+    assert not list(outside.iterdir())
+
+
 def test_setup_rejects_stale_fingerprint_digest(tmp_path: Path) -> None:
     # Regression: a mutated payload must not be stored under its old digest.
     config, fingerprint = make_fingerprint()
