@@ -219,7 +219,7 @@ def test_setup_rejects_symlinked_staging_path(
     with pytest.raises(expected_exception=ValueError, match="symlink"):
         callback.setup(
             trainer=make_trainer(settings=settings_from_config(config=config)),
-            pl_module=LinearModule(),
+            pl_module=LightningModule(),
             stage="fit",
         )
 
