@@ -3897,3 +3897,14 @@ for recipe provenance and baseline-count wording only.
   the temporary filename.
 - **Consequence:** Clean up the temporary file on pre-replacement errors and
   report a directory-sync failure without attempting rollback.
+
+### 2026-11-29 · Implementation · Check staging paths at fit setup
+- **Context:** Maintenance ticket 02, shared staging workspace guards.
+- **Observation:** POSIX `Path.name` treats a backslash as part of the name,
+  and `mkdir(exist_ok=True)` accepts a symlink to an existing directory.
+- **Evidence / reasoning:** The preflight regressions reproduced acceptance of
+  a backslash ID and writes through a linked `staging/` directory. They create
+  links after callback construction, so a constructor-only check is too early.
+- **Consequence:** Validate IDs at construction and check both workspace path
+  components at fit setup through the helper shared with publication and
+  evaluation. The check assumes the existing sequential, single-owner workflow.
