@@ -100,27 +100,6 @@ def validate_tracking_directory_for_repository(
         )
 
 
-class MLFlowLogger(NativeMLFlowLogger):
-    """Log through Lightning, distinguishing intentional training interruption.
-
-    Constructor arguments are inherited from Lightning's native MLflow logger.
-    """
-
-    interrupted: bool = False
-
-    @override
-    def finalize(self, status: str = "success") -> None:
-        """Upload retained checkpoints and terminate with the correct status.
-
-        Args:
-            status: Lightning's completion status; only an interrupted failure
-                is translated to MLflow's KILLED status.
-        """
-        if self.interrupted and status == "failed":
-            status = "KILLED"
-        super().finalize(status=status)
-
-
 def _validate_run_id(*, run_id: str) -> None:
     if (
         not run_id
@@ -218,7 +197,7 @@ def _local_training_run(
     return directory, client, run
 
 
-class DeferredPublicationMLFlowLogger(MLFlowLogger):
+class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
     """Log an existing staged training run without premature success.
 
     Args:
@@ -232,6 +211,8 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         OSError: If the tracking directory cannot be resolved.
         MlflowException: If the run cannot be read or its tags cannot be set.
     """
+
+    interrupted: bool = False
 
     def __init__(self, *, tracking_directory: Path, run_id: str) -> None:
         directory, client, run = _local_training_run(
@@ -467,7 +448,7 @@ class MLFlowInterruptCallback(Callback):
             exception: Exception that caused training to stop.
         """
         for tracking_logger in trainer.loggers:
-            if isinstance(tracking_logger, MLFlowLogger):
+            if isinstance(tracking_logger, DeferredPublicationMLFlowLogger):
                 tracking_logger.interrupted = isinstance(
                     exception, KeyboardInterrupt
                 )
