@@ -3908,3 +3908,15 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Validate IDs at construction and check both workspace path
   components at fit setup through the helper shared with publication and
   evaluation. The check assumes the existing sequential, single-owner workflow.
+
+### 2026-11-30 · Implementation · Measure each staged checkpoint once
+- **Context:** Maintenance ticket 03, duplicate hashing at epoch boundaries.
+- **Observation:** Each saved Best or Latest checkpoint was read in full twice
+  immediately after syncing. The second read could detect a change between
+  reads, but could not prevent a change after the second read.
+- **Evidence / reasoning:** The regression observed two measurements per saved
+  file before the fix and one after it. It independently checks the recorded
+  byte count and SHA-256 against the saved bytes.
+- **Consequence:** Record the identity from one post-sync measurement. Keep
+  completion and publication verification in place; no wall-clock savings were
+  measured.
