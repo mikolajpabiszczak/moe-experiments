@@ -299,7 +299,6 @@ class EpochBoundaryCheckpoint(Checkpoint):
             ValueError: If the epoch lacks its matching validation result.
             FileExistsError: If a new checkpoint path already exists.
             OSError: If a checkpoint or recovery record cannot be committed.
-            RuntimeError: If a checkpoint changes during integrity checks.
         """
         point = self._validation
         if (
@@ -358,10 +357,6 @@ class EpochBoundaryCheckpoint(Checkpoint):
         sync_file(path=path)
         sync_directory(path=self._checkpoints)
         digest, size = measure_file(path=path)
-        if measure_file(path=path) != (digest, size):
-            raise RuntimeError(
-                f"Checkpoint changed during verification: {path}"
-            )
         return CheckpointRecord(
             schema_version=1,
             role=role,
