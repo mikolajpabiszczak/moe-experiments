@@ -63,6 +63,8 @@ def sync_directory(*, path: Path) -> None:
 def write_json(*, path: Path, value: object) -> None:
     """Durably replace a JSON file using a temporary file alongside it.
 
+    A directory sync failure is reported after replacement, without rollback.
+
     Args:
         path: Destination in an existing directory.
         value: JSON-serializable value with finite numbers and mutually
@@ -74,16 +76,22 @@ def write_json(*, path: Path, value: object) -> None:
         ValueError: If the value contains a non-finite number or a cycle.
         OSError: If the write, replacement, or sync fails.
     """
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as stream:
-        temporary = Path(stream.name)
-        json.dump(obj=value, fp=stream, sort_keys=True, allow_nan=False)
-        flush_and_sync(stream=stream.file)
-    os.replace(src=temporary, dst=path)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(obj=value, fp=stream, sort_keys=True, allow_nan=False)
+            flush_and_sync(stream=stream.file)
+        os.replace(src=temporary, dst=path)
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
     sync_directory(path=path.parent)
