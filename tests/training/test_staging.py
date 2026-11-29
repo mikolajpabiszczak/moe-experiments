@@ -2,9 +2,13 @@ import hashlib
 import json
 import random
 import shutil
+import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from inspect import unwrap
 from pathlib import Path
+from types import FrameType
 from typing import override
 
 import pytest
@@ -22,6 +26,8 @@ from moe_experiments.config.data import DataConfig
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import DataSplit
+from moe_experiments.training._artifact_files import measure_file
+from moe_experiments.training._durable_files import sync_directory, sync_file
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.module import ClassificationModule
@@ -260,6 +266,58 @@ def assert_record_file(*, workspace: Path, record: dict[str, object]) -> Path:
     assert record["checkpoint_bytes"] == len(contents)
     assert record["checkpoint_sha256"] == hashlib.sha256(contents).hexdigest()
     return path
+
+
+def test_staged_checkpoints_are_measured_once_after_sync(
+    tmp_path: Path,
+    cifar_archive: CifarArchive,
+    dataset_boundary: DatasetBoundary,
+    make_module: Callable[..., CIFAR100DataModule],
+    device: torch.device,
+) -> None:
+    case = make_case(
+        tmp_path=tmp_path,
+        cifar_archive=cifar_archive,
+        make_module=make_module,
+        device=device,
+        soft=False,
+    )
+    checkpoints = case.workspace / "checkpoints"
+    events: list[tuple[str, Path]] = []
+    observed_calls = {
+        ("return", unwrap(func=sync_file).__code__): "file sync",
+        ("return", unwrap(func=sync_directory).__code__): "directory sync",
+        ("call", unwrap(func=measure_file).__code__): "measure",
+    }
+
+    def observe(frame: FrameType, event: str, arg: object) -> None:
+        action = observed_calls.get((event, frame.f_code))
+        if action is not None:
+            path = frame.f_locals["path"]
+            if path == checkpoints or path.parent == checkpoints:
+                events.append((action, path))
+
+    previous_profiler = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        fit_case(case=case, callbacks=[])
+    finally:
+        sys.setprofile(previous_profiler)
+
+    synced = Counter(path for action, path in events if action == "file sync")
+    measured = Counter(path for action, path in events if action == "measure")
+    # Regression: measuring twice rereads the full checkpoint at each save.
+    assert measured == synced == dict.fromkeys(synced, 1)
+    for index, (action, path) in enumerate(events):
+        if action == "measure":
+            assert events[index - 2 : index] == [
+                ("file sync", path),
+                ("directory sync", checkpoints),
+            ]
+    for role in ("best", "latest"):
+        record = read_record(path=case.workspace / f"{role}.json")
+        path = assert_record_file(workspace=case.workspace, record=record)
+        assert path in measured
 
 
 @pytest.mark.parametrize(
