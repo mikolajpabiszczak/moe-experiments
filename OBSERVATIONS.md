@@ -3884,3 +3884,16 @@ for recipe provenance and baseline-count wording only.
   approved proceeding despite no incremental improvement.
 - **Consequence:** Both passes read the source and identity from the same
   record. This simplifies bookkeeping but adds no measured debt reduction.
+
+### 2026-11-29 · Implementation · JSON replacement and directory sync
+- **Context:** Maintenance ticket 01, temporary JSON cleanup on failed writes.
+- **Observation:** Before atomic replacement succeeds, a JSON write failure
+  leaves the previous target intact. After replacement succeeds, a failure to
+  sync the parent directory leaves the new file visible but its durability
+  unconfirmed.
+- **Evidence / reasoning:** The regression tests reproduced leftover temporary
+  files on serialization, file-sync, and replacement errors without changing
+  the target. The parent-directory sync runs after `os.replace` has consumed
+  the temporary filename.
+- **Consequence:** Clean up the temporary file on pre-replacement errors and
+  report a directory-sync failure without attempting rollback.
