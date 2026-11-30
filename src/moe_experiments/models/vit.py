@@ -519,16 +519,16 @@ class ViT(nn.Module):
             raise ValueError("Computed budgets must be finite and in (0, E)")
         tokens = self.embedding(x=x)  # (B, L, D)
         layer_metrics: dict[int, SoftRoutingMetrics] = {}
-        for index, (block, budget) in enumerate(
-            zip(self.blocks, budget_values, strict=True)
+        for index, (block, host_budget) in enumerate(
+            iterable=zip(self.blocks, budget_values, strict=True)
         ):
             assert isinstance(block, TransformerBlock)
             tokens, metrics = block._forward_soft(
                 x=tokens,
-                k=budgets[index],
+                k=budgets[index],  # (), differentiable in learned mode
                 alpha=alpha,
                 with_metrics=with_metrics,
-                budget=budget,
+                host_budget=host_budget,
             )
             if metrics is not None:
                 layer_metrics[index] = metrics

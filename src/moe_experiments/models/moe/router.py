@@ -46,7 +46,7 @@ class SoftTopKRouter(nn.Module):
         *,
         k: Float[Tensor, ""],
         alpha: Float[Tensor, ""],
-        _budget: float | None = None,
+        _host_budget: float | None = None,
     ) -> tuple[Float[Tensor, "B L E"], Float[Tensor, "B L E"]]:
         """Return continuous and sparse gates in original expert order.
 
@@ -54,7 +54,7 @@ class SoftTopKRouter(nn.Module):
             x: Already-normalized tokens shaped (B, L, D), D=d_model.
             k: Scalar tensor budget in (0, E), matching logits dtype/device.
             alpha: Positive scalar tensor temperature matching logits.
-            _budget: Internal host copy of k, used only for the hard cap.
+            _host_budget: Internal host copy of k, used only for the hard cap.
 
         Returns:
             Continuous and unnormalized sparse gates shaped (B, L, E).
@@ -73,7 +73,7 @@ class SoftTopKRouter(nn.Module):
             k=k,
             alpha=alpha,
         ).reshape(shape=logits.shape)  # (B, L, E)
-        budget = k.detach().item() if _budget is None else _budget
+        budget = k.detach().item() if _host_budget is None else _host_budget
         cap = min(
             self.num_experts, math.ceil(budget * self.hard_threshold_coeff)
         )

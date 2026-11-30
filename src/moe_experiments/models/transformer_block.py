@@ -196,20 +196,29 @@ class TransformerBlock(nn.Module):
         k: Float[Tensor, ""],
         alpha: Float[Tensor, ""],
         with_metrics: bool,
-        budget: float | None = None,
+        host_budget: float | None = None,
     ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics | None]:
         if x.shape[-1] != self.d_model or not isinstance(self.ffn, MoEFFN):
             raise ValueError("Soft routing requires matching MoE tokens")
         x = self._attention_residual(x=x)
         normalized = self.norm2(input=x)
-        transformed, metrics = self.ffn._forward_soft(
-            x=normalized,
-            k=k,
-            alpha=alpha,
-            with_metrics=with_metrics,
-            budget=budget,
-        )
-        return x + transformed, metrics
+        if host_budget is not None:
+            transformed, metrics = self.ffn._forward_soft(
+                x=normalized,
+                k=k,
+                alpha=alpha,
+                with_metrics=with_metrics,
+                host_budget=host_budget,
+            )
+            return x + transformed, metrics
+        if with_metrics:
+            transformed, metrics = self.ffn.forward_with_soft_metrics(
+                x=normalized, k=k, alpha=alpha
+            )
+            return x + transformed, metrics
+        return x + self.ffn.forward_with_soft_routing(
+            x=normalized, k=k, alpha=alpha
+        ), None
 
     def _attention_residual(
         self, *, x: Float[Tensor, "B L D"]

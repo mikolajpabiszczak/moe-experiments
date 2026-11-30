@@ -242,17 +242,17 @@ class MoEFFN(nn.Module):
         k: Float[Tensor, ""],
         alpha: Float[Tensor, ""],
         with_metrics: bool,
-        budget: float | None = None,
+        host_budget: float | None = None,
     ) -> tuple[Float[Tensor, "B L D"], SoftRoutingMetrics | None]:
         if not isinstance(self.router, SoftTopKRouter):
             raise ValueError("Soft routing requires a soft router")
         if x.ndim != 3:
             raise ValueError("Invalid token, gate or budget shape")
-        if budget is None:
+        if host_budget is None:
             continuous, gates = self.router(x=x, k=k, alpha=alpha)
         else:
             continuous, gates = self.router(
-                x=x, k=k, alpha=alpha, _budget=budget
+                x=x, k=k, alpha=alpha, _host_budget=host_budget
             )
         # Finite router inputs can still overflow the soft gate computation.
         if not (torch.isfinite(input=gates) & (gates >= 0)).all().item():
@@ -260,7 +260,7 @@ class MoEFFN(nn.Module):
         output, capacity, overflow, dropped = self._dispatch_sparse_gates(
             x=x,
             gates=gates,
-            budget=k.detach().item() if budget is None else budget,
+            budget=k.detach().item() if host_budget is None else host_budget,
             with_metrics=with_metrics,
         )
         if not with_metrics:
