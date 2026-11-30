@@ -19,6 +19,7 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.training._artifact_files import (
     ArtifactIdentity,
     identify_file,
+    measure_file,
     read_artifact,
 )
 from moe_experiments.training._checkpoint_evidence import (
@@ -402,13 +403,14 @@ def _matches(
 ) -> bool:
     if not _artifact_exists(client=client, run_id=run_id, artifact=artifact):
         return False
-    _, downloaded_identity = read_artifact(
-        client=client,
-        run_id=run_id,
-        artifact=artifact,
-        destination=destination,
+    path = Path(
+        client.download_artifacts(
+            run_id=run_id, path=artifact, dst_path=str(object=destination)
+        )
     )
-    return downloaded_identity == identity
+    # A truncated download is a mismatch, not an invalid expected identity.
+    digest, size = measure_file(path=path)
+    return digest == identity.sha256 and size == identity.bytes
 
 
 def _publish_files(
