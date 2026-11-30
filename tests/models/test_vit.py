@@ -107,6 +107,22 @@ def test_soft_vit_reads_layer_budgets_in_one_transfer(
     assert validation_reads == ["item"] * 12
 
 
+def test_soft_vit_rejects_nonfinite_layer_budgets(
+    device: torch.device,
+) -> None:
+    model = make_soft_vit(device=device)
+    images = torch.zeros(size=(1, 3, 4, 4), device=device)
+    alpha = torch.tensor(data=0.9, device=device)
+    with torch.no_grad():
+        allocation_parameters(model=model)[0].fill_(value=float("nan"))
+
+    # Distinguish the model's budget check from the solver's input check.
+    with pytest.raises(
+        expected_exception=ValueError, match="Computed budgets"
+    ):
+        model.forward_with_soft_routing(x=images, alpha=alpha)
+
+
 @pytest.mark.parametrize(argnames="learn_k", argvalues=[False, True])
 def test_soft_vit_batched_budgets_match_standalone_blocks(
     device: torch.device, learn_k: bool
@@ -135,7 +151,9 @@ def test_soft_vit_batched_budgets_match_standalone_blocks(
     actual, metrics = model.forward_with_soft_metrics(x=images, alpha=alpha)
     tokens = reference.embedding(x=reference_images)
     for index, (block, budget) in enumerate(
-        zip(reference.blocks, reference.layer_expert_budgets(), strict=True)
+        iterable=zip(
+            reference.blocks, reference.layer_expert_budgets(), strict=True
+        )
     ):
         assert isinstance(block, TransformerBlock)
         tokens, expected_metrics = block.forward_with_soft_metrics(
