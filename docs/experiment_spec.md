@@ -230,11 +230,14 @@ experts by descending probability, lower index on ties. Return probabilities
 `(B,L,E)`, int64 indices and raw gates `(B,L,K)`, including `(B,L,1)` for
 top-1 routing. Width mismatches fail. Fixed-K routers add no noise, capacity,
 loss or state.
-[ExpertBank](../src/moe_experiments/models/moe/experts.py) holds independent
-DenseFFNs, with explicit expert width/shared dropout and no seed reset/bank forward.
+[MoEFFN](../src/moe_experiments/models/moe/ffn.py) registers independent
+DenseFFNs in a plain `nn.ModuleList` at `experts`, with explicit expert width,
+shared dropout and no seed reset. The list supports integer indexing and
+slicing and has no separate forward. Parameter initialization order and
+`experts.<index>.*` state-dict keys are unchanged.
 
-[MoEFFN](../src/moe_experiments/models/moe/ffn.py) routes all T=B*L tokens, including
-CLS. Training and evaluation share per-expert capacity
+`MoEFFN` routes all T=B*L tokens, including CLS. Training and evaluation share
+per-expert capacity
 `C=ceil(K*T/E*capacity_factor)`. Pool all selection ranks; retain highest raw
 gates, breaking ties by earliest flattened batch/token position. No reserved
 first-choice capacity. A factor at least E/K prevents dropping.
