@@ -1,5 +1,7 @@
 import math
+import sys
 from copy import deepcopy
+from types import BuiltinMethodType, FrameType
 
 import pytest
 import torch
@@ -59,6 +61,106 @@ def allocation_parameters(*, model: ViT) -> list[Tensor]:
         assert block.ffn.router.eta is not None
         result.append(block.ffn.router.eta)
     return result
+
+
+@pytest.mark.parametrize(argnames="with_metrics", argvalues=[False, True])
+def test_soft_vit_reads_layer_budgets_in_one_transfer(
+    device: torch.device, with_metrics: bool
+) -> None:
+    model = make_soft_vit(device=device, k_target=1.25, num_layers=6)
+    images = torch.randn(size=(1, 3, 4, 4), device=device)
+    alpha = torch.tensor(data=0.9, device=device)
+    forward = (
+        model.forward_with_soft_metrics
+        if with_metrics
+        else model.forward_with_soft_routing
+    )
+    budget_reads: list[tuple[str, tuple[int, ...]]] = []
+    validation_reads: list[str] = []
+
+    def observe(_frame: FrameType, event: str, arg: object) -> None:
+        if event != "c_call" or not isinstance(arg, BuiltinMethodType):
+            return
+        tensor = arg.__self__
+        if (
+            not isinstance(tensor, Tensor)
+            or tensor.device != images.device
+            or arg.__name__ not in {"item", "tolist"}
+        ):
+            return
+        if tensor.is_floating_point():
+            budget_reads.append((arg.__name__, tuple(tensor.shape)))
+        elif tensor.dtype == torch.bool:
+            validation_reads.append(arg.__name__)
+
+    with torch.inference_mode():
+        previous_profiler = sys.getprofile()
+        sys.setprofile(observe)
+        try:
+            forward(x=images, alpha=alpha)
+        finally:
+            sys.setprofile(previous_profiler)
+
+    # Regression: each layer read k separately for the cap and capacity.
+    assert budget_reads == [("tolist", (6,))]
+    # The solver input and computed-gate checks still read one boolean each.
+    assert validation_reads == ["item"] * 12
+
+
+@pytest.mark.parametrize(argnames="learn_k", argvalues=[False, True])
+def test_soft_vit_batched_budgets_match_standalone_blocks(
+    device: torch.device, learn_k: bool
+) -> None:
+    model = make_soft_vit(
+        device=device, learn_k=learn_k, k_target=1.5 if learn_k else 1.25
+    )
+    if learn_k:
+        for parameter, weight in zip(
+            allocation_parameters(model=model), (1.0, 2.0, 3.0), strict=True
+        ):
+            with torch.no_grad():
+                parameter.fill_(value=math.log(weight))
+    for block in model.blocks:
+        assert isinstance(block, TransformerBlock)
+        assert isinstance(block.ffn, MoEFFN)
+        assert isinstance(block.ffn.router, SoftTopKRouter)
+        # Nonuniform budgets cross boundaries for both the cap and capacity.
+        block.ffn.router.hard_threshold_coeff = 1.5
+
+    reference = deepcopy(x=model)
+    images = torch.randn(size=(2, 3, 4, 4), device=device, requires_grad=True)
+    alpha = torch.tensor(data=0.9, device=device, requires_grad=True)
+    reference_images = images.detach().clone().requires_grad_()
+    reference_alpha = alpha.detach().clone().requires_grad_()
+    actual, metrics = model.forward_with_soft_metrics(x=images, alpha=alpha)
+    tokens = reference.embedding(x=reference_images)
+    for index, (block, budget) in enumerate(
+        zip(reference.blocks, reference.layer_expert_budgets(), strict=True)
+    ):
+        assert isinstance(block, TransformerBlock)
+        tokens, expected_metrics = block.forward_with_soft_metrics(
+            x=tokens, k=budget, alpha=reference_alpha
+        )
+        torch.testing.assert_close(
+            actual=vars(metrics[index]), expected=vars(expected_metrics)
+        )
+    expected = reference.head(input=reference.norm(input=tokens)[:, 0])
+    torch.testing.assert_close(actual=actual, expected=expected)
+    torch.testing.assert_close(
+        actual=model.forward_with_soft_routing(x=images, alpha=alpha),
+        expected=expected,
+    )
+
+    actual.square().sum().backward()
+    expected.square().sum().backward()
+    for value, reference_value in zip(
+        (images, alpha, *model.parameters()),
+        (reference_images, reference_alpha, *reference.parameters()),
+        strict=True,
+    ):
+        torch.testing.assert_close(
+            actual=value.grad, expected=reference_value.grad
+        )
 
 
 def test_soft_budget_math_and_jacobian(device: torch.device) -> None:
