@@ -684,10 +684,17 @@ def test_partial_upload_recovers_without_retraining(
         )
 
 
+@pytest.mark.parametrize(
+    argnames="stored_bytes",
+    argvalues=[b"mismatched stored checkpoint", b""],
+    ids=["non-empty", "empty"],
+)
 def test_unfinished_recovery_replaces_mismatched_stored_artifact(
-    tmp_path: Path, make_publication_case: Callable[..., PublicationCase]
+    tmp_path: Path,
+    make_publication_case: Callable[..., PublicationCase],
+    stored_bytes: bytes,
 ) -> None:
-    # Regression: unfinished publication must repair stored bytes from staging.
+    # Regression: an empty stored file used to raise before repair.
     case = make_publication_case()
     write_marker(case=case)
     latest = read_json(path=case.staged.workspace / "latest.json")
@@ -696,7 +703,7 @@ def test_unfinished_recovery_replaces_mismatched_stored_artifact(
     expected = (case.staged.workspace / artifact).read_bytes()
     required_path = PurePosixPath(artifact)
     wrong = tmp_path / required_path.name
-    wrong.write_bytes(data=b"mismatched stored checkpoint")
+    wrong.write_bytes(data=stored_bytes)
     case.client.log_artifact(
         run_id=case.run_id,
         local_path=str(object=wrong),
@@ -705,7 +712,7 @@ def test_unfinished_recovery_replaces_mismatched_stored_artifact(
     case.client.set_terminated(run_id=case.run_id, status="FAILED")
     assert (
         downloaded(case=case, artifact=artifact, root=tmp_path / "before")
-        == b"mismatched stored checkpoint"
+        == stored_bytes
     )
 
     recover_publish(
@@ -722,12 +729,18 @@ def test_unfinished_recovery_replaces_mismatched_stored_artifact(
     assert not case.staged.workspace.exists()
 
 
+@pytest.mark.parametrize(
+    argnames="readback_bytes",
+    argvalues=[b"corrupted readback", b""],
+    ids=["non-empty", "empty"],
+)
 def test_corrupt_readback_fails_before_success_and_recovers(
     tmp_path: Path,
     make_publication_case: Callable[..., PublicationCase],
     monkeypatch: pytest.MonkeyPatch,
+    readback_bytes: bytes,
 ) -> None:
-    # Regression: a successful upload is not proof of intact stored bytes.
+    # Regression: empty readback must fail verification, not schema validation.
     case = make_publication_case()
     write_marker(case=case)
     expected = staged_bytes(case=case)
@@ -744,7 +757,7 @@ def test_corrupt_readback_fails_before_success_and_recovers(
     ) -> str:
         result = original(self, run_id=run_id, path=path, dst_path=dst_path)
         if path == latest_path:
-            Path(result).write_bytes(data=b"corrupted readback")
+            Path(result).write_bytes(data=readback_bytes)
         return result
 
     with monkeypatch.context() as patch:
@@ -753,11 +766,14 @@ def test_corrupt_readback_fails_before_success_and_recovers(
             name="download_artifacts",
             value=corrupt_readback,
         )
-        with pytest.raises((ValueError, RuntimeError, OSError)):
+        with pytest.raises(
+            RuntimeError, match="Published artifact failed verification"
+        ):
             publish_training(
                 tracking_directory=case.tracking_directory, run_id=case.run_id
             )
     assert case.staged.workspace.exists()
+    assert staged_bytes(case=case) == expected
     assert case.client.get_run(run_id=case.run_id).info.status != "FINISHED"
     recover_publish(
         tracking_directory=case.tracking_directory,
