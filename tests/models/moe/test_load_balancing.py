@@ -9,7 +9,6 @@ from torch import Tensor
 
 from moe_experiments.models.moe.ffn import MoEFFN
 from moe_experiments.models.moe.load_balancing import (
-    load_balancing_loss,
     load_balancing_stats,
 )
 from moe_experiments.models.moe.router import TopKRouter
@@ -57,7 +56,7 @@ def test_matches_hand_calculated_loss(
     expected: float,
 ) -> None:
     probability_tensor = torch.tensor(data=[probabilities], device=device)
-    loss = load_balancing_loss(
+    loss, _, _ = load_balancing_stats(
         router_probabilities=probability_tensor,
         expert_indices=torch.tensor(data=[indices], device=device).unsqueeze(
             dim=-1
@@ -78,25 +77,25 @@ def test_token_duplication_and_permutation_preserve_loss(
     torch.manual_seed(seed=0)
     router = TopKRouter(d_model=2, num_experts=3, top_k=1).to(device=device)
     probabilities, indices, _ = router(x=imbalanced_tokens(device=device))
-    expected = load_balancing_loss(
+    expected, _, _ = load_balancing_stats(
         router_probabilities=probabilities, expert_indices=indices
     )
     order = torch.tensor(data=[2, 0, 1], device=device)
 
     torch.testing.assert_close(
-        actual=load_balancing_loss(
+        actual=load_balancing_stats(
             router_probabilities=probabilities[:, order, :],
             expert_indices=indices[:, order],
-        ),
+        )[0],
         expected=expected,
     )
     torch.testing.assert_close(
-        actual=load_balancing_loss(
+        actual=load_balancing_stats(
             router_probabilities=torch.cat(
                 tensors=(probabilities, probabilities), dim=0
             ),
             expert_indices=torch.cat(tensors=(indices, indices), dim=0),
-        ),
+        )[0],
         expected=expected,
     )
 
@@ -110,9 +109,10 @@ def test_router_gradients_match_analytical_derivative(
     x = imbalanced_tokens(device=device).requires_grad_()
     probabilities, indices, _ = router(x=x)
 
-    load_balancing_loss(
+    loss, _, _ = load_balancing_stats(
         router_probabilities=probabilities, expert_indices=indices
-    ).backward()
+    )
+    loss.backward()
 
     coordinate = x.detach()[:, :, 0]
     exponentials = torch.stack(
@@ -176,7 +176,7 @@ def test_overflow_tokens_contribute_auxiliary_router_gradients(
         expected=torch.zeros(size=(4, 2), device=device),
     )
     probabilities, indices, _ = layer.router(x=x)
-    loss = load_balancing_loss(
+    loss, _, _ = load_balancing_stats(
         router_probabilities=probabilities, expert_indices=indices
     )
     mean_probabilities = probabilities.detach().mean(dim=(0, 1))
@@ -207,7 +207,7 @@ def test_balanced_assignments_have_zero_router_gradient(
     x = torch.eye(n=3, device=device).unsqueeze(dim=0).requires_grad_()
     probabilities, indices, _ = router(x=x)
 
-    loss = load_balancing_loss(
+    loss, _, _ = load_balancing_stats(
         router_probabilities=probabilities, expert_indices=indices
     )
     loss.backward()
@@ -228,7 +228,7 @@ def test_single_expert_has_zero_router_gradient(device: torch.device) -> None:
     x = imbalanced_tokens(device=device).requires_grad_()
     probabilities, indices, _ = router(x=x)
 
-    loss = load_balancing_loss(
+    loss, _, _ = load_balancing_stats(
         router_probabilities=probabilities, expert_indices=indices
     )
     loss.backward()
@@ -255,7 +255,7 @@ def test_empty_inputs_raise(
     )
 
     with pytest.raises(expected_exception=ValueError, match="nonempty"):
-        load_balancing_loss(
+        load_balancing_stats(
             router_probabilities=probabilities, expert_indices=indices
         )
 
@@ -279,7 +279,7 @@ def test_production_rejects_unsupported_ranks_and_token_shapes(
                 import torch
 
                 from moe_experiments.models.moe.load_balancing import (
-                    load_balancing_loss,
+                    load_balancing_stats,
                 )
 
                 device = torch.device(device=sys.argv[1])
@@ -303,7 +303,7 @@ def test_production_rejects_unsupported_ranks_and_token_shapes(
                     with pytest.raises(
                         expected_exception=ValueError, match=message
                     ):
-                        load_balancing_loss(
+                        load_balancing_stats(
                             router_probabilities=probabilities,
                             expert_indices=indices,
                         )
@@ -328,7 +328,7 @@ def test_invalid_expert_indices_raise(
     )
 
     with pytest.raises(expected_exception=RuntimeError):
-        load_balancing_loss(
+        load_balancing_stats(
             router_probabilities=probabilities, expert_indices=indices
         )
 
@@ -358,7 +358,7 @@ def test_topk_balancing_hand_values_and_analytical_gradients(
     expected_probabilities = torch.tensor(
         data=[[[0.6, 0.3, 0.1], [0.2, 0.3, 0.5]]], device=device
     )
-    loss = load_balancing_loss(
+    loss, _, _ = load_balancing_stats(
         router_probabilities=probabilities, expert_indices=indices
     )
     assert loss.shape == ()
@@ -389,7 +389,7 @@ def test_topk_balancing_rejects_empty_assignments(
     device: torch.device,
 ) -> None:
     with pytest.raises(expected_exception=ValueError, match="nonempty"):
-        load_balancing_loss(
+        load_balancing_stats(
             router_probabilities=torch.full(
                 size=(1, 2, 3), fill_value=1 / 3, device=device
             ),

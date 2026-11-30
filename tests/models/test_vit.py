@@ -6,16 +6,15 @@ from types import BuiltinMethodType, FrameType
 import pytest
 import torch
 from torch import Tensor
-from torch.nn import functional as F
 
 from moe_experiments.metrics.routing import RoutingMetrics
 from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.load_balancing import load_balancing_stats
 from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 from moe_experiments.models.vit import ViT
 from tests.models.moe.test_ffn import (
-    reference_moe,
     reference_topk_moe,
     sparse_reference,
 )
@@ -317,7 +316,6 @@ def test_soft_budget_fixed_degenerate_and_boundaries(
     images = torch.zeros(size=(1, 3, 4, 4), device=device)
     for forward in (
         soft.forward,
-        soft.forward_with_aux_loss,
         soft.forward_with_metrics,
     ):
         with pytest.raises(
@@ -589,30 +587,21 @@ def make_small_moe_vit(
         )
 
 
-@pytest.mark.parametrize(
-    argnames="mode", argvalues=["plain", "auxiliary", "metrics"]
-)
+@pytest.mark.parametrize(argnames="mode", argvalues=["plain", "metrics"])
 def test_forward_selects_one_block_api_per_layer(
     device: torch.device, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     torch.manual_seed(seed=0)
     model = make_small_moe_vit(device=device)
     images = torch.randn(size=(2, 3, 4, 4), device=device)
-    calls = {"plain": 0, "auxiliary": 0, "metrics": 0}
+    calls = {"plain": 0, "metrics": 0}
     # Capture originals before patching so the spies execute real blocks.
     plain_forward = TransformerBlock.forward
-    auxiliary_forward = TransformerBlock.forward_with_aux_loss
     metrics_forward = TransformerBlock.forward_with_metrics
 
     def record_plain(block: TransformerBlock, x: Tensor) -> Tensor:
         calls["plain"] += 1
         return plain_forward(self=block, x=x)
-
-    def record_auxiliary(
-        block: TransformerBlock, x: Tensor
-    ) -> tuple[Tensor, Tensor | None]:
-        calls["auxiliary"] += 1
-        return auxiliary_forward(self=block, x=x)
 
     def record_metrics(
         block: TransformerBlock, x: Tensor
@@ -625,25 +614,17 @@ def test_forward_selects_one_block_api_per_layer(
     )
     monkeypatch.setattr(
         target=TransformerBlock,
-        name="forward_with_aux_loss",
-        value=record_auxiliary,
-    )
-    monkeypatch.setattr(
-        target=TransformerBlock,
         name="forward_with_metrics",
         value=record_metrics,
     )
     if mode == "plain":
         logits = model(x=images)
-    elif mode == "auxiliary":
-        logits, _ = model.forward_with_aux_loss(x=images)
     else:
         assert mode == "metrics"
         logits, _, _ = model.forward_with_metrics(x=images)
     assert logits.shape == (2, 5)
     assert calls == {
         "plain": 2 if mode == "plain" else 0,
-        "auxiliary": 2 if mode == "auxiliary" else 0,
         "metrics": 2 if mode == "metrics" else 0,
     }
 
@@ -683,12 +664,6 @@ def test_moe_vit_logits_layer_losses_and_backward_match_reference(
     torch.testing.assert_close(actual=logits, expected=expected)
     torch.testing.assert_close(actual=auxiliary, expected=expected_auxiliary)
     torch.testing.assert_close(actual=model(x=images), expected=expected)
-    auxiliary_logits, auxiliary_loss = model.forward_with_aux_loss(x=images)
-    assert auxiliary_loss is not None
-    torch.testing.assert_close(actual=auxiliary_logits, expected=expected)
-    torch.testing.assert_close(
-        actual=auxiliary_loss, expected=expected_auxiliary
-    )
     for index, loss in enumerate(losses):
         torch.testing.assert_close(
             actual=metrics[index].aux_loss, expected=loss.detach()
@@ -712,71 +687,6 @@ def test_moe_vit_logits_layer_losses_and_backward_match_reference(
             )
 
 
-def test_auxiliary_forward_returns_independent_layer_mean(
-    device: torch.device,
-) -> None:
-    torch.manual_seed(seed=0)
-    model = make_small_moe_vit(device=device)
-    for scale, block in enumerate(model.blocks, start=1):
-        assert isinstance(block, TransformerBlock)
-        assert isinstance(block.ffn, MoEFFN)
-        with torch.no_grad():
-            block.ffn.router.proj.weight.mul_(other=float(scale))
-    for batch_size in (2, 3):
-        images = torch.randn(size=(batch_size, 3, 4, 4), device=device)
-        tokens = model.embedding(x=images)
-        layer_losses: list[Tensor] = []
-        for block in model.blocks:
-            assert isinstance(block, TransformerBlock)
-            assert isinstance(block.ffn, MoEFFN)
-            tokens = tokens + block.attention(x=block.norm1(input=tokens))
-            normalized = block.norm2(input=tokens)
-            probabilities = F.linear(
-                input=normalized,
-                weight=block.ffn.router.proj.weight,
-                bias=block.ffn.router.proj.bias,
-            ).softmax(dim=-1)
-            choices = probabilities.argmax(dim=-1)
-            # Count requested assignments, without capacity filtering.
-            layer_losses.append(
-                sum(
-                    (
-                        3.0
-                        * (choices == index).float().mean()
-                        * probabilities[:, :, index].mean()
-                        for index in range(3)
-                    ),
-                    start=torch.zeros(size=(), device=device),
-                )
-            )
-            tokens = tokens + reference_moe(layer=block.ffn, x=normalized)
-        expected_logits = model.head(input=model.norm(input=tokens)[:, 0, :])
-
-        logits, auxiliary = model.forward_with_aux_loss(x=images)
-
-        assert logits.shape == (batch_size, 5)
-        assert auxiliary is not None
-        assert auxiliary.shape == ()
-        torch.testing.assert_close(actual=logits, expected=expected_logits)
-        torch.testing.assert_close(
-            actual=auxiliary, expected=(layer_losses[0] + layer_losses[1]) / 2
-        )
-
-
-def test_dense_auxiliary_forward_returns_no_loss(
-    device: torch.device,
-    vit: ViT,
-) -> None:
-    images = torch.randn(size=(2, 3, 4, 4), device=device)
-    logits, auxiliary = vit.forward_with_aux_loss(x=images)
-
-    assert auxiliary is None
-    assert logits.shape == (2, 5)
-    torch.testing.assert_close(
-        actual=logits, expected=vit(x=images), rtol=0.0, atol=0.0
-    )
-
-
 def test_metrics_forward_returns_independent_current_layer_values(
     device: torch.device,
 ) -> None:
@@ -794,20 +704,14 @@ def test_metrics_forward_returns_independent_current_layer_values(
     previous = None
     for batch_size in (2, 1):
         images = torch.randn(size=(batch_size, 3, 4, 4), device=device)
-        expected_logits, expected_auxiliary = model.forward_with_aux_loss(
-            x=images
-        )
+        expected_logits = model(x=images)
 
         logits, auxiliary, layers = model.forward_with_metrics(x=images)
 
         assert logits.shape == (batch_size, 5)
         torch.testing.assert_close(actual=logits, expected=expected_logits)
         assert auxiliary is not None
-        assert expected_auxiliary is not None
         assert auxiliary.requires_grad
-        torch.testing.assert_close(
-            actual=auxiliary, expected=expected_auxiliary
-        )
         torch.testing.assert_close(
             actual=auxiliary,
             expected=torch.tensor(data=1.65, device=device),
@@ -861,9 +765,20 @@ def test_metrics_forward_preserves_backbone_dropout_and_gradients(
     images = torch.randn(size=(2, 3, 4, 4), device=device, requires_grad=True)
     reference_images = images.detach().clone().requires_grad_()
     torch.manual_seed(seed=5)
-    expected_logits, expected_auxiliary = reference.forward_with_aux_loss(
-        x=reference_images
-    )
+    tokens = reference.embedding(x=reference_images)
+    layer_losses: list[Tensor] = []
+    for block in reference.blocks:
+        assert isinstance(block, TransformerBlock)
+        tokens = tokens + block.attention(x=block.norm1(input=tokens))
+        normalized = block.norm2(input=tokens)
+        if isinstance(block.ffn, MoEFFN):
+            probabilities, indices, _ = block.ffn.router(x=normalized)
+            balancing_loss, _, _ = load_balancing_stats(
+                router_probabilities=probabilities, expert_indices=indices
+            )
+            layer_losses.append(balancing_loss)
+        tokens = tokens + block.ffn(x=normalized)
+    expected_logits = reference.head(input=reference.norm(input=tokens)[:, 0])
     torch.manual_seed(seed=5)
 
     logits, auxiliary, layers = model.forward_with_metrics(x=images)
@@ -876,13 +791,15 @@ def test_metrics_forward_preserves_backbone_dropout_and_gradients(
     expected_loss = expected_logits.square().sum()
     if use_moe:
         assert auxiliary is not None
-        assert expected_auxiliary is not None
         assert set(layers) == {0, 1}
+        expected_auxiliary = torch.stack(tensors=layer_losses).mean()
+        torch.testing.assert_close(
+            actual=auxiliary, expected=expected_auxiliary
+        )
         loss = loss + 0.01 * auxiliary
         expected_loss = expected_loss + 0.01 * expected_auxiliary
     else:
         assert auxiliary is None
-        assert expected_auxiliary is None
         assert layers == {}
     loss.backward()
     expected_loss.backward()
@@ -914,7 +831,12 @@ def test_metrics_forward_keeps_original_block_indices(
         device=device
     )
     images = torch.randn(size=(1, 3, 4, 4), device=device)
-    expected_logits, expected_auxiliary = model.forward_with_aux_loss(x=images)
+    second = model.blocks[1]
+    assert isinstance(second, TransformerBlock)
+    _, expected_auxiliary, _ = second.forward_with_metrics(
+        x=first(x=model.embedding(x=images))
+    )
+    expected_logits = model(x=images)
 
     logits, auxiliary, layers = model.forward_with_metrics(x=images)
 

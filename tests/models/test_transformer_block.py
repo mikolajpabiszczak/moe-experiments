@@ -106,19 +106,16 @@ def test_forward_paths_preserve_residual_auxiliary_and_metrics(
         {id(parameter) for parameter in block.parameters()}
     )
     ordinary = block(x=x)
-    auxiliary_output, auxiliary = block.forward_with_aux_loss(x=x)
-    output, metrics_auxiliary, metrics = block.forward_with_metrics(x=x)
+    output, auxiliary, metrics = block.forward_with_metrics(x=x)
     expected = reference_block(block=block, x=x)
 
-    for actual in (ordinary, auxiliary_output, output):
+    for actual in (ordinary, output):
         assert actual.shape == x.shape
         torch.testing.assert_close(actual=actual, expected=expected)
     if use_moe:
         assert auxiliary is not None
-        assert metrics_auxiliary is not None
-        assert auxiliary.shape == metrics_auxiliary.shape == ()
+        assert auxiliary.shape == ()
         assert auxiliary.requires_grad
-        assert metrics_auxiliary.requires_grad
         assert metrics is not None
         assert metrics.token_count == 10
         assert metrics.capacity == 2
@@ -132,12 +129,11 @@ def test_forward_paths_preserve_residual_auxiliary_and_metrics(
             expected=torch.tensor(data=1.8, device=device),
         )
         torch.testing.assert_close(
-            actual=metrics_auxiliary, expected=auxiliary
+            actual=metrics.aux_loss, expected=auxiliary.detach()
         )
         assert not metrics.aux_loss.requires_grad
     else:
         assert auxiliary is None
-        assert metrics_auxiliary is None
         assert metrics is None
 
 
