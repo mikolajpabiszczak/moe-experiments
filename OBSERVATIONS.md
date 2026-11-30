@@ -3972,3 +3972,16 @@ for recipe provenance and baseline-count wording only.
   and tensors before and after the change, and strictly loaded its old state.
 - **Consequence:** Use the ordinary ModuleList indexing and slicing interface;
   a slice selects existing experts rather than copying their weights.
+
+### 2026-11-30 · Implementation · Test classification loss at the training step
+- **Context:** Maintenance ticket 08, classification-loss step.
+- **Observation:** The wrapper forwarded the logits, labels, mean reduction,
+  and smoothing to PyTorch. The classification step already owns the choice
+  of when to apply smoothing and when to add the MoE auxiliary loss.
+- **Evidence / reasoning:** The retained dense step tests independently check
+  the mean loss and head-bias gradient for train, validation, and test. The
+  top-k and soft step tests cover auxiliary composition and the
+  classification-only soft objective.
+- **Consequence:** Call cross-entropy directly and test the stage policy where
+  it lives. The deleted tests for extreme logits and smoothing boundaries
+  exercised PyTorch's implementation through the wrapper.
