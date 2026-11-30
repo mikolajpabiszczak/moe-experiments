@@ -3960,3 +3960,15 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Check routing and gradients through the active paths and
   keep the per-token reference independent of the dispatch engine. Arbitrary
   supplied-gate validation no longer belongs to the public contract.
+
+### 2026-11-30 · Implementation · Expert lists support slicing
+- **Context:** Maintenance ticket 08, ExpertBank step.
+- **Observation:** Registering fresh DenseFFNs directly in a plain ModuleList
+  fixes the slicing failure without moving experts to a different attribute or
+  changing when they are initialized.
+- **Evidence / reasoning:** The regression first failed with TypeError at
+  `experts[:2]`, then confirmed the slice contains the same expert objects in
+  order. A seed-0 MoEFFN had identical ordered parameter names, state-dict keys
+  and tensors before and after the change, and strictly loaded its old state.
+- **Consequence:** Use the ordinary ModuleList indexing and slicing interface;
+  a slice selects existing experts rather than copying their weights.
