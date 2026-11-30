@@ -249,10 +249,11 @@ def test_soft_dispatch_capacity_raw_weights_and_rejected_gradients(
     assert reference_x.grad is not None
     torch.testing.assert_close(actual=x.grad, expected=reference_x.grad)
     dropped_token_grad = x.grad.reshape(shape=(-1, 4))[2:]  # (T-2, D)
-    assert torch.count_nonzero(input=dropped_token_grad) == 0
+    assert torch.count_nonzero(input=dropped_token_grad) == 0  # scalar
     (routed_gates,) = observed_gates
     assert routed_gates.grad is not None
     gate_grad = routed_gates.grad.reshape(shape=(-1, 3))  # (T, E)
+    # Retained (2, E) and rejected (T-2, E) slices reduce to scalar counts.
     assert torch.count_nonzero(input=gate_grad[:2]) > 0
     assert torch.count_nonzero(input=gate_grad[2:]) == 0
     for parameter, other in zip(
