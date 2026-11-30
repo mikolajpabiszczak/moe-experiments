@@ -398,25 +398,8 @@ class ViT(nn.Module):
                 are invalid, allocation modes differ, or computed budgets
                 are invalid.
         """
-        if self.k_target is None:
-            raise ValueError("Layer budgets require a soft model")
         routers = self._soft_routers()
-        parameters: list[Tensor] = [
-            router.eta for router in routers if router.eta is not None
-        ]
-        if parameters and len(parameters) != len(routers):
-            raise ValueError("Allocation mode must match across layers")
-        if parameters:
-            eta = torch.stack(
-                tensors=parameters
-            )  # (M,), preserving each registered scalar's gradient
-            budgets = 1 + len(routers) * (self.k_target - 1) * eta.softmax(
-                dim=0
-            )
-        else:
-            budgets = routers[0].proj.weight.new_full(
-                size=(len(routers),), fill_value=self.k_target
-            )  # (M,)
+        budgets = self._compute_layer_budgets(routers=routers)  # (M,)
         upper = (
             routers[0].num_experts
             if all(
@@ -432,6 +415,24 @@ class ViT(nn.Module):
             raise ValueError("Computed budgets must be finite and in (0, E)")
         return budgets
 
+    def _compute_layer_budgets(
+        self, *, routers: list[SoftTopKRouter]
+    ) -> Float[Tensor, _LAYER_SHAPE]:
+        parameters: list[Tensor] = [
+            router.eta for router in routers if router.eta is not None
+        ]
+        if parameters and len(parameters) != len(routers):
+            raise ValueError("Allocation mode must match across layers")
+        assert self.k_target is not None
+        if parameters:
+            eta = torch.stack(
+                tensors=parameters
+            )  # (M,), preserving each registered scalar's gradient
+            return 1 + len(routers) * (self.k_target - 1) * eta.softmax(dim=0)
+        return routers[0].proj.weight.new_full(
+            size=(len(routers),), fill_value=self.k_target
+        )  # (M,)
+
     def _soft_routers(self) -> list[SoftTopKRouter]:
         """Collect participating soft routers in block order.
 
@@ -439,9 +440,11 @@ class ViT(nn.Module):
             A nonempty list of soft routers.
 
         Raises:
-            ValueError: If a block is not a soft MoE block or no layers
-                participate.
+            ValueError: If this model is not soft, a block is not a soft MoE
+                block, or no layers participate.
         """
+        if self.k_target is None:
+            raise ValueError("Layer budgets require a soft model")
         routers: list[SoftTopKRouter] = []
         for block in self.blocks:
             if (
@@ -504,19 +507,30 @@ class ViT(nn.Module):
         alpha: Float[Tensor, ""],
         with_metrics: bool,
     ) -> tuple[Float[Tensor, "B N"], dict[int, SoftRoutingMetrics]]:
-        budgets = self.layer_expert_budgets()  # (M,)
+        routers = self._soft_routers()
+        budgets = self._compute_layer_budgets(routers=routers)  # (M,)
+        # Read once for validation and discrete cap/capacity decisions; the
+        # solver still gets the original tensor so gradients reach allocation.
+        budget_values: list[float] = budgets.detach().tolist()
+        if not all(
+            0 < budget < router.num_experts
+            for budget, router in zip(budget_values, routers, strict=True)
+        ):
+            raise ValueError("Computed budgets must be finite and in (0, E)")
         tokens = self.embedding(x=x)  # (B, L, D)
         layer_metrics: dict[int, SoftRoutingMetrics] = {}
-        for index, block in enumerate(self.blocks):
+        for index, (block, host_budget) in enumerate(
+            iterable=zip(self.blocks, budget_values, strict=True)
+        ):
             assert isinstance(block, TransformerBlock)
-            if with_metrics:
-                tokens, metrics = block.forward_with_soft_metrics(
-                    x=tokens, k=budgets[index], alpha=alpha
-                )
+            tokens, metrics = block._forward_soft(
+                x=tokens,
+                k=budgets[index],  # (), differentiable in learned mode
+                alpha=alpha,
+                with_metrics=with_metrics,
+                host_budget=host_budget,
+            )
+            if metrics is not None:
                 layer_metrics[index] = metrics
-            else:
-                tokens = block.forward_with_soft_routing(
-                    x=tokens, k=budgets[index], alpha=alpha
-                )
         logits = self.head(input=self.norm(input=tokens)[:, 0, :])  # (B, N)
         return logits, layer_metrics

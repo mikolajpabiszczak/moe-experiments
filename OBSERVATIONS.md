@@ -3931,3 +3931,18 @@ for recipe provenance and baseline-count wording only.
   still choose whether to read the tree or commit ID and how to handle dirtiness.
 - **Consequence:** Use one no-pager Git helper and one JSON value type. Keep
   training's clean-worktree requirement and evaluation's dirty provenance tag.
+
+### 2026-11-30 · Implementation · Batch SoftMoE layer budget reads
+- **Context:** Maintenance ticket 05; red `05ebd10`, green `3763439`.
+- **Observation:** A six-layer SoftMoE ViT previously read each budget twice:
+  once for the router cap and again for expert capacity. It also read a scalar
+  to validate the budget vector. A single detached vector read now supplies
+  all three decisions while the original tensors carry task gradients.
+- **Evidence / reasoning:** The CPU regression observed twelve scalar budget
+  reads before the fix. On CPU and native MPS, both ViT forward paths made one
+  vector read and no scalar budget reads after it. Fixed and nonuniform learned
+  budgets matched the standalone layer reference for logits, routing metrics,
+  and task gradients, including allocation gradients.
+- **Consequence:** This removes per-layer budget transfers, not the solver or
+  gate-validity checks. The instrumentation counts Python tensor conversions,
+  not backend-internal synchronization or wall-clock training speed.
