@@ -272,33 +272,8 @@ class ViT(nn.Module):
             ValueError: If input channels or spatial dimensions do not match
                 the configured embedding input.
         """
-        logits, _, _ = self._forward(
-            x=x, with_aux_loss=False, with_metrics=False
-        )
+        logits, _, _ = self._forward(x=x, with_metrics=False)
         return logits
-
-    def forward_with_aux_loss(
-        self, x: Float[Tensor, "B C IH IW"]
-    ) -> tuple[Float[Tensor, "B N"], Float[Tensor, ""] | None]:
-        """Return classification logits and mean MoE load-balancing loss.
-
-        Args:
-            x: Images shaped (B, C, IH, IW), matching the configured input.
-
-        Returns:
-            Raw logits shaped (B, N) and the unweighted scalar mean of
-            MoE-layer balancing losses, or None for a dense model.
-            No auxiliary loss is detached, cached or added to logits.
-
-        Raises:
-            ValueError: If channels or spatial dimensions do not match the
-                configured input, or a MoE input is empty.
-            RuntimeError: If PyTorch rejects routing dtypes or devices.
-        """
-        logits, auxiliary, _ = self._forward(
-            x=x, with_aux_loss=True, with_metrics=False
-        )
-        return logits, auxiliary
 
     def forward_with_metrics(
         self, x: Float[Tensor, "B C IH IW"]
@@ -323,13 +298,12 @@ class ViT(nn.Module):
                 configured input, or a MoE input is empty.
             RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
-        return self._forward(x=x, with_aux_loss=True, with_metrics=True)
+        return self._forward(x=x, with_metrics=True)
 
     def _forward(
         self,
         *,
         x: Float[Tensor, "B C IH IW"],
-        with_aux_loss: bool,
         with_metrics: bool,
     ) -> tuple[
         Float[Tensor, "B N"],
@@ -345,7 +319,6 @@ class ViT(nn.Module):
             tokens, auxiliary, metrics = self._forward_block(
                 block=block,
                 x=tokens,
-                with_aux_loss=with_aux_loss,
                 with_metrics=with_metrics,
             )
             if auxiliary is not None:
@@ -365,7 +338,6 @@ class ViT(nn.Module):
         *,
         block: nn.Module,
         x: Float[Tensor, "B L D"],
-        with_aux_loss: bool,
         with_metrics: bool,
     ) -> tuple[
         Float[Tensor, "B L D"],
@@ -381,10 +353,6 @@ class ViT(nn.Module):
         if with_metrics:
             assert isinstance(block, TransformerBlock)
             return block.forward_with_metrics(x=x)
-        if with_aux_loss:
-            assert isinstance(block, TransformerBlock)
-            tokens, auxiliary = block.forward_with_aux_loss(x=x)
-            return tokens, auxiliary, None
         return block(x=x), None, None
 
     def layer_expert_budgets(self) -> Float[Tensor, _LAYER_SHAPE]:

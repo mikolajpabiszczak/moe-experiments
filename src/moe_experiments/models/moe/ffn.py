@@ -7,14 +7,8 @@ from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.moe.experts import ExpertBank
-from moe_experiments.models.moe.load_balancing import (
-    load_balancing_loss,
-    load_balancing_stats,
-)
+from moe_experiments.models.moe.load_balancing import load_balancing_stats
 from moe_experiments.models.moe.router import SoftTopKRouter, TopKRouter
-from moe_experiments.models.moe.tensor_validation import (
-    share_float_dtype_and_device,
-)
 
 _EXPERT_SHAPE: Final[str] = "E"
 _ASSIGNMENT_SHAPE: Final[str] = "A"
@@ -104,35 +98,6 @@ class MoEFFN(nn.Module):
             x=x, expert_indices=indices, gates=gates, with_metrics=False
         )
         return output
-
-    def forward_with_aux_loss(
-        self, x: Float[Tensor, "B L D"]
-    ) -> tuple[Float[Tensor, "B L D"], Float[Tensor, ""]]:
-        """Return transformed tokens and pre-capacity load-balancing loss.
-
-        Args:
-            x: Already-normalized tokens shaped (B, L, D), with D=d_model.
-
-        Returns:
-            Tokens shaped (B, L, D) and an unweighted scalar balancing loss.
-            Both use the same router execution; overflow remains in the loss.
-            Gradients through the loss flow through router probabilities.
-
-        Raises:
-            ValueError: If embedding width differs from d_model or input is
-                empty.
-            RuntimeError: If PyTorch rejects routing dtypes or devices.
-        """
-        if isinstance(self.router, SoftTopKRouter):
-            raise ValueError("Soft auxiliary loss is not implemented")
-        probabilities, indices, gates = self.router(x=x)
-        output, _, _, _ = self._dispatch(
-            x=x, expert_indices=indices, gates=gates, with_metrics=False
-        )
-        auxiliary = load_balancing_loss(
-            router_probabilities=probabilities, expert_indices=indices
-        )
-        return output, auxiliary
 
     def forward_with_metrics(
         self, x: Float[Tensor, "B L D"]
@@ -326,67 +291,6 @@ class MoEFFN(nn.Module):
             gates=flat_gates.reshape(shape=(-1,)),
             capacity=capacity,
             with_metrics=with_metrics,
-        )
-
-    def forward_with_gates(
-        self,
-        x: Float[Tensor, "B L D"],
-        *,
-        gates: Float[Tensor, "B L E"],
-        k: Float[Tensor, ""],
-    ) -> Float[Tensor, "B L D"]:
-        """Transform tokens using supplied sparse gates instead of the router.
-
-        Args:
-            x: Nonempty normalized tokens shaped (B, L, D).
-            gates: Finite nonnegative raw weights shaped (B, L, E);
-                zero means unselected. Must match x dtype and device.
-            k: Finite scalar budget in (0, E), matching x dtype/device.
-
-        Returns:
-            Weighted retained expert outputs shaped (B, L, D).
-
-        Raises:
-            ValueError: If shapes, values, dtypes or devices are incompatible.
-        """
-        output, _, _, _ = self._forward_gates(
-            x=x, gates=gates, k=k, with_metrics=False
-        )
-        return output
-
-    def _forward_gates(
-        self,
-        *,
-        x: Float[Tensor, "B L D"],
-        gates: Float[Tensor, "B L E"],
-        k: Float[Tensor, ""],
-        with_metrics: bool,
-    ) -> tuple[
-        Float[Tensor, "B L D"],
-        int,
-        Int[Tensor, _EXPERT_SHAPE] | None,
-        Int[Tensor, ""] | None,
-    ]:
-        if (
-            x.ndim != 3
-            or x.numel() == 0
-            or x.shape[-1] != self.router.d_model
-            or gates.shape != (*x.shape[:2], len(self.experts))
-            or k.ndim != 0
-        ):
-            raise ValueError("Invalid token, gate or budget shape")
-        if not share_float_dtype_and_device(reference=x, others=(gates, k)):
-            raise ValueError(
-                "Tokens, gates and budget must match dtype/device"
-            )
-        budget = k.detach().item()
-        if (
-            not 0 < budget < len(self.experts)
-            or not (torch.isfinite(input=gates) & (gates >= 0)).all().item()
-        ):
-            raise ValueError("Gates or budget contain invalid values")
-        return self._dispatch_sparse_gates(
-            x=x, gates=gates, budget=budget, with_metrics=with_metrics
         )
 
     def _dispatch_sparse_gates(

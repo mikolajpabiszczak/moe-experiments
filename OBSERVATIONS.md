@@ -3946,3 +3946,17 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** This removes per-layer budget transfers, not the solver or
   gate-validity checks. The instrumentation counts Python tensor conversions,
   not backend-internal synchronization or wall-clock training speed.
+
+### 2026-11-30 · Implementation · Test routing through the active forwards
+- **Context:** Maintenance ticket 07, removal of unused model forwards.
+- **Observation:** The gate-injection and auxiliary-only APIs had no production
+  callers, but several tests used them to exercise shared dispatch and loss code.
+- **Evidence / reasoning:** The soft metrics path accepts real router inputs,
+  not arbitrary gate tensors. Equal logits and a fractional budget produce
+  known raw weights and capacity, letting the test verify ties, rejected-token
+  and gate gradients, and unused experts without bypassing the router. A second
+  controlled projection verifies unequal request counts before capacity. The
+  top-k metrics path still exposes the same differentiable pre-capacity loss.
+- **Consequence:** Check routing and gradients through the active paths and
+  keep the per-token reference independent of the dispatch engine. Arbitrary
+  supplied-gate validation no longer belongs to the public contract.

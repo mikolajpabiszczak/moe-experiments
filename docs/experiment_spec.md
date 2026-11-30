@@ -309,34 +309,28 @@ Fixed-K routing retains the K axis even when K=1. Soft routing avoids padding
 variable-length index lists: sparse gates encode selection and weights
 together. Neither router renormalizes selected gates.
 `SoftTopKRouter` is not a drop-in replacement for the current fixed-K
-`MoEFFN` dispatch; extracting variable nonzero assignments and wiring dispatch
-are supported by the supplied-gates entry point described below.
+`MoEFFN` dispatch; the soft forwards extract variable nonzero assignments as
+described below.
 
 ### Variable-expert dispatch
 
-`MoEFFN.forward_with_gates(x, *, gates, k)` consumes already-normalized
-tokens `(B,L,D)` and sparse raw gates `(B,L,E)` from `SoftTopKRouter`.
-It bypasses the discrete router; production lifecycle integration remains
-future work. Inputs are nonempty float32/float64 tensors with matching
-dtype/device. Gates must be finite and nonnegative; zero means unselected.
-The scalar tensor budget is finite and satisfies `0 < k < E`.
-Invalid tensor contracts raise `ValueError` before expert execution.
+In both soft forwards, `MoEFFN` routes already-normalized tokens `(B,L,D)`
+with `SoftTopKRouter` and dispatches its sparse raw gates `(B,L,E)` internally.
+Zero gates are unselected. The FFN rejects nonfinite or negative computed
+sparse gates with `ValueError` before expert execution.
 
 Nonzero requests become flat token/expert/weight arrays, without padded
 maximum-K shapes. Capacity is `ceil(k*T/E*capacity_factor)`, using detached
 k only for the discrete capacity calculation. Each expert retains highest
 raw gates, with earliest flattened token positions winning ties, then executes
 once on its retained tokens. Weighted outputs accumulate in original token
-order; no renormalization, rerouting or residual is added. Zero-request and
-fully rejected tokens produce zero output; an entirely zero gate tensor
-still permits backward with zero task gradients.
+order; no renormalization, rerouting or residual is added. Tokens with no
+retained requests produce zero output.
 
 Retained gates preserve upstream derivatives through logits, k and alpha;
 discrete masks/capacity do not. Masked logits can retain LapSum-coupled
 gradients. Existing discrete forwards use the same dispatch engine but keep
 all explicitly selected requests, including numerically zero weights.
-Their auxiliary loss, metrics, execution order and checkpoint keys remain
-unchanged. This entry point returns only tokens, not soft loss or metrics.
 
 The discrete cap is `c = min(E, ceil(k * hard_threshold_coeff))`, using detached
 k only for this cap. Stable descending sorting breaks ties by lower expert
@@ -387,11 +381,11 @@ FLOPs after thresholding and dropping.
 `forward_with_soft_routing(x, *, alpha)` returns logits from ViT.
 TransformerBlock and MoEFFN expose the same explicit path with an additional
 scalar tensor `k`; each layer passes the same budget to its router and
-supplied-gate dispatch. Alpha is explicit, not scheduled here. Soft models
-reject legacy discrete, auxiliary-loss and metrics forwards explicitly.
-Dense/discrete models retain their interfaces, initialization and checkpoint
-keys. Soft recipes and production lifecycle follow their explicit contracts
-in this specification.
+internal sparse dispatch. Alpha is explicit, not scheduled here. Soft models
+reject ordinary discrete forwards and `forward_with_metrics` explicitly.
+Dense/discrete models retain their remaining forward interfaces,
+initialization and checkpoint keys. Soft recipes and production lifecycle
+follow their explicit contracts in this specification.
 
 ### Soft routing diagnostics (S10.6 contract)
 
@@ -478,9 +472,9 @@ and once-only evaluation, tracking and selection rules remain unchanged.
 
 ### Load-balancing loss and forward interfaces
 
-[load_balancing_loss](../src/moe_experiments/models/moe/load_balancing.py) and
-`load_balancing_stats` take probabilities `(B,L,E)` and int64 indices `(B,L,K)`,
-including K=1. Rank-2 indices are unsupported. They use all pre-capacity
+[load_balancing_stats](../src/moe_experiments/models/moe/load_balancing.py)
+takes probabilities `(B,L,E)` and int64 indices `(B,L,K)`,
+including K=1. Rank-2 indices are unsupported. It uses all pre-capacity
 tokens/assignments, including overflow:
 
 ```text
@@ -490,10 +484,9 @@ aux_loss = E * sum_i(f_i * P_i)
 ```
 
 `load_balancing_stats` returns `(aux_loss, expert_fraction, mean_router_prob)`,
-sharing the single pre-capacity fraction and mean-probability reductions with
-`MoEFFN.forward_with_metrics` while returning detached `expert_fraction` and
-`mean_router_prob` vectors shaped `(E,)`. `load_balancing_loss` returns
-`aux_loss`. Gradients flow through probabilities, not counts. Balanced fractions give one;
+with detached `expert_fraction` and `mean_router_prob` vectors shaped `(E,)`.
+`MoEFFN.forward_with_metrics` reuses both reductions for diagnostics.
+Gradients flow through probabilities, not counts. Balanced fractions give one;
 K=E gives constant one and zero router gradient. Empty/incompatible shapes fail.
 Invalid indices raise `RuntimeError` before one-hot encoding, synchronizing
 to avoid asynchronous MPS failure; dtype/device errors propagate.
@@ -503,8 +496,7 @@ dispatch/backbone execution, without hooks, cached losses or routing state:
 
 | Method | MoEFFN | TransformerBlock | ViT |
 | --- | --- | --- | --- |
-| `forward_with_aux_loss(x)` | Tokens, differentiable unweighted scalar loss | Residual-updated tokens, loss/None | Logits, mean MoE-layer loss/None |
-| `forward_with_metrics(x)` | Tokens, loss, frozen RoutingMetrics | Tokens, loss and metrics (both None for dense) | Logits, mean loss, metrics by zero-based block index (None/empty for dense) |
+| `forward_with_metrics(x)` | Tokens, differentiable unweighted scalar loss, frozen RoutingMetrics | Residual-updated tokens, loss and metrics (both None for dense) | Logits, mean MoE-layer loss, metrics by zero-based block index (None/empty for dense) |
 
 Explicit MoE paths reject empty inputs.
 
