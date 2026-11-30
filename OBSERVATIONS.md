@@ -3960,3 +3960,28 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Check routing and gradients through the active paths and
   keep the per-token reference independent of the dispatch engine. Arbitrary
   supplied-gate validation no longer belongs to the public contract.
+
+### 2026-11-30 · Implementation · Expert lists support slicing
+- **Context:** Maintenance ticket 08, ExpertBank step.
+- **Observation:** Registering fresh DenseFFNs directly in a plain ModuleList
+  fixes the slicing failure without moving experts to a different attribute or
+  changing when they are initialized.
+- **Evidence / reasoning:** The regression first failed with TypeError at
+  `experts[:2]`, then confirmed the slice contains the same expert objects in
+  order. A seed-0 MoEFFN had identical ordered parameter names, state-dict keys
+  and tensors before and after the change, and strictly loaded its old state.
+- **Consequence:** Use the ordinary ModuleList indexing and slicing interface;
+  a slice selects existing experts rather than copying their weights.
+
+### 2026-11-30 · Implementation · Test classification loss at the training step
+- **Context:** Maintenance ticket 08, classification-loss step.
+- **Observation:** The wrapper forwarded the logits, labels, mean reduction,
+  and smoothing to PyTorch. The classification step already owns the choice
+  of when to apply smoothing and when to add the MoE auxiliary loss.
+- **Evidence / reasoning:** The retained dense step tests independently check
+  the mean loss and head-bias gradient for train, validation, and test. The
+  top-k and soft step tests cover auxiliary composition and the
+  classification-only soft objective.
+- **Consequence:** Call cross-entropy directly and test the stage policy where
+  it lives. The deleted tests for extreme logits and smoothing boundaries
+  exercised PyTorch's implementation through the wrapper.

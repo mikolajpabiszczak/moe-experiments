@@ -6,7 +6,7 @@ from jaxtyping import Float, Int
 from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
-from moe_experiments.models.moe.experts import ExpertBank
+from moe_experiments.models.ffn import DenseFFN
 from moe_experiments.models.moe.load_balancing import load_balancing_stats
 from moe_experiments.models.moe.router import SoftTopKRouter, TopKRouter
 
@@ -65,11 +65,15 @@ class MoEFFN(nn.Module):
                 d_model=d_model, num_experts=num_experts, top_k=top_k
             )
         )
-        self.experts = ExpertBank(
-            d_model=d_model,
-            num_experts=num_experts,
-            expert_hidden_dim=expert_hidden_dim,
-            dropout=dropout,
+        self.experts = nn.ModuleList(
+            modules=[
+                DenseFFN(
+                    d_model=d_model,
+                    ffn_hidden_dim=expert_hidden_dim,
+                    dropout=dropout,
+                )
+                for _ in range(num_experts)
+            ]
         )
 
     @override

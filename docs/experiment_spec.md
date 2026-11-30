@@ -230,11 +230,14 @@ experts by descending probability, lower index on ties. Return probabilities
 `(B,L,E)`, int64 indices and raw gates `(B,L,K)`, including `(B,L,1)` for
 top-1 routing. Width mismatches fail. Fixed-K routers add no noise, capacity,
 loss or state.
-[ExpertBank](../src/moe_experiments/models/moe/experts.py) holds independent
-DenseFFNs, with explicit expert width/shared dropout and no seed reset/bank forward.
+[MoEFFN](../src/moe_experiments/models/moe/ffn.py) registers independent
+DenseFFNs in a plain `nn.ModuleList` at `experts`, with explicit expert width,
+shared dropout and no seed reset. The list supports integer indexing and
+slicing and has no separate forward. Parameter initialization order and
+`experts.<index>.*` state-dict keys are unchanged.
 
-[MoEFFN](../src/moe_experiments/models/moe/ffn.py) routes all T=B*L tokens, including
-CLS. Training and evaluation share per-expert capacity
+`MoEFFN` routes all T=B*L tokens, including CLS. Training and evaluation share
+per-expert capacity
 `C=ceil(K*T/E*capacity_factor)`. Pool all selection ranks; retain highest raw
 gates, breaking ties by earliest flattened batch/token position. No reserved
 first-choice capacity. A factor at least E/K prevents dropping.
@@ -615,9 +618,9 @@ and verified evaluation attempts in MLflow; Task invokes `evaluate` on each call
 
 [ClassificationModule](../src/moe_experiments/training/module.py) wraps an
 explicit ViT and optimization settings, accepting tuple/default-collated
-image/int64-label batches. [classification_loss](../src/moe_experiments/training/loss.py)
-is differentiable batch-mean cross-entropy on `(B,N)` logits and `(B,)`
-targets in `[0,N)`, without softmax/class weights.
+image/int64-label batches. Its shared step calls PyTorch's `F.cross_entropy`
+directly for differentiable batch-mean loss on `(B,N)` logits and `(B,)`
+targets in `[0,N)`, without pre-applied softmax or class weights.
 Training smoothing uses `q=(1-epsilon)*one_hot(target)+epsilon/N`;
 validation/test use zero. Omitted legacy AutoAugment/smoothing fields resolve
 to false/zero. Both entry points supply required implementation settings;

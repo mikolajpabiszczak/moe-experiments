@@ -1,16 +1,21 @@
 import torch
 
 from moe_experiments.models.ffn import DenseFFN
-from moe_experiments.models.moe.experts import ExpertBank
+from moe_experiments.models.moe.ffn import MoEFFN
 
 
 def test_experts_are_registered_configured_and_independent(
     device: torch.device,
 ) -> None:
     torch.manual_seed(seed=0)
-    bank = ExpertBank(
-        d_model=4, num_experts=3, expert_hidden_dim=7, dropout=0.4
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.4,
+        capacity_factor=1.25,
     ).to(device=device)
+    bank = layer.experts
     bank.eval()
     x = torch.randn(size=(2, 3, 4), device=device)
 
@@ -53,3 +58,21 @@ def test_experts_are_registered_configured_and_independent(
             bank[index].parameters(), before_parameters[index], strict=True
         ):
             torch.testing.assert_close(actual=actual, expected=expected)
+
+
+def test_expert_slice_preserves_order_and_identity() -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=4,
+        num_experts=3,
+        expert_hidden_dim=7,
+        dropout=0.0,
+        capacity_factor=1.25,
+    )
+
+    # Slicing used to call ExpertBank's incompatible constructor.
+    selected = layer.experts[:2]
+
+    assert len(selected) == 2
+    assert selected[0] is layer.experts[0]
+    assert selected[1] is layer.experts[1]

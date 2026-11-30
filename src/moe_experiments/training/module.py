@@ -7,6 +7,7 @@ from jaxtyping import Float
 from lightning.pytorch import LightningModule
 from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
 from torch import Tensor
+from torch.nn import functional as F
 from torch.optim import AdamW
 from torchmetrics.classification import MulticlassAccuracy
 
@@ -22,7 +23,6 @@ from moe_experiments.training._epoch_metrics import (
     routing_count_names,
     routing_mean_names,
 )
-from moe_experiments.training.loss import classification_loss
 from moe_experiments.training.schedule import (
     build_lr_scheduler,
     cosine_temperature,
@@ -437,11 +437,12 @@ class ClassificationModule(LightningModule):
             self._log_routing_metrics(stage=stage, layer_metrics=layer_metrics)
         else:
             logits = self(x=images)  # (B, N)
-        classification = classification_loss(
-            logits=logits,
-            targets=targets,
+        classification = F.cross_entropy(
+            input=logits,
+            target=targets,
+            reduction="mean",
             label_smoothing=self._label_smoothing if stage == "train" else 0.0,
-        )
+        )  # scalar
         loss = classification
         if (
             stage == "train"
