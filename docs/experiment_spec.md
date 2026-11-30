@@ -618,9 +618,9 @@ and verified evaluation attempts in MLflow; Task invokes `evaluate` on each call
 
 [ClassificationModule](../src/moe_experiments/training/module.py) wraps an
 explicit ViT and optimization settings, accepting tuple/default-collated
-image/int64-label batches. [classification_loss](../src/moe_experiments/training/loss.py)
-is differentiable batch-mean cross-entropy on `(B,N)` logits and `(B,)`
-targets in `[0,N)`, without softmax/class weights.
+image/int64-label batches. Its shared step calls PyTorch's `F.cross_entropy`
+directly for differentiable batch-mean loss on `(B,N)` logits and `(B,)`
+targets in `[0,N)`, without pre-applied softmax or class weights.
 Training smoothing uses `q=(1-epsilon)*one_hot(target)+epsilon/N`;
 validation/test use zero. Omitted legacy AutoAugment/smoothing fields resolve
 to false/zero. Both entry points supply required implementation settings;
