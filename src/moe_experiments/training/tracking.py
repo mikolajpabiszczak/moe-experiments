@@ -12,11 +12,9 @@ from mlflow.tracking.client import MlflowClient
 from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
+    JsonValue,
     _canonical_json_bytes,
-)
-
-type JsonValue = (
-    str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
+    _git_output,
 )
 
 
@@ -98,27 +96,6 @@ def validate_tracking_directory_for_repository(
             output=result.stdout,
             stderr=result.stderr,
         )
-
-
-class MLFlowLogger(NativeMLFlowLogger):
-    """Log through Lightning, distinguishing intentional training interruption.
-
-    Constructor arguments are inherited from Lightning's native MLflow logger.
-    """
-
-    interrupted: bool = False
-
-    @override
-    def finalize(self, status: str = "success") -> None:
-        """Upload retained checkpoints and terminate with the correct status.
-
-        Args:
-            status: Lightning's completion status; only an interrupted failure
-                is translated to MLflow's KILLED status.
-        """
-        if self.interrupted and status == "failed":
-            status = "KILLED"
-        super().finalize(status=status)
 
 
 def _validate_run_id(*, run_id: str) -> None:
@@ -218,7 +195,7 @@ def _local_training_run(
     return directory, client, run
 
 
-class DeferredPublicationMLFlowLogger(MLFlowLogger):
+class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
     """Log an existing staged training run without premature success.
 
     Args:
@@ -232,6 +209,8 @@ class DeferredPublicationMLFlowLogger(MLFlowLogger):
         OSError: If the tracking directory cannot be resolved.
         MlflowException: If the run cannot be read or its tags cannot be set.
     """
+
+    interrupted: bool = False
 
     def __init__(self, *, tracking_directory: Path, run_id: str) -> None:
         directory, client, run = _local_training_run(
@@ -402,10 +381,10 @@ def create_deferred_training_run(
     ):
         raise ValueError("Training requires fingerprint schema version 2")
     commit = _git_output(
-        repository_path=repository_path, arguments=["rev-parse", "HEAD"]
+        repository=repository_path, arguments=["rev-parse", "HEAD"]
     )
     dirty = _git_output(
-        repository_path=repository_path,
+        repository=repository_path,
         arguments=["status", "--porcelain=v1", "--untracked-files=all"],
     )
     if dirty:
@@ -467,22 +446,7 @@ class MLFlowInterruptCallback(Callback):
             exception: Exception that caused training to stop.
         """
         for tracking_logger in trainer.loggers:
-            if isinstance(tracking_logger, MLFlowLogger):
+            if isinstance(tracking_logger, DeferredPublicationMLFlowLogger):
                 tracking_logger.interrupted = isinstance(
                     exception, KeyboardInterrupt
                 )
-
-
-def _git_output(*, repository_path: Path, arguments: list[str]) -> str:
-    return subprocess.run(
-        args=[
-            "git",
-            "--no-pager",
-            "-C",
-            str(object=repository_path),
-            *arguments,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
