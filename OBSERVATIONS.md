@@ -3985,3 +3985,14 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Call cross-entropy directly and test the stage policy where
   it lives. The deleted tests for extreme logits and smoothing boundaries
   exercised PyTorch's implementation through the wrapper.
+
+### 2026-11-30 · Implementation · Measure stored bytes before matching artifacts
+- **Context:** Maintenance ticket 01, training publication recovery.
+- **Observation:** The publication manifest requires a positive byte count,
+  but the file downloaded from MLflow may have been truncated to zero bytes.
+- **Evidence / reasoning:** Both zero-byte regression cases originally raised
+  a schema validation error. With raw digest and size comparison, recovery
+  replaced the truncated file, and empty post-upload readback instead raised
+  the publication verification error and left staging intact.
+- **Consequence:** Keep the positive-size constraint for expected identities,
+  not for measuring the bytes being compared against them.
