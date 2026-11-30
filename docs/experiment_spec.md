@@ -383,9 +383,9 @@ TransformerBlock and MoEFFN expose the same explicit path with an additional
 scalar tensor `k`; each layer passes the same budget to its router and
 internal sparse dispatch. Alpha is explicit, not scheduled here. Soft models
 reject ordinary discrete forwards and `forward_with_metrics` explicitly.
-Dense/discrete models retain their interfaces, initialization and checkpoint
-keys. Soft recipes and production lifecycle follow their explicit contracts
-in this specification.
+Dense/discrete models retain their remaining forward interfaces,
+initialization and checkpoint keys. Soft recipes and production lifecycle
+follow their explicit contracts in this specification.
 
 ### Soft routing diagnostics (S10.6 contract)
 
