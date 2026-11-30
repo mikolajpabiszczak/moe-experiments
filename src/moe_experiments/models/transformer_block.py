@@ -60,32 +60,8 @@ class TransformerBlock(nn.Module):
         Raises:
             ValueError: If the input embedding width differs from d_model.
         """
-        output, _, _ = self._forward(
-            x=x, with_aux_loss=False, with_metrics=False
-        )
+        output, _, _ = self._forward(x=x, with_metrics=False)
         return output
-
-    def forward_with_aux_loss(
-        self, x: Float[Tensor, "B L D"]
-    ) -> tuple[Float[Tensor, "B L D"], Float[Tensor, ""] | None]:
-        """Return residual-updated tokens and the FFN's auxiliary loss.
-
-        Args:
-            x: Tokens shaped (B, L, D), with D=d_model.
-
-        Returns:
-            Tokens shaped (B, L, D) and the unweighted scalar balancing loss
-            for a MoE FFN, or None for a dense FFN.
-
-        Raises:
-            ValueError: If embedding width differs from d_model or a MoE
-                input is empty.
-            RuntimeError: If PyTorch rejects routing dtypes or devices.
-        """
-        output, auxiliary, _ = self._forward(
-            x=x, with_aux_loss=True, with_metrics=False
-        )
-        return output, auxiliary
 
     def forward_with_metrics(
         self, x: Float[Tensor, "B L D"]
@@ -107,13 +83,12 @@ class TransformerBlock(nn.Module):
                 input is empty.
             RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
-        return self._forward(x=x, with_aux_loss=True, with_metrics=True)
+        return self._forward(x=x, with_metrics=True)
 
     def _forward(
         self,
         *,
         x: Float[Tensor, "B L D"],
-        with_aux_loss: bool,
         with_metrics: bool,
     ) -> tuple[
         Float[Tensor, "B L D"], Float[Tensor, ""] | None, RoutingMetrics | None
@@ -130,11 +105,6 @@ class TransformerBlock(nn.Module):
                 x=normalized
             )
             return x + transformed, auxiliary, metrics
-        if with_aux_loss and isinstance(self.ffn, MoEFFN):
-            transformed, auxiliary = self.ffn.forward_with_aux_loss(
-                x=normalized
-            )
-            return x + transformed, auxiliary, None
         return x + self.ffn(x=normalized), None, None
 
     def forward_with_soft_routing(
