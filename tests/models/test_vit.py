@@ -778,7 +778,8 @@ def test_metrics_forward_preserves_backbone_dropout_and_gradients(
             )
             layer_losses.append(balancing_loss)
         tokens = tokens + block.ffn(x=normalized)
-    expected_logits = reference.head(input=reference.norm(input=tokens)[:, 0])
+    cls = reference.norm(input=tokens)[:, 0]  # (B, D)
+    expected_logits = reference.head(input=cls)  # (B, N)
     torch.manual_seed(seed=5)
 
     logits, auxiliary, layers = model.forward_with_metrics(x=images)
@@ -792,7 +793,8 @@ def test_metrics_forward_preserves_backbone_dropout_and_gradients(
     if use_moe:
         assert auxiliary is not None
         assert set(layers) == {0, 1}
-        expected_auxiliary = torch.stack(tensors=layer_losses).mean()
+        losses = torch.stack(tensors=layer_losses)  # (number of MoE blocks,)
+        expected_auxiliary = losses.mean()  # scalar
         torch.testing.assert_close(
             actual=auxiliary, expected=expected_auxiliary
         )

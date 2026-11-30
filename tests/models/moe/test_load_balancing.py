@@ -82,22 +82,22 @@ def test_token_duplication_and_permutation_preserve_loss(
     )
     order = torch.tensor(data=[2, 0, 1], device=device)
 
-    torch.testing.assert_close(
-        actual=load_balancing_stats(
-            router_probabilities=probabilities[:, order, :],
-            expert_indices=indices[:, order],
-        )[0],
-        expected=expected,
+    permuted_loss, _, _ = load_balancing_stats(
+        router_probabilities=probabilities[:, order, :],
+        expert_indices=indices[:, order],
     )
-    torch.testing.assert_close(
-        actual=load_balancing_stats(
-            router_probabilities=torch.cat(
-                tensors=(probabilities, probabilities), dim=0
-            ),
-            expert_indices=torch.cat(tensors=(indices, indices), dim=0),
-        )[0],
-        expected=expected,
+    doubled_probabilities = torch.cat(
+        tensors=(probabilities, probabilities), dim=0
+    )  # (2B, L, E)
+    doubled_indices = torch.cat(
+        tensors=(indices, indices), dim=0
+    )  # (2B, L, K)
+    duplicated_loss, _, _ = load_balancing_stats(
+        router_probabilities=doubled_probabilities,
+        expert_indices=doubled_indices,
     )
+    torch.testing.assert_close(actual=permuted_loss, expected=expected)
+    torch.testing.assert_close(actual=duplicated_loss, expected=expected)
 
 
 def test_router_gradients_match_analytical_derivative(

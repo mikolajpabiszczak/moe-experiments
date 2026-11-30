@@ -21,7 +21,7 @@ def test_soft_metrics_continuous_entropy_and_capacity(
 ) -> None:
     torch.manual_seed(seed=17)
     router = SoftTopKRouter(
-        d_model=4, num_experts=3, tau=0.5, hard_threshold_coeff=1.0
+        d_model=4, num_experts=3, tau=0.9, hard_threshold_coeff=2.0
     )
     layer = MoEFFN(
         d_model=4,
@@ -35,7 +35,7 @@ def test_soft_metrics_continuous_entropy_and_capacity(
     continuous = torch.tensor(
         data=[
             [
-                [0.6, 0.3, 0.1],
+                [0.65, 0.25, 0.1],
                 [0.2, 0.7, 0.1],
                 [0.4, 0.35, 0.25],
                 [0.4, 0.35, 0.25],
@@ -56,8 +56,11 @@ def test_soft_metrics_continuous_entropy_and_capacity(
     k = torch.tensor(data=1.0, device=device, requires_grad=True)
     alpha = torch.tensor(data=1.0, device=device, requires_grad=True)
     sparse = torch.zeros_like(input=continuous)
-    sparse[0, 0, 0], sparse[0, 1, 1] = 0.6, 0.7
+    # Threshold 0.3 gives one request each for the first two tokens and
+    # two each for the last two, before the per-expert capacity filter.
+    sparse[0, 0, 0], sparse[0, 1, 1] = 0.65, 0.7
     sparse[0, 2:, 0] = 0.4
+    sparse[0, 2:, 1] = 0.35
     expected = sparse_reference(layer=layer, x=x, gates=sparse, capacity=1)
     output, metrics = layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
     assert output.shape == x.shape
@@ -70,8 +73,8 @@ def test_soft_metrics_continuous_entropy_and_capacity(
     assert metrics.capacity == 1
     assert metrics.token_count == 4
     assert metrics.tokens_dropped.item() == 2
-    assert metrics.capacity_overflow.tolist() == [2, 0, 0]
-    assert metrics.mean_active_experts.item() == 1.0
+    assert metrics.capacity_overflow.tolist() == [2, 2, 0]
+    assert metrics.mean_active_experts.item() == 1.5
     assert metrics.k.item() == 1.0
     for value in (
         metrics.mean_active_experts,
@@ -215,11 +218,26 @@ def test_soft_dispatch_capacity_raw_weights_and_rejected_gradients(
     reference_x = x.detach().clone().requires_grad_()
     # Equal logits split k equally. The stable cap keeps experts 0 and 1
     # at raw weight 0.4 each, and fractional k gives C=2 rather than C=1.
-    gates = torch.tensor(data=[0.4, 0.4, 0.0], device=device).expand(2, 3, 3)
+    gate_row = torch.tensor(data=[0.4, 0.4, 0.0], device=device)  # (E,)
+    gates = gate_row.expand(2, 3, 3)  # (B, L, E)
     expected = sparse_reference(
         layer=reference, x=reference_x, gates=gates, capacity=2
     )
-    actual, metrics = layer.forward_with_soft_metrics(x=x, k=k, alpha=alpha)
+    observed_gates: list[Tensor] = []
+
+    def observe_gates(
+        module: torch.nn.Module,
+        inputs: tuple[object, ...],
+        output: tuple[Tensor, Tensor],
+    ) -> None:
+        _, sparse_gates = output
+        sparse_gates.retain_grad()
+        observed_gates.append(sparse_gates)
+
+    with router.register_forward_hook(hook=observe_gates):
+        actual, metrics = layer.forward_with_soft_metrics(
+            x=x, k=k, alpha=alpha
+        )
     assert actual.shape == x.shape
     torch.testing.assert_close(actual=actual, expected=expected)
     assert metrics.capacity == 2
@@ -230,7 +248,13 @@ def test_soft_dispatch_capacity_raw_weights_and_rejected_gradients(
     assert x.grad is not None
     assert reference_x.grad is not None
     torch.testing.assert_close(actual=x.grad, expected=reference_x.grad)
-    assert torch.count_nonzero(input=x.grad.reshape(shape=(-1, 4))[2:]) == 0
+    dropped_token_grad = x.grad.reshape(shape=(-1, 4))[2:]  # (T-2, D)
+    assert torch.count_nonzero(input=dropped_token_grad) == 0
+    (routed_gates,) = observed_gates
+    assert routed_gates.grad is not None
+    gate_grad = routed_gates.grad.reshape(shape=(-1, 3))  # (T, E)
+    assert torch.count_nonzero(input=gate_grad[:2]) > 0
+    assert torch.count_nonzero(input=gate_grad[2:]) == 0
     for parameter, other in zip(
         layer.experts.parameters(), reference.experts.parameters(), strict=True
     ):
