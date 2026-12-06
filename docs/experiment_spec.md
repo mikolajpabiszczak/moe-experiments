@@ -49,7 +49,7 @@ booleans are strict. Implementation interfaces follow
 | `DataConfig` | `dataset="cifar100"`, `train_size=45000`, `val_size=5000`, `batch_size=128`, `split_seed=42` | Only CIFAR-100; positive sizes/batch; split sizes total 50000; independent split seed in `[0, 4294967295]`. |
 | `DataConfig` | `crop_padding=4`, `horizontal_flip_prob=0.5`, `autoaugment=False`, `num_workers=0`, `pin_memory=False`, `train_drop_last=True` | Nonnegative padding/workers; flip probability in `[0,1]`; dataset-specific normalization is not editable. |
 | `AdamWConfig` | `name="adamw"`, `lr=0.0003`, `weight_decay=0.05`, `betas=(0.9,0.999)`, `eps=1e-8` | Only AdamW; positive LR/epsilon; nonnegative decay; exactly two finite betas in `[0,1)`. Lists normalize to tuples. |
-| `OptimConfig` | Independent `optimizer=AdamWConfig`; `label_smoothing=0.0`, `epochs=200`, `warmup_epochs=10`, `min_lr=1e-6`, `gradient_clip_val=1.0`, `accumulate_grad_batches=1` | Smoothing in `[0,1]`; positive epochs/clipping/accumulation; `0 <= warmup_epochs < epochs`; `0 <= min_lr <= optimizer.lr`. |
+| `OptimConfig` | Independent `optimizer=AdamWConfig`; `label_smoothing=0.0`, `epochs=500`, `warmup_epochs=10`, `min_lr=1e-6`, `gradient_clip_val=1.0`, `accumulate_grad_batches=1` | Smoothing in `[0,1]`; positive epochs/clipping/accumulation; `0 <= warmup_epochs < epochs`; `0 <= min_lr <= optimizer.lr`. |
 | `RuntimeConfig` | `device="cpu"`, `precision="32-true"`, `log_every_n_steps=50`, `limit_train_batches=None`, `limit_val_batches=None` | Explicit `cpu`/`mps`/`cuda`, availability checked at execution, no fallback; float32 only; positive cadence. Caps are positive integers per epoch or None for all batches, never fractions/total-update limits. |
 
 MoE settings apply to every block. Expert width is explicit, not inferred from
@@ -72,7 +72,7 @@ approved defaults, never recipe names or environment overrides.
 ### Recipes and parameter budgets
 
 The original and discrete AA families contain six standalone seed-1 recipes
-each with MPS/float32, 200 epochs and all batches. Within a family, only
+each with MPS/float32, 500 epochs and all batches. Within a family, only
 `name`/`model.moe` differ.
 Shared defaults above apply except the explicit recipe device.
 All discrete MoE recipes use capacity factor 1.25 and auxiliary weight 0.01.
@@ -120,7 +120,7 @@ official-test validation; our held-out protocol and budget remain different.
 Three standalone AA recipes share the existing AA family's seed, backbone,
 data, augmentation, smoothing, optimizer, LR schedule and runtime settings:
 seed 1, width 192, six blocks, three heads, expert width 768, batch 128,
-200 epochs, split seed 42, MPS/float32 and all batches. They change only
+500 epochs, split seed 42, MPS/float32 and all batches. They change only
 name/model.moe relative to the dense AA baseline. Soft run names are the
 filename variant followed by `_autoaugment_smoothing`.
 

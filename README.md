@@ -117,7 +117,7 @@ under `models/`. Smoke accuracy is not model-quality evidence.
 | [moe4_matched](configs/moe4_matched.yaml) | [moe4_matched-aa](configs/moe4_matched-aa.yaml) |
 | [moe4_top2](configs/moe4_top2.yaml) | [moe4_top2-aa](configs/moe4_top2-aa.yaml) |
 
-These are **full runs**: seed 1, MPS/float32, 200 epochs, all batches.
+These are **full runs**: seed 1, MPS/float32, all batches.
 
 ```bash
 task train CONFIG=configs/moe4_top2.yaml
