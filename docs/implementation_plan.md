@@ -876,3 +876,114 @@ approve their code, interfaces, tests or execution.
 - [x] **S12.7** Convert the storage contract and README from future to
   implemented behavior and remove the obsolete local-output rules (documentation
   only; depends on S12.1-S12.6).
+
+## Phase 13: Class-conditioned expert routing
+
+These steps schedule future work; they do not change the current test protocol.
+Approve the capture contract before implementing or running it.
+
+- [ ] **S13.1** Define the routing analysis contract (documentation only).
+  - **Primary question — class specialization:** On the official CIFAR-100
+    test set, do images of the same true class favor certain experts more
+    than expected from overall usage in the same model and layer?
+  - **CLS vs. patches:** Is that pattern visible in the CLS token, across
+    image patches, or both? Do the two views favor the same experts?
+  - **Patch usage within an image:** Do images of a class tend to share a
+    dominant patch expert? How clear is the winner, and do classes with the
+    same winner differ in their runner-up experts or full usage distributions?
+  - **Changes across layers:** Do images of a class show recurring sequences
+    of dominant patch experts across layers? Follow the same images, not
+    individual patch routes.
+  - **What top-k adds:** Do secondary choices reveal class patterns missed by
+    first-choice routing? For top-2, are some expert pairs selected together
+    for the same patch more often in particular classes?
+  - **Effect of capacity filtering:** Do those patterns persist when counting
+    only assignments that actually ran, rather than all router requests?
+  - Specify a separately launched routing-only pass over the full official
+    test set using the frozen, verified Best checkpoint of a successful
+    training run. Match official evaluation's preprocessing, sample order,
+    batch size, and final partial batch. Preserve batch composition because
+    tokens in the same batch compete for expert capacity.
+  - Capture neither requires nor creates an official evaluation, including
+    for checkpoints that have not been evaluated yet. Keep official evaluation
+    once-only and leave its results, reservation, and recovery unchanged.
+    If both stages run, report two test-set passes with different purposes.
+    Do not tune or select checkpoints using test routing results.
+  - Recommend reusing a verified trace for the same checkpoint and capture
+    settings. Changing class selection, rank, or plot format does not require
+    another pass. Open: when to allow another capture after a failed or
+    incomplete one, and which routing modes to support. Start with discrete
+    top-k (including top-1 and top-2) and defer SoftMoE.
+- [ ] **S13.2** Capture routing traces (depends on S13.1).
+  - Add a standalone `capture-routing` CLI and `capture:routing` Task that
+    take a training run ID and report the MLflow capture run ID for offline
+    analysis. Reuse Best-checkpoint verification and test-data setup, not
+    the official evaluation reservation or recovery workflow.
+  - Capture pre-capacity requests and the dispatcher's actual retained
+    assignments from the same forward pass, without rerunning the router.
+    Do not collect traces during ordinary training or official evaluation.
+  - Store the true label once per image. For each image, layer, and token
+    position (CLS or patch), store expert choices in router order and a
+    retained flag per choice. Keep those per-token choices together so
+    analysis can recover top-2 pairs and distinguish a dropped first choice
+    from a retained second choice. Derive class summaries and ranks offline.
+  - Publish the trace in a separate MLflow capture run linked to the source
+    training run. Record the exact checkpoint digest, dataset split, and
+    inference settings. Mark the capture complete only after the full trace
+    is published and verified; offline analysis must reject incomplete
+    captures. Detect and reuse a verified matching capture under S13.1.
+  - Open: artifact format, failed publication handling, and whether to save
+    gate weights. Decide on weights before the first capture: counts, ranks,
+    and pairs do not require them, but expert IDs cannot recover them later.
+  - Keep SoftMoE deferred, but do not require a fixed number of choices per
+    token in the trace contract. A later SoftMoE capture can reuse the shared
+    dispatcher with the Best checkpoint's saved temperature and, if enabled,
+    learned per-layer budgets. The usage and rank views can reuse variable
+    assignment counts with explicit token or assignment denominators. Keep
+    pair analysis discrete top-2 until SoftMoE pair counting is defined.
+- [ ] **S13.3** Summarize routing traces offline (depends on S13.2).
+  - Use one full expert-count vector per image and layer for the selected
+    view: CLS or patches, first or all choices, requested or executed
+    assignments. Derive winners, runners-up, and optional lower ranks with
+    their shares from patch counts. Patch-usage rank orders experts across
+    an image; router choice order ranks the choices for one token.
+  - Report when no assignment ran in an executed view. For executed first
+    choice, count the router's original first choice only if it survived;
+    do not promote a surviving second choice. Recommend showing exact ties
+    explicitly rather than breaking them by expert ID.
+  - Label denominators: share of assignments is not share of patches that
+    included the expert. For top-2, 48 selections across 64 patches are 75%
+    of patches but 37.5% of the 128 requested assignments. State which
+    denominator is used for executed shares so capacity drops remain visible.
+  - Compare true-class usage against overall usage in the same model, layer,
+    and counting view. For ranked flows, match the same image across layers
+    and give it one vote at the selected rank; do not infer transitions from
+    layer totals.
+  - Count unordered top-2 pairs for the same token separately from expert
+    totals. Compare class pair frequencies with overall frequencies in the
+    same model, layer, and counting view. In the executed view count a pair
+    only if both assignments ran; a surviving single is not a pair.
+  - Open: precise tie handling, default denominators, and optional gate
+    weighting if S13.2 captures weights.
+- [ ] **S13.4** Visualize and document routing (depends on S13.3).
+  - Add an offline `analyze-routing` CLI and `analyze:routing` Task that take
+    a capture run ID and an explicit output directory. Depend on neither
+    capture nor evaluation. Explain missing or incomplete traces without
+    triggering inference, and allow plots to be regenerated from the same trace.
+  - Use class-by-expert heatmaps and winner/runner-up Sankeys as the main
+    views. Show one layer at a time in the heatmap, comparing class usage
+    with overall usage in that layer. Keep CLS and patch views separate and
+    label first versus all choices and requested versus executed assignments.
+  - Put true classes on the left of the Sankey, followed by one column per
+    MoE layer and one node per expert in each column. Show one or a few
+    classes at a time and use a rank selector or separate rank panels.
+    Ribbons count images, not patch trajectories. Rank means patch usage
+    within an image, not the router's choice order for a token.
+  - For top-2, show a per-layer class-by-pair heatmap against overall pair
+    usage, labeling requested pairs versus pairs where both assignments ran.
+  - Consider a secondary rank-by-expert heatmap for a selected class and
+    layer. Show how often experts occupy each rank across images alongside
+    their patch shares, so rank frequency does not stand in for usage.
+  - Document the workflow from training run ID to capture run ID to offline
+    plots, including how to interpret each view. Open: plotting tooling,
+    output formats, and whether rank selection is interactive.
