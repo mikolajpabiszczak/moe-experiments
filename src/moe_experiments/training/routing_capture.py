@@ -194,6 +194,10 @@ def _finish_publication(
     client.set_terminated(run_id=run_id, status="FINISHED")
     if client.get_run(run_id=run_id).info.status != "FINISHED":
         raise RuntimeError("Routing capture run status could not be verified")
+    _remove_workspace(workspace=workspace)
+
+
+def _remove_workspace(*, workspace: Path) -> None:
     if workspace.exists():
         shutil.rmtree(path=workspace)
         sync_directory(path=workspace.parent)
@@ -476,6 +480,9 @@ def _reuse_or_recover(
         )
         if retry_inference:
             raise ValueError("A verified routing capture cannot be retried")
+        if confirm_not_running:
+            workspace = _staging_workspace(directory=directory, run_id=run_id)
+            _remove_workspace(workspace=workspace)
         return True
     if not confirm_not_running:
         raise ValueError(
