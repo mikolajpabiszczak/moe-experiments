@@ -861,9 +861,65 @@ its `attempt` and `previous_evaluation_run_id` disclose it in the results.
 Operation is sequential and single-owner, not concurrent or distributed safe.
 Agents test synthetic inputs, not official test data.
 
-The [future class-conditioned routing capture](#future-class-conditioned-routing-analysis)
-is a separate test-set pass. It neither consumes nor satisfies the official
-evaluation reservation.
+The [routing capture](#routing-capture) is a separate test-set pass. It
+neither consumes nor satisfies the official evaluation reservation.
+
+### Routing capture
+
+`moe-experiments capture-routing --tracking-dir PATH --run-id ID --root PATH`
+reports the MLflow capture run ID for a successful training run's Best
+checkpoint. The owner launches it after training settings and checkpoint
+selection are settled. Capture supports discrete MoE at any valid top-k.
+
+Reuse the [final-test source verification](#final-test-evaluation), frozen
+Best weights, saved seed, device, float32 precision and warning-only
+determinism. Use the same test preprocessing, official order, saved batch
+size, batch composition and final partial batch across all 10000 official
+CIFAR-100 test examples. Ignore train and validation batch limits. Tokens
+compete for capacity within each batch, so rebatching can change retention.
+Capture runs in evaluation mode without losses or metrics. It neither requires
+nor creates official evaluation and leaves its reservation and the source run
+untouched. Ordinary training and official evaluation do not collect traces.
+When both stages run, report two test-set passes and their distinct purposes.
+Do not use test routing to tune settings or select checkpoints.
+
+**Trace.** `routing/trace.pt` is a schema-version 1 dictionary of primitive
+metadata and CPU tensors, loaded with `torch.load(..., weights_only=True)`.
+Store one int64 true label per image in official test order, the zero-based
+block indices, and the number of tokens per image. Flatten token rows in
+image, block, then token order, with CLS at position zero and patches in model
+order. Adjacent `token_offsets` (int64) delimit each token's choices in the
+parallel arrays `expert_ids` (int32), `retained` (bool), and `gate_weights`
+(float32). Within each token use router choice order. Each retained flag comes
+from the actual dispatch of that forward; each gate is the original softmax
+probability, including for rejected choices, without renormalization. The
+offset layout can represent variable choice counts; discrete captures verify
+the saved top-k choices for each token. Dense models and SoftMoE are out of
+scope for capture.
+
+**Identity and attempts.** Use a separate capture run in the source experiment
+with `mlflow.parentRunId` and a capture-specific `capture_source_run_id` tag.
+The capture identity covers the training run, Best artifact, SHA-256, epoch
+and update, official test and metadata SHA-256, capture protocol version, and
+the saved inference settings. Bind each trace to its capture run ID, attempt
+number and prior attempt ID, if any. Verified matching traces are reused;
+offline filters, rank selection and plotting do not affect the match.
+
+**Publication and recovery.** Atomically stage a complete trace as
+`staging/<capture run ID>/trace.pt` and verify coverage and bundle identity.
+Upload the staged bytes and confirm the artifact's size and SHA-256 by reading
+it back before setting `publication_state=verified` and confirming FINISHED.
+Only then remove successful staging. Offline analysis requires a verified
+complete trace and never triggers inference. Invalid evidence for a FINISHED
+capture requires inspection and never permits another pass.
+
+A matching incomplete attempt stops a normal invocation. The owner can add
+`--confirm-not-running` to finish publication from a verifiable complete trace
+in staging or MLflow. If no verifiable complete trace survives, a new pass
+also requires `--retry-inference` with the same capture identity. Keep the
+prior run and staging and link the new attempt with `previous_capture_run_id`.
+Disclose the retry and any partial pass in reporting. Operation is sequential
+and single-owner, matching the operational assumption for official evaluation.
 
 ### Pipeline and local artifacts
 
@@ -880,6 +936,7 @@ establish ordering; dependencies may run concurrently. Freshness is not provenan
 | `data:split` | CONFIG; OUTPUT defaults to SPLIT, explicit OUTPUT wins; no images needed. |
 | `train` | CONFIG, ROOT, SPLIT and TRACKING_DIR; optional NEW_ATTEMPT requests a repeat of a verified success. Depends only on verify/split, never download/evaluate. Produces no local checkpoint output. |
 | `evaluate` | RUN_ID (required), ROOT and TRACKING_DIR; no train/split/download dependencies and no checksum sources or generated outputs. A verified successful evaluation is skipped by the CLI; other reserved states stop for recovery. |
+| `capture:routing` | RUN_ID (required), ROOT and TRACKING_DIR; no stage dependencies or checksum freshness. The CLI handles reuse; confirmed recovery uses the CLI directly. |
 
 Defaults: ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
 EXPERIMENT=cifar100-comparison. Training matching, incomplete-attempt
@@ -1472,57 +1529,9 @@ not establish what an expert learned or whether it improves accuracy.
   rejected first choice. An executed top-2 pair requires both assignments to
   have run. Label denominators and show when no assignment ran.
 
-#### Capture protocol
-
-The owner launches capture separately, after training settings and checkpoint
-selection are settled. Verify the successful staged-v1 training run and its
-published Best checkpoint using the source checks in
-[final test evaluation](#final-test-evaluation). Reconstruct the frozen model
-from the published resolved config and load the verified Best weights. Use the
-same test preprocessing, saved seed, device and precision, and deterministic
-execution policy as official evaluation. Run in evaluation mode on all 10000
-official CIFAR-100 test examples in their original order, with the saved batch
-size, identical batch composition, and the final partial batch retained when
-present. Ignore training and validation batch limits. Tokens in each batch
-compete for expert capacity, so rebatching can change which assignments run.
-
-Capture is routing-only. It neither requires a prior official evaluation nor
-creates one. It leaves the source training run and official evaluation's
-reservation, results, metrics and recovery unchanged. If both stages run,
-report two test-set passes and their distinct purposes. Do not use test routing
-to tune settings or select checkpoints. Ordinary training and official
-evaluation do not collect these traces.
-
-Record each image's true label once and preserve its identity across layers.
-For each image, MoE layer and token position (CLS or patch), keep the requested
-expert choices in router order, with one retained flag per choice from the
-actual dispatch of that same forward. This preserves the distinction between
-router choice order on one token and patch-usage rank across an image. Do not
-rerun routing to reconstruct the trace or require a fixed number of choices
-per token in its representation.
-
-#### Reuse and incomplete attempts
-
-Publish the full trace in a separate MLflow capture run linked to its source
-training run. Record source and Best identity (including checkpoint SHA-256),
-official test data identity, capture protocol version and inference settings.
-Mark a capture complete only after verifying full coverage and the published
-trace. Offline analysis requires a verified complete trace; it never triggers
-inference. Reuse an existing verified capture for a matching source, checkpoint,
-test data, protocol and inference settings. Class filters, rank selection and
-plot formats are offline choices. Invalid evidence for a capture recorded as
-complete requires inspection, not a new inference pass.
-
-An incomplete matching attempt stops automatic capture. If a verifiable
-complete trace survives, handle publication without running inference again.
-Otherwise, allow a full capture retry only after the owner confirms the prior
-attempt is no longer running and explicitly requests it with the same capture
-identity. Keep the prior attempt, link the retry to it, and disclose the retry
-and any partial pass in reporting. This is separate from official evaluation
-recovery and follows the same sequential, single-owner operational assumption.
-
-Artifact encoding, gate weights, publication and retry mechanics, precise
-ranking ties and default denominators are decisions for later steps.
+Use the verified artifact from [routing capture](#routing-capture). Precise
+ranking ties, default denominators and gate-weighted views are decisions for
+later steps.
 
 ### Future optimizer support
 

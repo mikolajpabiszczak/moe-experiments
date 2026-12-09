@@ -4010,3 +4010,15 @@ for recipe provenance and baseline-count wording only.
 - **Consequence:** Match official evaluation's batches and reuse the verified
   trace for different offline views. Report capture and evaluation as separate
   test-set passes when both are run.
+
+### 2026-12-09 · Implementation · Packed choices preserve raw gate weights
+- **Context:** S13.2, [routing capture](docs/experiment_spec.md#routing-capture).
+- **Observation:** Each token's parallel expert IDs, retained flags and raw
+  gate weights share a slice specified by two offsets. Gate weights for
+  dropped choices are preserved as well as weights for executed choices.
+- **Evidence / reasoning:** Choice positions preserve the first versus second
+  distinction without promoting a surviving choice. Raw gates cannot be
+  reconstructed from IDs. Offsets permit variable choice counts in a future
+  format-compatible capture and use only the existing PyTorch stack.
+- **Consequence:** Counts, ranks and pairs can use the same trace; a later
+  weighted view can use the saved probabilities without another test pass.
