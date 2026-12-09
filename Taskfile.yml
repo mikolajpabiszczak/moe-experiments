@@ -138,6 +138,20 @@ tasks:
         --root "{{.ROOT}}"
         --repository "{{.TASKFILE_DIR}}"
 
+  capture:routing:
+    desc: Capture routing from a successful run's best checkpoint
+    requires:
+      vars: [RUN_ID]
+    preconditions:
+      - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
+        msg: TRACKING_DIR must be an absolute local directory
+    cmds:
+      - >-
+        uv run moe-experiments capture-routing
+        --tracking-dir "{{.TRACKING_DIR}}"
+        --run-id "{{.RUN_ID}}"
+        --root "{{.ROOT}}"
+
   tracking:ui:
     desc: Start local SQLite-backed MLflow with separate artifact storage
     preconditions:

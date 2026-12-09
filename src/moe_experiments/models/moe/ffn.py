@@ -17,7 +17,13 @@ _ASSIGNMENT_SHAPE: Final[str] = "A"
 
 @dataclass(frozen=True)
 class RoutingTrace:
-    """Requested expert IDs, retention, and raw gates in router order."""
+    """Requested expert IDs, retention, and raw gates in router order.
+
+    Args:
+        expert_ids: Requested expert IDs shaped (B, L, K).
+        retained: Actual dispatch decisions shaped (B, L, K).
+        gate_weights: Original selected softmax gates shaped (B, L, K).
+    """
 
     expert_ids: Int[Tensor, "B L K"]
     retained: Bool[Tensor, "B L K"]
@@ -116,23 +122,36 @@ class MoEFFN(nn.Module):
     def forward_with_routing_trace(
         self, x: Float[Tensor, "B L D"]
     ) -> tuple[Float[Tensor, "B L D"], RoutingTrace]:
-        """Return the ordinary output and an empty interface-scaffold trace.
+        """Return the output and the same forward's discrete assignments.
 
         Args:
             x: Normalized input tokens shaped (B, L, D).
 
         Returns:
-            Transformed tokens and empty per-token choice tensors.
+            Transformed tokens shaped (B, L, D), and detached requested expert
+            IDs, retained flags, and raw gates, each shaped (B, L, K).
 
         Raises:
             ValueError: If x is incompatible with discrete routing.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
-        output = self.forward(x=x)
-        shape = (x.shape[0], x.shape[1], 0)
+        if isinstance(self.router, SoftTopKRouter):
+            raise ValueError("Routing traces require a discrete router")
+        _, indices, gates = self.router(x=x)
+        retained = torch.zeros_like(
+            input=indices,
+            dtype=torch.bool,
+            memory_format=torch.contiguous_format,
+        )
+        output, _, _, _ = self._dispatch(
+            x=x,
+            expert_indices=indices,
+            gates=gates,
+            with_metrics=False,
+            retained_assignments=retained.reshape(shape=(-1,)),  # (A,)
+        )
         return output, RoutingTrace(
-            expert_ids=x.new_empty(size=shape, dtype=torch.int64),
-            retained=x.new_empty(size=shape, dtype=torch.bool),
-            gate_weights=x.new_empty(size=shape),
+            expert_ids=indices, retained=retained, gate_weights=gates.detach()
         )
 
     def forward_with_metrics(
@@ -299,6 +318,7 @@ class MoEFFN(nn.Module):
         expert_indices: Int[Tensor, "B L K"],
         gates: Float[Tensor, "B L K"],
         with_metrics: bool,
+        retained_assignments: Bool[Tensor, _ASSIGNMENT_SHAPE] | None = None,
     ) -> tuple[
         Float[Tensor, "B L D"],
         int,
@@ -327,6 +347,7 @@ class MoEFFN(nn.Module):
             gates=flat_gates.reshape(shape=(-1,)),
             capacity=capacity,
             with_metrics=with_metrics,
+            retained_assignments=retained_assignments,
         )
 
     def _dispatch_sparse_gates(
@@ -367,6 +388,7 @@ class MoEFFN(nn.Module):
         gates: Float[Tensor, _ASSIGNMENT_SHAPE],
         capacity: int,
         with_metrics: bool,
+        retained_assignments: Bool[Tensor, _ASSIGNMENT_SHAPE] | None = None,
     ) -> tuple[
         Float[Tensor, "B L D"],
         int,
@@ -412,15 +434,20 @@ class MoEFFN(nn.Module):
                     descending=True,
                     stable=True,
                 )
-                positions = positions.index_select(
-                    dim=0, index=ranking[:capacity]
-                )
-                selected_gates = selected_gates.index_select(
-                    dim=0, index=ranking[:capacity]
-                )
+                kept = ranking[:capacity]  # (selected_tokens,)
+                positions = positions.index_select(dim=0, index=kept)
+                selected_gates = selected_gates.index_select(dim=0, index=kept)
+                if retained_assignments is not None:
+                    requests = requests.index_select(dim=0, index=kept)
 
             if accepted is not None:
                 accepted.index_fill_(dim=0, index=positions, value=True)
+            if retained_assignments is not None:
+                # Mark choice rows, not token rows: a token can survive in
+                # a second expert even if its first choice was dropped.
+                retained_assignments.index_fill_(
+                    dim=0, index=requests, value=True
+                )
 
             selected = tokens.index_select(
                 dim=0, index=positions

@@ -278,18 +278,22 @@ class ViT(nn.Module):
     def forward_with_routing_trace(
         self, x: Float[Tensor, "B C IH IW"]
     ) -> tuple[Float[Tensor, "B N"], dict[int, RoutingTrace]]:
-        """Return logits and an empty interface-scaffold trace mapping.
+        """Return logits and same-forward routing from each discrete block.
 
         Args:
             x: Images shaped (B, C, IH, IW), matching the configured input.
 
         Returns:
-            Classification logits and a mapping keyed by block index.
+            Logits shaped (B, N) and traces keyed by zero-based block index.
 
         Raises:
-            ValueError: If x is incompatible with the model.
+            ValueError: If x is incompatible with the model or the model
+                does not use discrete MoE blocks.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
         """
-        return self.forward(x=x), {}
+        traces: dict[int, RoutingTrace] = {}
+        logits, _, _ = self._forward(x=x, with_metrics=False, traces=traces)
+        return logits, traces
 
     def forward_with_metrics(
         self, x: Float[Tensor, "B C IH IW"]
@@ -321,6 +325,7 @@ class ViT(nn.Module):
         *,
         x: Float[Tensor, "B C IH IW"],
         with_metrics: bool,
+        traces: dict[int, RoutingTrace] | None = None,
     ) -> tuple[
         Float[Tensor, "B N"],
         Float[Tensor, ""] | None,
@@ -332,6 +337,12 @@ class ViT(nn.Module):
         layer_losses: list[Tensor] = []
         layer_metrics: dict[int, RoutingMetrics] = {}
         for index, block in enumerate(self.blocks):
+            if traces is not None:
+                assert isinstance(block, TransformerBlock)
+                tokens, traces[index] = block._forward_with_routing_trace(
+                    x=tokens
+                )
+                continue
             tokens, auxiliary, metrics = self._forward_block(
                 block=block,
                 x=tokens,
