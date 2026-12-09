@@ -103,7 +103,8 @@ def test_capture_publishes_best_trace_and_reuses_without_evaluation(
     assert trace["tokens_per_image"] == 5
     assert trace["labels"].tolist() == list(fake_test_labels())
     torch.testing.assert_close(
-        actual=trace["token_offsets"], expected=torch.arange(0, 200001, 2)
+        actual=trace["token_offsets"],
+        expected=torch.arange(start=0, end=200001, step=2),
     )
     assert trace["expert_ids"].shape == (200000,)
     assert trace["gate_weights"].shape == (200000,)
