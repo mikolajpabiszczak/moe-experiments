@@ -861,6 +861,10 @@ its `attempt` and `previous_evaluation_run_id` disclose it in the results.
 Operation is sequential and single-owner, not concurrent or distributed safe.
 Agents test synthetic inputs, not official test data.
 
+The [future class-conditioned routing capture](#future-class-conditioned-routing-analysis)
+is a separate test-set pass. It neither consumes nor satisfies the official
+evaluation reservation.
+
 ### Pipeline and local artifacts
 
 [Taskfile.yml](../Taskfile.yml) invokes `moe-experiments` commands rather than
@@ -1437,6 +1441,88 @@ exhausted-capacity behavior remain undecided; no rerouting occurs currently.
 Routing has no added noise in training or evaluation. The owner intends to
 implement noisy routing in a future, separately approved step; its distribution,
 magnitude and train/evaluation policy remain undecided.
+
+### Future class-conditioned routing analysis
+
+This contract defines a future descriptive analysis for discrete top-k MoE at
+any valid configured K, including top-1 and top-2. Dense models and SoftMoE are
+outside the initial scope. Compare true-class routing usage with overall usage
+in the same model, layer and counting view. An association on the test set does
+not establish what an expert learned or whether it improves accuracy.
+
+#### Analysis questions
+
+- **Class specialization:** Do images of the same true class favor particular
+  experts relative to overall usage?
+- **CLS versus patches:** Does the pattern appear for CLS, patches, or both?
+  Do those views favor the same experts?
+- **Within-image patch usage:** Do images of a class tend to share a dominant
+  patch expert? Use the per-image expert counts and shares to show how clear
+  the winner is and whether classes with the same winner differ in runner-up
+  experts or full usage distributions.
+- **Across layers:** Do images of a class share sequences of dominant patch
+  experts? Follow the same image across layers; these are image-level paths
+  through patch-usage ranks, not individual patch trajectories.
+- **Secondary choices:** Does counting all choices reveal class patterns missed
+  by the first choice? For discrete top-2, compare frequencies of unordered
+  expert pairs requested for the same patch with overall pair frequencies in
+  the same layer and counting view.
+- **Capacity filtering:** Compare requested with executed assignments. In the
+  executed first-choice view, a retained second choice does not replace a
+  rejected first choice. An executed top-2 pair requires both assignments to
+  have run. Label denominators and show when no assignment ran.
+
+#### Capture protocol
+
+The owner launches capture separately, after training settings and checkpoint
+selection are settled. Verify the successful staged-v1 training run and its
+published Best checkpoint using the source checks in
+[final test evaluation](#final-test-evaluation). Reconstruct the frozen model
+from the published resolved config and load the verified Best weights. Use the
+same test preprocessing, saved seed, device and precision, and deterministic
+execution policy as official evaluation. Run in evaluation mode on all 10000
+official CIFAR-100 test examples in their original order, with the saved batch
+size, identical batch composition, and the final partial batch retained when
+present. Ignore training and validation batch limits. Tokens in each batch
+compete for expert capacity, so rebatching can change which assignments run.
+
+Capture is routing-only. It neither requires a prior official evaluation nor
+creates one. It leaves the source training run and official evaluation's
+reservation, results, metrics and recovery unchanged. If both stages run,
+report two test-set passes and their distinct purposes. Do not use test routing
+to tune settings or select checkpoints. Ordinary training and official
+evaluation do not collect these traces.
+
+Record each image's true label once and preserve its identity across layers.
+For each image, MoE layer and token position (CLS or patch), keep the requested
+expert choices in router order, with one retained flag per choice from the
+actual dispatch of that same forward. This preserves the distinction between
+router choice order on one token and patch-usage rank across an image. Do not
+rerun routing to reconstruct the trace or require a fixed number of choices
+per token in its representation.
+
+#### Reuse and incomplete attempts
+
+Publish the full trace in a separate MLflow capture run linked to its source
+training run. Record source and Best identity (including checkpoint SHA-256),
+official test data identity, capture protocol version and inference settings.
+Mark a capture complete only after verifying full coverage and the published
+trace. Offline analysis requires a verified complete trace; it never triggers
+inference. Reuse an existing verified capture for a matching source, checkpoint,
+test data, protocol and inference settings. Class filters, rank selection and
+plot formats are offline choices. Invalid evidence for a capture recorded as
+complete requires inspection, not a new inference pass.
+
+An incomplete matching attempt stops automatic capture. If a verifiable
+complete trace survives, handle publication without running inference again.
+Otherwise, allow a full capture retry only after the owner confirms the prior
+attempt is no longer running and explicitly requests it with the same capture
+identity. Keep the prior attempt, link the retry to it, and disclose the retry
+and any partial pass in reporting. This is separate from official evaluation
+recovery and follows the same sequential, single-owner operational assumption.
+
+Artifact encoding, gate weights, publication and retry mechanics, precise
+ranking ties and default denominators are decisions for later steps.
 
 ### Future optimizer support
 

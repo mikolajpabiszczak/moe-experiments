@@ -3996,3 +3996,17 @@ for recipe provenance and baseline-count wording only.
   the publication verification error and left staging intact.
 - **Consequence:** Keep the positive-size constraint for expected identities,
   not for measuring the bytes being compared against them.
+
+### 2026-12-09 · Experiment · Reuse routing captures across offline views
+- **Context:** S13.1, [class-conditioned routing analysis](docs/experiment_spec.md#future-class-conditioned-routing-analysis).
+- **Observation:** Routing analysis is a separate pass over the official test
+  set. Its trace keeps each token's ordered requests and actual dispatch
+  decisions together so the same capture can answer questions about usage,
+  patch ranks and top-2 pairs.
+- **Evidence / reasoning:** Capacity is shared over a batch and across router
+  choice ranks. Rebatching can change which requests run; per-expert totals
+  alone cannot show whether two requests came from the same patch or which
+  rank survived.
+- **Consequence:** Match official evaluation's batches and reuse the verified
+  trace for different offline views. Report capture and evaluation as separate
+  test-set passes when both are run.
