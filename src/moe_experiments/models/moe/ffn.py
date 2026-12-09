@@ -1,8 +1,9 @@
 import math
+from dataclasses import dataclass
 from typing import Final, override
 
 import torch
-from jaxtyping import Float, Int
+from jaxtyping import Bool, Float, Int
 from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
@@ -12,6 +13,15 @@ from moe_experiments.models.moe.router import SoftTopKRouter, TopKRouter
 
 _EXPERT_SHAPE: Final[str] = "E"
 _ASSIGNMENT_SHAPE: Final[str] = "A"
+
+
+@dataclass(frozen=True)
+class RoutingTrace:
+    """Requested expert IDs, retention, and raw gates in router order."""
+
+    expert_ids: Int[Tensor, "B L K"]
+    retained: Bool[Tensor, "B L K"]
+    gate_weights: Float[Tensor, "B L K"]
 
 
 class MoEFFN(nn.Module):
@@ -102,6 +112,28 @@ class MoEFFN(nn.Module):
             x=x, expert_indices=indices, gates=gates, with_metrics=False
         )
         return output
+
+    def forward_with_routing_trace(
+        self, x: Float[Tensor, "B L D"]
+    ) -> tuple[Float[Tensor, "B L D"], RoutingTrace]:
+        """Return the ordinary output and an empty interface-scaffold trace.
+
+        Args:
+            x: Normalized input tokens shaped (B, L, D).
+
+        Returns:
+            Transformed tokens and empty per-token choice tensors.
+
+        Raises:
+            ValueError: If x is incompatible with discrete routing.
+        """
+        output = self.forward(x=x)
+        shape = (x.shape[0], x.shape[1], 0)
+        return output, RoutingTrace(
+            expert_ids=x.new_empty(size=shape, dtype=torch.int64),
+            retained=x.new_empty(size=shape, dtype=torch.bool),
+            gate_weights=x.new_empty(size=shape),
+        )
 
     def forward_with_metrics(
         self, x: Float[Tensor, "B L D"]

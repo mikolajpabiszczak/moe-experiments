@@ -8,7 +8,7 @@ from torch import Tensor, nn
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.embedding import ViTEmbedding
 from moe_experiments.models.ffn import DenseFFN
-from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.ffn import MoEFFN, RoutingTrace
 from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 
@@ -274,6 +274,22 @@ class ViT(nn.Module):
         """
         logits, _, _ = self._forward(x=x, with_metrics=False)
         return logits
+
+    def forward_with_routing_trace(
+        self, x: Float[Tensor, "B C IH IW"]
+    ) -> tuple[Float[Tensor, "B N"], dict[int, RoutingTrace]]:
+        """Return logits and an empty interface-scaffold trace mapping.
+
+        Args:
+            x: Images shaped (B, C, IH, IW), matching the configured input.
+
+        Returns:
+            Classification logits and a mapping keyed by block index.
+
+        Raises:
+            ValueError: If x is incompatible with the model.
+        """
+        return self.forward(x=x), {}
 
     def forward_with_metrics(
         self, x: Float[Tensor, "B C IH IW"]
