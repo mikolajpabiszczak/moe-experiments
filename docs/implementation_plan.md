@@ -882,7 +882,7 @@ approve their code, interfaces, tests or execution.
 These steps schedule future work; they do not change the current test protocol.
 Approve the capture contract before implementing or running it.
 
-- [ ] **S13.1** Define the routing analysis contract (documentation only).
+- [x] **S13.1** Define the [routing analysis contract](experiment_spec.md#future-class-conditioned-routing-analysis) (documentation only).
   - **Primary question — class specialization:** On the official CIFAR-100
     test set, do images of the same true class favor certain experts more
     than expected from overall usage in the same model and layer?
@@ -909,11 +909,13 @@ Approve the capture contract before implementing or running it.
     once-only and leave its results, reservation, and recovery unchanged.
     If both stages run, report two test-set passes with different purposes.
     Do not tune or select checkpoints using test routing results.
-  - Recommend reusing a verified trace for the same checkpoint and capture
-    settings. Changing class selection, rank, or plot format does not require
-    another pass. Open: when to allow another capture after a failed or
-    incomplete one, and which routing modes to support. Start with discrete
-    top-k (including top-1 and top-2) and defer SoftMoE.
+  - Approved: every valid discrete top-k, with pair analysis specific to top-2;
+    SoftMoE remains deferred. Reuse verified matching traces across offline
+    selections. A new inference pass after an incomplete attempt requires an
+    explicit owner request and confirmation that the attempt is inactive, and
+    is allowed only if no verifiable complete trace survives.
+  - Verified: contract and cross-link checks, whitespace checks and applicable
+    documentation hooks passed. Review approved.
 - [ ] **S13.2** Capture routing traces (depends on S13.1).
   - Add a standalone `capture-routing` CLI and `capture:routing` Task that
     take a training run ID and report the MLflow capture run ID for offline
