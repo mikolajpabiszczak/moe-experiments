@@ -8,6 +8,7 @@ from mlflow.entities import Run
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
+from tests.training.conftest import device_advisories
 from tests.training.test_entrypoint import arguments as arguments
 from tests.training.test_staged_evaluation import (
     Source,
@@ -42,7 +43,10 @@ def source(
         "aux_loss_weight": 0.01,
     }
     recipe.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
-    return make_source(arguments=arguments, device=device, tmp_path=tmp_path)
+    with device_advisories(device=device, allow_mps_determinism_warnings=True):
+        return make_source(
+            arguments=arguments, device=device, tmp_path=tmp_path
+        )
 
 
 def capture_arguments(*, source: Source) -> list[str]:
