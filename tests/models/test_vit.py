@@ -587,6 +587,37 @@ def make_small_moe_vit(
         )
 
 
+def test_routing_trace_keeps_block_and_token_order(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    model = make_small_moe_vit(device=device, capacity_factor=0.5)
+    images = torch.randn(size=(2, 3, 4, 4), device=device)
+    with torch.no_grad():
+        for index, block in enumerate(model.blocks):
+            assert isinstance(block, TransformerBlock)
+            assert isinstance(block.ffn, MoEFFN)
+            block.ffn.router.proj.weight.zero_()
+            block.ffn.router.proj.bias.zero_()
+            block.ffn.router.proj.bias[index] = 2.0
+        ordinary = model(x=images)
+        logits, traces = model.forward_with_routing_trace(x=images)
+
+    torch.testing.assert_close(actual=logits, expected=ordinary)
+    assert list(traces) == [0, 1]
+    for index, trace in traces.items():
+        torch.testing.assert_close(
+            actual=trace.expert_ids,
+            expected=torch.full(
+                size=(2, 5, 1), fill_value=index, device=device
+            ),
+        )
+        # Capacity two keeps the first CLS and first patch, not image 2's CLS.
+        expected = torch.zeros(size=(2, 5, 1), dtype=torch.bool, device=device)
+        expected[0, :2] = True
+        torch.testing.assert_close(actual=trace.retained, expected=expected)
+
+
 @pytest.mark.parametrize(argnames="mode", argvalues=["plain", "metrics"])
 def test_forward_selects_one_block_api_per_layer(
     device: torch.device, monkeypatch: pytest.MonkeyPatch, mode: str

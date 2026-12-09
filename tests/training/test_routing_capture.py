@@ -1,0 +1,196 @@
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from mlflow.entities import Run
+
+from tests.data.conftest import cifar_archive as cifar_archive
+from tests.data.test_datamodule import DatasetBoundary
+from tests.data.test_datamodule import dataset_boundary as dataset_boundary
+from tests.training.test_entrypoint import arguments as arguments
+from tests.training.test_staged_evaluation import (
+    Source,
+    artifact_directory,
+    fail,
+    fake_test_labels,
+    head_forward_hook,
+    make_source,
+    run_cli,
+    succeed,
+)
+from tests.training.test_tracking import (
+    capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
+)
+
+
+@pytest.fixture
+def source(
+    arguments: list[str],
+    dataset_boundary: DatasetBoundary,
+    device: torch.device,
+    tmp_path: Path,
+) -> Source:
+    recipe = tmp_path / "recipe.yaml"
+    values = yaml.safe_load(stream=recipe.read_text(encoding="utf-8"))
+    values["model"]["num_layers"] = 2
+    values["model"]["moe"] = {
+        "num_experts": 3,
+        "expert_hidden_dim": 7,
+        "top_k": 2,
+        "capacity_factor": 0.75,
+        "aux_loss_weight": 0.01,
+    }
+    recipe.write_text(data=yaml.safe_dump(data=values), encoding="utf-8")
+    return make_source(arguments=arguments, device=device, tmp_path=tmp_path)
+
+
+def capture_arguments(*, source: Source) -> list[str]:
+    return [
+        "capture-routing",
+        "--tracking-dir",
+        str(object=source.tracking),
+        "--run-id",
+        source.run_id,
+        "--root",
+        str(object=source.root),
+    ]
+
+
+def captures(*, source: Source) -> list[Run]:
+    runs = source.client.search_runs(experiment_ids=[source.experiment_id])
+    return sorted(
+        (run for run in runs if run.info.run_id != source.run_id),
+        key=lambda run: run.info.start_time or 0,
+    )
+
+
+def test_capture_publishes_best_trace_and_reuses_without_evaluation(
+    source: Source,
+    device: torch.device,
+) -> None:
+    command = capture_arguments(source=source)
+    before = source.source_run()
+    with head_forward_hook(action=None) as forwards:
+        succeed(arguments=command, device=device)
+    attempts = captures(source=source)
+    assert len(attempts) == 1, "Capture must create a separate MLflow run"
+    (attempt,) = attempts
+    attempt_id = attempt.info.run_id
+    assert attempt.info.status == "FINISHED"
+    assert attempt.data.tags["mlflow.parentRunId"] == source.run_id
+    assert attempt.data.tags["checkpoint_sha256"] == source.checkpoint_sha256
+    assert attempt.data.tags["publication_state"] == "verified"
+    assert not attempt.data.metrics
+    assert [batch.shape[0] for batch in forwards] == [4096, 4096, 1808]
+    assert all(
+        (batch.argmax(dim=1) == source.predicted).all().item()
+        for batch in forwards
+    )
+    assert source.source_run().data.tags == before.data.tags
+    assert source.source_run().data.metrics == before.data.metrics
+    assert not source.attempts()
+
+    artifact = artifact_directory(client=source.client, run_id=attempt_id)
+    trace_path = artifact / "routing" / "trace.pt"
+    trace = torch.load(f=trace_path, map_location="cpu", weights_only=True)
+    assert trace["schema_version"] == 1
+    assert trace["layer_indices"] == [0, 1]
+    assert trace["tokens_per_image"] == 5
+    assert trace["labels"].tolist() == list(fake_test_labels())
+    torch.testing.assert_close(
+        actual=trace["token_offsets"], expected=torch.arange(0, 200001, 2)
+    )
+    assert trace["expert_ids"].shape == (200000,)
+    assert trace["gate_weights"].shape == (200000,)
+    assert trace["gate_weights"].dtype == torch.float32
+    assert trace["retained"].shape == (200000,)
+    assert trace["retained"].any()
+    assert not trace["retained"].all()
+
+    with head_forward_hook(action=None) as forwards:
+        succeed(arguments=command, device=device)
+        trace_path.write_bytes(data=b"corrupted capture")
+        fail(arguments=command, device=device)
+    assert not forwards
+    assert [run.info.run_id for run in captures(source=source)] == [attempt_id]
+
+    succeed(arguments=source.evaluate_arguments(), device=device)
+    assert len(source.attempts()) == 1
+
+
+def test_capture_recovers_complete_staging_without_another_pass(
+    source: Source,
+    device: torch.device,
+) -> None:
+    command = capture_arguments(source=source)
+    blocked: list[Path] = []
+
+    def block_publication() -> None:
+        if not blocked:
+            (attempt,) = captures(source=source)
+            directory = artifact_directory(
+                client=source.client, run_id=attempt.info.run_id
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            obstacle = directory / "routing"
+            obstacle.write_text(data="artifact directory is blocked")
+            blocked.append(obstacle)
+
+    try:
+        with head_forward_hook(action=block_publication) as forwards:
+            fail(arguments=command, device=device)
+    finally:
+        for obstacle in blocked:
+            obstacle.unlink()
+    assert [batch.shape[0] for batch in forwards] == [4096, 4096, 1808]
+    (attempt,) = captures(source=source)
+    attempt_id = attempt.info.run_id
+    assert attempt.info.status == "FAILED"
+    staged = source.staging(attempt_id) / "trace.pt"
+    original = staged.read_bytes()
+
+    confirmed = [*command, "--confirm-not-running"]
+    with head_forward_hook(action=None) as forwards:
+        fail(arguments=command, device=device)
+        fail(arguments=[*confirmed, "--retry-inference"], device=device)
+        succeed(arguments=confirmed, device=device)
+    assert not forwards
+    (published,) = captures(source=source)
+    assert published.info.run_id == attempt_id
+    assert published.info.status == "FINISHED"
+    artifact = artifact_directory(client=source.client, run_id=attempt_id)
+    assert (artifact / "routing" / "trace.pt").read_bytes() == original
+
+
+def test_capture_requires_confirmed_explicit_retry_after_partial_inference(
+    source: Source,
+    device: torch.device,
+) -> None:
+    command = capture_arguments(source=source)
+
+    def interrupt_pass() -> None:
+        raise RuntimeError("Stopped during synthetic capture")
+
+    with head_forward_hook(action=interrupt_pass) as forwards:
+        result = run_cli(arguments=command, device=device)
+    assert isinstance(result.exception, RuntimeError)
+    assert str(object=result.exception) == "Stopped during synthetic capture"
+    assert len(forwards) == 1
+    (previous,) = captures(source=source)
+    assert previous.info.status == "FAILED"
+
+    confirmed = [*command, "--confirm-not-running"]
+    with head_forward_hook(action=None) as forwards:
+        fail(arguments=command, device=device)
+        fail(arguments=confirmed, device=device)
+        fail(arguments=[*command, "--retry-inference"], device=device)
+    assert not forwards
+
+    succeed(arguments=[*confirmed, "--retry-inference"], device=device)
+    prior, latest = captures(source=source)
+    assert prior.info.run_id == previous.info.run_id
+    assert prior.info.status == "FAILED"
+    assert latest.info.status == "FINISHED"
+    assert latest.data.tags["previous_capture_run_id"] == prior.info.run_id
+    assert not source.attempts()
