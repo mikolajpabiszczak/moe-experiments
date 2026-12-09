@@ -886,9 +886,9 @@ Do not use test routing to tune settings or select checkpoints.
 **Trace.** `routing/trace.pt` is a schema-version 1 dictionary of primitive
 metadata and CPU tensors, loaded with `torch.load(..., weights_only=True)`.
 Store one int64 true label per image in official test order, the zero-based
-block indices, and the number of tokens per image. Flatten token rows in
-image, block, then token order, with CLS at position zero and patches in model
-order. Adjacent `token_offsets` (int64) delimit each token's choices in the
+block indices, and the counts of tokens per image, experts and classes. Flatten
+token rows in image, block, then token order, with CLS at position zero and
+patches in model order. Adjacent `token_offsets` (int64) delimit choices in the
 parallel arrays `expert_ids` (int32), `retained` (bool), and `gate_weights`
 (float32). Within each token use router choice order. Each retained flag comes
 from the actual dispatch of that forward; each gate is the original softmax
@@ -909,9 +909,12 @@ offline filters, rank selection and plotting do not affect the match.
 `staging/<capture run ID>/trace.pt` and verify coverage and bundle identity.
 Upload the staged bytes and confirm the artifact's size and SHA-256 by reading
 it back before setting `publication_state=verified` and confirming FINISHED.
-Only then remove successful staging. Offline analysis requires a verified
-complete trace and never triggers inference. Invalid evidence for a FINISHED
-capture requires inspection and never permits another pass.
+Only then remove successful staging. Confirmed recovery of a FINISHED capture
+verifies its artifact before clearing any staging left by an interruption.
+Offline analysis requires a verified complete trace and never triggers
+inference. After either `publication_state=verified` or FINISHED is recorded,
+invalid or missing evidence requires inspection and never permits another
+pass, even if the status write did not finish.
 
 A matching incomplete attempt stops a normal invocation. The owner can add
 `--confirm-not-running` to finish publication from a verifiable complete trace
