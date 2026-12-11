@@ -1,7 +1,9 @@
+import io
 import sqlite3
 from pathlib import Path
 
 import pytest
+from loguru import logger as loguru_logger
 from mlflow.entities import ViewType
 from mlflow.tracking.client import MlflowClient
 
@@ -172,3 +174,25 @@ def test_failure_guard_records_failure_without_masking_error(
     ):
         raise OSError("late cleanup")
     assert store.client.get_run(run_id=run_ids[2]).info.status == "FINISHED"
+
+
+def test_failure_guard_does_not_log_finished_run_cleanup_as_mlflow_failure(
+    tmp_path: Path,
+) -> None:
+    store, _, run_ids = make_store(tmp_path=tmp_path)
+    store.client.set_terminated(run_id=run_ids[0], status="FINISHED")
+    output = io.StringIO()
+    handler = loguru_logger.add(sink=output, format="{level} {message}")
+
+    try:
+        # Late cleanup errors must not be mistaken for failed MLflow updates.
+        with (
+            pytest.raises(OSError, match="late cleanup"),
+            failure_guard(client=store.client, run_id=run_ids[0]),
+        ):
+            raise OSError("late cleanup")
+    finally:
+        loguru_logger.remove(handler_id=handler)
+
+    assert "Could not record failure" not in output.getvalue()
+    assert store.client.get_run(run_id=run_ids[0]).info.status == "FINISHED"

@@ -80,6 +80,60 @@ def test_publish_repairs_missing_and_mismatched_artifacts(
     )
 
 
+@pytest.mark.parametrize(
+    "artifact", [".", "./payload.bin", "nested//payload.bin", "payload.bin/"]
+)
+def test_publish_rejects_noncanonical_artifact_paths(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+    artifact: str,
+) -> None:
+    publisher, _, run_id, workspace = publisher_case
+    source = workspace / "payload.bin"
+    source.write_bytes(data=b"payload")
+
+    # Canonical paths prevent directory downloads and ambiguous targets.
+    with pytest.raises(ValueError, match="safe run-relative path"):
+        publisher.publish(run_id=run_id, files={artifact: source})
+
+
+def test_publish_rejects_source_filename_that_differs_from_artifact(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+) -> None:
+    publisher, _, run_id, workspace = publisher_case
+    source = workspace / "pending.bin"
+    source.write_bytes(data=b"payload")
+
+    # MLflow keeps the source filename, so renamed targets cannot be read back.
+    with pytest.raises(ValueError, match="filename"):
+        publisher.publish(run_id=run_id, files={"nested/final.bin": source})
+
+
+@pytest.mark.parametrize("target_kind", ["symlink", "directory"])
+def test_publish_rejects_unsafe_existing_artifact_targets(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+    tmp_path: Path,
+    target_kind: str,
+) -> None:
+    publisher, store, run_id, workspace = publisher_case
+    source = workspace / "payload.bin"
+    source.write_bytes(data=b"payload")
+    target = store.artifact_root / run_id / "artifacts" / "payload.bin"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside.bin"
+    if target_kind == "symlink":
+        outside.write_bytes(data=b"untouched")
+        target.symlink_to(outside)
+    else:
+        target.mkdir()
+
+    # Existing non-files must not be treated as missing upload destinations.
+    with pytest.raises(ValueError, match="regular file"):
+        publisher.publish(run_id=run_id, files={"payload.bin": source})
+
+    if target_kind == "symlink":
+        assert outside.read_bytes() == b"untouched"
+
+
 def test_verify_downloads_each_artifact_into_a_fresh_directory(
     publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
     monkeypatch: pytest.MonkeyPatch,
