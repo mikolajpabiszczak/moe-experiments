@@ -2,7 +2,6 @@ import hashlib
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlparse
 
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
@@ -47,6 +46,8 @@ def _artifact_path(*, artifact: str) -> PurePosixPath:
     path = PurePosixPath(artifact)
     if (
         not artifact
+        or not path.parts
+        or path.as_posix() != artifact
         or path.is_absolute()
         or any(part in ("", ".", "..") for part in path.parts)
         or "\\" in artifact
@@ -86,11 +87,14 @@ class ArtifactPublisher:
     def _stored_identity(
         self, *, run: Run, artifact: str
     ) -> ArtifactIdentity | None:
-        uri = urlparse(url=run.info.artifact_uri)
-        if uri.scheme != "file":
-            raise ValueError("Run artifacts must use local storage")
-        path = Path(unquote(string=uri.path)) / artifact
-        if path.is_symlink() or not path.is_file():
+        path = (
+            self.store.artifact_root / run.info.run_id / "artifacts" / artifact
+        )
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(
+                f"Stored artifact is not a regular file: {artifact}"
+            )
+        if not path.exists():
             return None
         return _identity(path=path)
 
@@ -126,6 +130,11 @@ class ArtifactPublisher:
             if source.is_symlink() or not source.is_file():
                 raise ValueError(
                     f"Artifact source is not a regular file: {source}"
+                )
+            if source.name != relative.name:
+                raise ValueError(
+                    "Artifact source filename must match the artifact path: "
+                    f"{source.name} != {relative.name}"
                 )
             expected = _identity(path=source)
             stored = self._stored_identity(run=run, artifact=artifact)

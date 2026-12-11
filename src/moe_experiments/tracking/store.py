@@ -312,18 +312,18 @@ def failure_guard(
         yield
     except BaseException as error:
         try:
-            if not known_running and client.get_run(
-                run_id=run_id
-            ).info.status != ("RUNNING"):
-                raise error
-            client.set_terminated(
-                run_id=run_id,
-                status=(
-                    "KILLED"
-                    if isinstance(error, KeyboardInterrupt)
-                    else "FAILED"
-                ),
-            )
+            if (
+                known_running
+                or client.get_run(run_id=run_id).info.status == "RUNNING"
+            ):
+                client.set_terminated(
+                    run_id=run_id,
+                    status=(
+                        "KILLED"
+                        if isinstance(error, KeyboardInterrupt)
+                        else "FAILED"
+                    ),
+                )
         except Exception as cleanup_error:
             logger.exception(
                 "Could not record failure for run {}: {}",
