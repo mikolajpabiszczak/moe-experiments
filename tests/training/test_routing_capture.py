@@ -125,10 +125,9 @@ def test_capture_publishes_best_trace_and_reuses_without_evaluation(
     assert len(source.attempts()) == 1
 
 
-def test_capture_recovers_complete_staging_without_another_pass(
-    source: Source,
-    device: torch.device,
-) -> None:
+def stage_blocked_capture(
+    *, source: Source, device: torch.device
+) -> list[torch.Tensor]:
     command = capture_arguments(source=source)
     blocked: list[Path] = []
 
@@ -149,6 +148,15 @@ def test_capture_recovers_complete_staging_without_another_pass(
     finally:
         for obstacle in blocked:
             obstacle.unlink()
+    return forwards
+
+
+def test_capture_recovers_complete_staging_without_another_pass(
+    source: Source,
+    device: torch.device,
+) -> None:
+    command = capture_arguments(source=source)
+    forwards = stage_blocked_capture(source=source, device=device)
     assert [batch.shape[0] for batch in forwards] == [4096, 4096, 1808]
     (attempt,) = captures(source=source)
     attempt_id = attempt.info.run_id
@@ -169,68 +177,49 @@ def test_capture_recovers_complete_staging_without_another_pass(
     assert (artifact / "routing" / "trace.pt").read_bytes() == original
 
 
-@pytest.mark.parametrize(
-    ("error", "status"),
-    [
-        (OSError("injected recovery failure"), "FAILED"),
-        (KeyboardInterrupt(), "KILLED"),
-    ],
-)
 def test_recovery_publication_failure_records_running_attempt_status(
     source: Source,
     device: torch.device,
     monkeypatch: pytest.MonkeyPatch,
-    error: BaseException,
-    status: str,
 ) -> None:
     # Regression: recovery publication errors left RUNNING capture attempts.
     command = capture_arguments(source=source)
-    blocked: list[Path] = []
-
-    def block_publication() -> None:
-        if not blocked:
-            (attempt,) = captures(source=source)
-            directory = artifact_directory(
-                client=source.client, run_id=attempt.info.run_id
-            )
-            directory.mkdir(parents=True, exist_ok=True)
-            obstacle = directory / "routing"
-            obstacle.write_text(data="artifact directory is blocked")
-            blocked.append(obstacle)
-
-    try:
-        with head_forward_hook(action=block_publication):
-            fail(arguments=command, device=device)
-    finally:
-        for obstacle in blocked:
-            obstacle.unlink()
+    stage_blocked_capture(source=source, device=device)
     (attempt,) = captures(source=source)
     run_id = attempt.info.run_id
     assert attempt.info.status == "FAILED"
-    source.client.update_run(run_id=run_id, status="RUNNING")
 
-    def fail_upload(
-        self: MlflowClient,
-        run_id: str,
-        local_path: str,
-        artifact_path: str | None = None,
-    ) -> None:
-        raise error
+    cases: tuple[tuple[BaseException, str], ...] = (
+        (OSError("injected recovery failure"), "FAILED"),
+        (KeyboardInterrupt(), "KILLED"),
+    )
+    for error, status in cases:
+        source.client.update_run(run_id=run_id, status="RUNNING")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            target=MlflowClient, name="log_artifact", value=fail_upload
-        )
-        result = run_cli(
-            arguments=[*command, "--confirm-not-running"], device=device
-        )
+        def fail_upload(
+            self: MlflowClient,
+            run_id: str,
+            local_path: str,
+            artifact_path: str | None = None,
+            *,
+            injected: BaseException = error,
+        ) -> None:
+            raise injected
 
-    if isinstance(error, KeyboardInterrupt):
-        assert isinstance(result.exception, SystemExit)
-        assert result.exception.code == 130
-    else:
-        assert result.exception is error
-    assert source.client.get_run(run_id=run_id).info.status == status
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                target=MlflowClient, name="log_artifact", value=fail_upload
+            )
+            result = run_cli(
+                arguments=[*command, "--confirm-not-running"], device=device
+            )
+
+        if isinstance(error, KeyboardInterrupt):
+            assert isinstance(result.exception, SystemExit)
+            assert result.exception.code == 130
+        else:
+            assert result.exception is error
+        assert source.client.get_run(run_id=run_id).info.status == status
 
 
 def test_capture_requires_confirmed_explicit_retry_after_partial_inference(
