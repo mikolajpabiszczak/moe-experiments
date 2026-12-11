@@ -79,17 +79,6 @@ class LocalStore:
             raise ValueError("Tracking directory lacks its database")
 
         artifact_root = artifact_root.resolve(strict=True)
-        staging_root = staging.resolve()
-        if not artifact_root.is_relative_to(other=resolved):
-            raise ValueError(
-                "Tracking artifact root must stay inside directory"
-            )
-        if (
-            artifact_root.is_relative_to(other=staging_root)
-            or staging_root.is_relative_to(other=artifact_root)
-            or database_path.resolve().is_relative_to(other=staging_root)
-        ):
-            raise ValueError("Tracking storage must be separate from staging")
 
         self._directory = resolved
         self._database_path = database_path
@@ -276,13 +265,9 @@ class LocalStore:
                 "Attempt chain has invalid attempt tags"
             ) from error
         for number, attempt in enumerate(ordered, start=1):
-            tags = attempt.data.tags
-            if (
-                tags.get(attempt_tag) != str(object=number)
-                or self.isolated_run(run_id=attempt.info.run_id).info.run_id
-                != attempt.info.run_id
-            ):
+            if attempt.data.tags.get(attempt_tag) != str(object=number):
                 raise ValueError("Attempt chain numbers are inconsistent")
+            self.isolated_run(run_id=attempt.info.run_id)
         if ordered and previous_tag in ordered[0].data.tags:
             raise ValueError("First attempt chain entry has a predecessor")
         for previous, attempt in pairwise(ordered):

@@ -80,6 +80,38 @@ def test_publish_repairs_missing_and_mismatched_artifacts(
     )
 
 
+def test_publish_preserves_mismatches_and_skips_matching_artifacts(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+) -> None:
+    publisher, store, run_id, workspace = publisher_case
+    source = workspace / "payload.bin"
+    source.write_bytes(data=b"expected")
+    artifact = store.artifact_root / run_id / "artifacts" / source.name
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_bytes(data=b"stored mismatch")
+
+    # Non-destructive mode must retain mismatched bytes for manual recovery.
+    with pytest.raises(ValueError, match="replacement is disabled"):
+        publisher.publish(
+            run_id=run_id,
+            files={source.name: source},
+            replace_mismatched=False,
+        )
+    assert artifact.read_bytes() == b"stored mismatch"
+
+    artifact.write_bytes(data=source.read_bytes())
+    before = artifact.stat()
+    identity = publisher.publish(run_id=run_id, files={source.name: source})
+    after = artifact.stat()
+
+    assert identity[source.name].bytes == source.stat().st_size
+    assert artifact.read_bytes() == source.read_bytes()
+    assert (after.st_ino, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_mtime_ns,
+    )
+
+
 @pytest.mark.parametrize(
     "artifact", [".", "./payload.bin", "nested//payload.bin", "payload.bin/"]
 )

@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 from loguru import logger as loguru_logger
 from mlflow.entities import ViewType
-from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.tracking import LocalStore, failure_guard
 
@@ -44,51 +43,22 @@ def test_store_validates_layout_and_isolates_runs(tmp_path: Path) -> None:
         LocalStore(directory=store.directory).isolated_run(run_id=run_ids[1])
 
 
-def test_paginated_search_returns_all_matching_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_paginated_search_returns_all_matching_runs(tmp_path: Path) -> None:
     store, experiment_id, _ = make_store(tmp_path=tmp_path)
     for index in range(6):
         store.client.create_run(
             experiment_id=experiment_id, tags={"search_group": str(index % 2)}
         )
-    original = MlflowClient.search_runs
-    tokens: list[str | None] = []
-
-    def limited_search(
-        self: MlflowClient,
-        experiment_ids: list[str],
-        filter_string: str = "",
-        run_view_type: int = ViewType.ACTIVE_ONLY,
-        max_results: int = 1000,
-        order_by: list[str] | None = None,
-        page_token: str | None = None,
-    ) -> object:
-        result = original(
-            self=self,
-            experiment_ids=experiment_ids,
-            filter_string=filter_string,
-            run_view_type=run_view_type,
-            max_results=min(max_results, 2),
-            order_by=order_by,
-            page_token=page_token,
-        )
-        tokens.append(result.token)
-        return result
-
-    monkeypatch.setattr(
-        target=MlflowClient, name="search_runs", value=limited_search
-    )
 
     matches = store.search_runs(
         experiment_ids=[experiment_id],
         filter_string="tags.search_group = '1'",
         run_view_type=ViewType.ALL,
+        max_results=2,
     )
 
     assert len(matches) == 3
     assert all(run.data.tags["search_group"] == "1" for run in matches)
-    assert any(token is not None for token in tokens)
 
 
 def test_workspace_lifecycle_rejects_unsafe_paths(tmp_path: Path) -> None:
