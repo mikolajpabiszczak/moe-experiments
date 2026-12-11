@@ -4,6 +4,7 @@ import pytest
 import torch
 import yaml
 from mlflow.entities import Run
+from mlflow.tracking.client import MlflowClient
 
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
@@ -166,6 +167,70 @@ def test_capture_recovers_complete_staging_without_another_pass(
     assert published.info.status == "FINISHED"
     artifact = artifact_directory(client=source.client, run_id=attempt_id)
     assert (artifact / "routing" / "trace.pt").read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (OSError("injected recovery failure"), "FAILED"),
+        (KeyboardInterrupt(), "KILLED"),
+    ],
+)
+def test_recovery_publication_failure_records_running_attempt_status(
+    source: Source,
+    device: torch.device,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    status: str,
+) -> None:
+    # Regression: recovery publication errors left RUNNING capture attempts.
+    command = capture_arguments(source=source)
+    blocked: list[Path] = []
+
+    def block_publication() -> None:
+        if not blocked:
+            (attempt,) = captures(source=source)
+            directory = artifact_directory(
+                client=source.client, run_id=attempt.info.run_id
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            obstacle = directory / "routing"
+            obstacle.write_text(data="artifact directory is blocked")
+            blocked.append(obstacle)
+
+    try:
+        with head_forward_hook(action=block_publication):
+            fail(arguments=command, device=device)
+    finally:
+        for obstacle in blocked:
+            obstacle.unlink()
+    (attempt,) = captures(source=source)
+    run_id = attempt.info.run_id
+    assert attempt.info.status == "FAILED"
+    source.client.update_run(run_id=run_id, status="RUNNING")
+
+    def fail_upload(
+        self: MlflowClient,
+        run_id: str,
+        local_path: str,
+        artifact_path: str | None = None,
+    ) -> None:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=MlflowClient, name="log_artifact", value=fail_upload
+        )
+        result = run_cli(
+            arguments=[*command, "--confirm-not-running"], device=device
+        )
+
+    if isinstance(error, KeyboardInterrupt):
+        assert isinstance(result.exception, SystemExit)
+        assert result.exception.code == 130
+    else:
+        assert result.exception is error
+    assert source.client.get_run(run_id=run_id).info.status == status
 
 
 def test_capture_requires_confirmed_explicit_retry_after_partial_inference(
