@@ -106,6 +106,12 @@ tasks:
         msg: CONFIG must point to an existing experiment YAML file
       - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
         msg: TRACKING_DIR must be an absolute local directory
+      - sh: >-
+          case "{{.NEW_ATTEMPT}}" in
+          ""|true|false) true ;;
+          *) false ;;
+          esac
+        msg: NEW_ATTEMPT must be empty, true, or false
     deps:
       - task: data:verify
         vars:
