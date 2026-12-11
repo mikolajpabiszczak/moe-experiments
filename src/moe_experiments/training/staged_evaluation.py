@@ -10,14 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, override
 
-import torch
 import typer
-from lightning.pytorch import (
-    Callback,
-    LightningModule,
-    Trainer,
-    seed_everything,
-)
+from lightning.pytorch import Callback, LightningModule, Trainer
 from loguru import logger
 from mlflow.entities import Run, ViewType
 from mlflow.tracking.client import MlflowClient
@@ -38,11 +32,7 @@ from moe_experiments.training._evaluation_eligibility import (
 )
 from moe_experiments.training._publication_commit import commit_publication
 from moe_experiments.training._run_status import record_run_failure
-from moe_experiments.training.build import (
-    build_cifar100_data_module,
-    build_classification_module,
-    validate_execution_preflight,
-)
+from moe_experiments.training.build import prepare_inference
 from moe_experiments.training.fingerprint import _git_output
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
@@ -98,32 +88,6 @@ class _TestSamples(Callback):
         dataloader_idx: int = 0,
     ) -> None:
         self.count += batch[0].shape[0]
-
-
-def _prepare_inference(
-    *, published: PublishedTraining, root: Path
-) -> tuple[ClassificationModule, CIFAR100DataModule]:
-    config = published.config
-    validate_execution_preflight(config=config)
-    seed_everything(seed=config.seed, workers=True)
-    module = build_classification_module(config=config)
-    checkpoint = torch.load(
-        f=published.best_checkpoint, map_location="cpu", weights_only=True
-    )
-    module.load_state_dict(state_dict=checkpoint["state_dict"], strict=True)
-    if module.soft_alpha is not None and (
-        not torch.isfinite(input=module.soft_alpha).item()
-        or module.soft_alpha.item() <= 0.0
-    ):
-        raise ValueError(
-            "Selected soft temperature must be finite and positive"
-        )
-    data_module = build_cifar100_data_module(
-        config=config, root=root.resolve(), split_path=None
-    )
-    data_module.prepare_data()
-    data_module.setup(stage="test")
-    return module, data_module
 
 
 def _tagged_attempts(*, client: MlflowClient, source: Run) -> list[Run]:
@@ -492,9 +456,7 @@ def evaluate(
                 finished.info.run_id,
             )
             return
-        module, data_module = _prepare_inference(
-            published=published, root=root
-        )
+        module, data_module = prepare_inference(published=published, root=root)
         attempt_id = _reserve(
             directory=directory,
             client=client,
@@ -640,9 +602,7 @@ def recover_evaluation(
             logger.info("Recovered evaluation run {} publication", run_id)
             return
         root, repository = retry_paths
-        module, data_module = _prepare_inference(
-            published=published, root=root
-        )
+        module, data_module = prepare_inference(published=published, root=root)
         if attempt.info.status == "RUNNING":
             client.set_terminated(run_id=run_id, status="FAILED")
         retry_id = _reserve(
