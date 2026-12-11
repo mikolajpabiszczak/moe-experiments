@@ -19,10 +19,7 @@ from moe_experiments.tracking import (
     LocalStore,
     failure_guard,
 )
-from moe_experiments.training._artifact_files import (
-    identify_file,
-    measure_file,
-)
+from moe_experiments.tracking.artifacts import measure_file
 from moe_experiments.training._durable_files import sync_directory, sync_file
 from moe_experiments.training._routing_trace import (
     PENDING_TRACE_FILENAME,
@@ -119,8 +116,8 @@ def _trace_metadata(
 
 
 def _file_identity(*, path: Path) -> ArtifactIdentity:
-    measured = identify_file(path=path)
-    return ArtifactIdentity(sha256=measured.sha256, bytes=measured.bytes)
+    digest, size = measure_file(path=path)
+    return ArtifactIdentity(sha256=digest, bytes=size)
 
 
 def _evidence_tags(*, evidence: ArtifactIdentity) -> dict[str, str]:
@@ -143,9 +140,6 @@ def _read_published(
         sha256=tags.get("trace_sha256", ""),
         bytes=int(tags.get("trace_bytes", -1)),
     )
-    publisher.verify(
-        run_id=attempt.info.run_id, expected={_ARTIFACT: evidence}
-    )
     destination = Path(tempfile.mkdtemp(dir=temporary, prefix="routing-read-"))
     path = Path(
         publisher.store.client.download_artifacts(
@@ -154,6 +148,10 @@ def _read_published(
             dst_path=str(object=destination),
         )
     )
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Published routing trace is not a regular file")
+    if _file_identity(path=path) != evidence:
+        raise ValueError("Published routing trace evidence does not match")
     validate_trace(path=path, metadata=metadata, layout=layout)
     return evidence
 
