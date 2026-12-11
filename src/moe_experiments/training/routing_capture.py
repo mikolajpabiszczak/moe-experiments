@@ -3,27 +3,23 @@
 import hashlib
 import json
 import os
-import shutil
 import tempfile
-from itertools import pairwise
 from pathlib import Path
-from typing import Annotated
 
 import torch
-import typer
 from loguru import logger
-from mlflow.entities import Run, RunTag, ViewType
-from mlflow.tracking.client import MlflowClient
+from mlflow.entities import Run, ViewType
 from torchvision.datasets import CIFAR100
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.models.vit import ViT
-from moe_experiments.training._artifact_files import (
+from moe_experiments.tracking import (
     ArtifactIdentity,
-    identify_file,
-    measure_file,
-    read_artifact,
+    ArtifactPublisher,
+    LocalStore,
+    failure_guard,
 )
+from moe_experiments.tracking.artifacts import measure_file
 from moe_experiments.training._durable_files import sync_directory, sync_file
 from moe_experiments.training._routing_trace import (
     PENDING_TRACE_FILENAME,
@@ -32,22 +28,14 @@ from moe_experiments.training._routing_trace import (
     TraceRecorder,
     validate_trace,
 )
-from moe_experiments.training._run_status import record_run_failure
+from moe_experiments.training.build import prepare_inference
 from moe_experiments.training.publication import (
     PublishedTraining,
     verify_published_training,
 )
-from moe_experiments.training.staged_evaluation import (
-    _TEST_SAMPLES,
-    _prepare_inference,
-)
-from moe_experiments.training.tracking import (
-    _isolated_local_run,
-    _local_store,
-    _staging_workspace,
-)
 
 _PROTOCOL: str = "routing-v1"
+_TEST_SAMPLES: int = 10000
 _ARTIFACT: str = f"routing/{TRACE_FILENAME}"
 _SOURCE_TAG: str = "capture_source_run_id"
 _IDENTITY_TAG: str = "capture_identity_sha256"
@@ -85,41 +73,31 @@ def _capture_identity(
 
 
 def _matching_attempts(
-    *, client: MlflowClient, source: Run, digest: str
+    *, store: LocalStore, source: Run, digest: str
 ) -> list[Run]:
-    attempts: list[Run] = []
-    token: str | None = None
-    while True:
-        page = client.search_runs(
-            experiment_ids=[source.info.experiment_id],
-            filter_string=(
-                f"tags.{_SOURCE_TAG} = '{source.info.run_id}' AND "
-                f"tags.{_IDENTITY_TAG} = '{digest}'"
-            ),
-            run_view_type=ViewType.ALL,
-            page_token=token,
-        )
-        attempts.extend(page)
-        token = page.token
-        if token is None:
-            break
-
-    attempts.sort(key=lambda run: int(run.data.tags["capture_attempt"]))
-    for number, attempt in enumerate(attempts, start=1):
+    attempts = store.search_runs(
+        experiment_ids=[source.info.experiment_id],
+        filter_string=(
+            f"tags.{_SOURCE_TAG} = '{source.info.run_id}' AND "
+            f"tags.{_IDENTITY_TAG} = '{digest}'"
+        ),
+        run_view_type=ViewType.ALL,
+    )
+    attempts = store.validate_attempt_chain(
+        attempts=attempts,
+        attempt_tag="capture_attempt",
+        previous_tag=_PREVIOUS_TAG,
+    )
+    for attempt in attempts:
         tags = attempt.data.tags
         if (
-            attempt.info.lifecycle_stage != "active"
-            or tags.get("mlflow.parentRunId") != source.info.run_id
+            tags.get("mlflow.parentRunId") != source.info.run_id
             or tags.get("capture_protocol") != _PROTOCOL
-            or tags.get("capture_attempt") != str(object=number)
         ):
             raise ValueError("Routing capture history requires inspection")
-    if attempts and _PREVIOUS_TAG in attempts[0].data.tags:
-        raise ValueError("First routing capture attempt has a predecessor")
-    for previous, attempt in pairwise(attempts):
+    for previous in attempts[:-1]:
         if (
-            attempt.data.tags.get(_PREVIOUS_TAG) != previous.info.run_id
-            or previous.info.status not in ("FAILED", "KILLED")
+            previous.info.status not in ("FAILED", "KILLED")
             or previous.data.tags.get("publication_state") != "pending"
         ):
             raise ValueError("Routing capture attempt history is inconsistent")
@@ -137,6 +115,11 @@ def _trace_metadata(
     }
 
 
+def _file_identity(*, path: Path) -> ArtifactIdentity:
+    digest, size = measure_file(path=path)
+    return ArtifactIdentity(sha256=digest, bytes=size)
+
+
 def _evidence_tags(*, evidence: ArtifactIdentity) -> dict[str, str]:
     return {
         "trace_sha256": evidence.sha256,
@@ -146,22 +129,28 @@ def _evidence_tags(*, evidence: ArtifactIdentity) -> dict[str, str]:
 
 def _read_published(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     attempt: Run,
     temporary: Path,
     metadata: dict[str, object],
     layout: TraceLayout,
 ) -> ArtifactIdentity:
-    path, evidence = read_artifact(
-        client=client,
-        run_id=attempt.info.run_id,
-        artifact=_ARTIFACT,
-        destination=Path(tempfile.mkdtemp(dir=temporary)),
+    tags = attempt.data.tags
+    evidence = ArtifactIdentity(
+        sha256=tags.get("trace_sha256", ""),
+        bytes=int(tags.get("trace_bytes", -1)),
     )
-    if any(
-        attempt.data.tags.get(key) != value
-        for key, value in _evidence_tags(evidence=evidence).items()
-    ):
+    destination = Path(tempfile.mkdtemp(dir=temporary, prefix="routing-read-"))
+    path = Path(
+        publisher.store.client.download_artifacts(
+            run_id=attempt.info.run_id,
+            path=_ARTIFACT,
+            dst_path=str(object=destination),
+        )
+    )
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Published routing trace is not a regular file")
+    if _file_identity(path=path) != evidence:
         raise ValueError("Published routing trace evidence does not match")
     validate_trace(path=path, metadata=metadata, layout=layout)
     return evidence
@@ -169,81 +158,41 @@ def _read_published(
 
 def _finish_publication(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     run_id: str,
-    workspace: Path,
     evidence: ArtifactIdentity,
 ) -> None:
-    tags = {
-        **_evidence_tags(evidence=evidence),
-        "publication_state": "verified",
-    }
-    client.set_tag(
+    publisher.commit(
         run_id=run_id,
-        key="publication_state",
-        value="verified",
-        synchronous=True,
+        evidence_tags=_evidence_tags(evidence=evidence),
+        run_kind="Routing capture",
     )
-    published = client.get_run(run_id=run_id)
-    if any(
-        published.data.tags.get(key) != value for key, value in tags.items()
-    ):
-        raise RuntimeError(
-            "Routing capture publication tags could not be verified"
-        )
-    client.set_terminated(run_id=run_id, status="FINISHED")
-    if client.get_run(run_id=run_id).info.status != "FINISHED":
-        raise RuntimeError("Routing capture run status could not be verified")
-    _remove_workspace(workspace=workspace)
-
-
-def _remove_workspace(*, workspace: Path) -> None:
-    if workspace.exists():
-        shutil.rmtree(path=workspace)
-        sync_directory(path=workspace.parent)
 
 
 def _publish_staged(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     run_id: str,
     workspace: Path,
-    temporary: Path,
     evidence: ArtifactIdentity,
 ) -> None:
     # Pin the complete bundle before uploading so the published bytes are
     # recoverable even if staging is lost after the upload.
-    client.log_batch(
-        run_id=run_id,
-        tags=[
-            RunTag(key=key, value=value)
-            for key, value in _evidence_tags(evidence=evidence).items()
-        ],
-        synchronous=True,
-    )
-    client.log_artifact(
-        run_id=run_id,
-        local_path=str(object=workspace / TRACE_FILENAME),
-        artifact_path="routing",
-    )
-    _, readback = read_artifact(
-        client=client,
-        run_id=run_id,
-        artifact=_ARTIFACT,
-        destination=Path(tempfile.mkdtemp(dir=temporary)),
-    )
-    if readback != evidence:
-        raise ValueError(
-            "Published routing trace failed readback verification"
+    for key, value in _evidence_tags(evidence=evidence).items():
+        publisher.store.client.set_tag(
+            run_id=run_id, key=key, value=value, synchronous=True
         )
-    _finish_publication(
-        client=client, run_id=run_id, workspace=workspace, evidence=evidence
+    identities = publisher.publish(
+        run_id=run_id, files={_ARTIFACT: workspace / TRACE_FILENAME}
     )
+    if identities[_ARTIFACT] != evidence:
+        raise ValueError("Published routing trace identity changed")
+    _finish_publication(publisher=publisher, run_id=run_id, evidence=evidence)
 
 
 def _recover_publication(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     attempt: Run,
     workspace: Path,
     temporary: Path,
@@ -259,7 +208,7 @@ def _recover_publication(
         if not staged.exists():
             continue
         try:
-            evidence = identify_file(path=staged)
+            evidence = _file_identity(path=staged)
             validate_trace(path=staged, metadata=metadata, layout=layout)
             if any(
                 attempt.data.tags.get(key, value) != value
@@ -283,21 +232,22 @@ def _recover_publication(
             os.replace(src=staged, dst=workspace / TRACE_FILENAME)
             sync_directory(path=workspace)
         _publish_staged(
-            client=client,
+            publisher=publisher,
             run_id=run_id,
             workspace=workspace,
-            temporary=temporary,
             evidence=evidence,
         )
         return True
 
     if any(
         file.path == _ARTIFACT
-        for file in client.list_artifacts(run_id=run_id, path="routing")
+        for file in publisher.store.client.list_artifacts(
+            run_id=run_id, path="routing"
+        )
     ):
         try:
             evidence = _read_published(
-                client=client,
+                publisher=publisher,
                 attempt=attempt,
                 temporary=temporary,
                 metadata=metadata,
@@ -313,10 +263,7 @@ def _recover_publication(
                     "A complete published trace exists; omit --retry-inference"
                 )
             _finish_publication(
-                client=client,
-                run_id=run_id,
-                workspace=workspace,
-                evidence=evidence,
+                publisher=publisher, run_id=run_id, evidence=evidence
             )
             return True
     return False
@@ -370,11 +317,9 @@ def _stage_inference(
 
 def _new_capture(
     *,
-    client: MlflowClient,
+    store: LocalStore,
+    publisher: ArtifactPublisher,
     source: Run,
-    directory: Path,
-    artifact_root: Path,
-    temporary: Path,
     root: Path,
     published: PublishedTraining,
     identity: CaptureIdentity,
@@ -383,7 +328,7 @@ def _new_capture(
     previous: Run | None,
 ) -> str:
     # Preflight the device, data and checkpoint before creating an attempt.
-    module, data = _prepare_inference(published=published, root=root)
+    module, data = prepare_inference(published=published, root=root)
     number = 1
     tags = {
         "mlflow.parentRunId": source.info.run_id,
@@ -397,7 +342,7 @@ def _new_capture(
     if previous is not None:
         previous_id = previous.info.run_id
         if previous.info.status == "RUNNING":
-            client.set_terminated(run_id=previous_id, status="FAILED")
+            store.client.set_terminated(run_id=previous_id, status="FAILED")
         number = int(previous.data.tags["capture_attempt"]) + 1
         tags[_PREVIOUS_TAG] = previous_id
         logger.info(
@@ -406,19 +351,15 @@ def _new_capture(
             previous_id,
         )
     tags["capture_attempt"] = str(object=number)
-    attempt = client.create_run(
+    attempt = store.client.create_run(
         experiment_id=source.info.experiment_id,
         run_name=f"{published.config.name}-routing",
         tags=tags,
     )
     run_id = attempt.info.run_id
-    try:
-        _isolated_local_run(
-            client=client, artifact_root=artifact_root, run_id=run_id
-        )
-        workspace = _staging_workspace(directory=directory, run_id=run_id)
-        workspace.mkdir(parents=True)
-        sync_directory(path=workspace.parent)
+    with failure_guard(client=store.client, run_id=run_id):
+        store.isolated_run(run_id=run_id)
+        workspace = store.create_workspace(run_id=run_id)
         staged = workspace / TRACE_FILENAME
         metadata = _trace_metadata(attempt=attempt, identity=identity)
         _stage_inference(
@@ -432,28 +373,19 @@ def _new_capture(
         )
         validate_trace(path=staged, metadata=metadata, layout=layout)
         _publish_staged(
-            client=client,
+            publisher=publisher,
             run_id=run_id,
             workspace=workspace,
-            temporary=temporary,
-            evidence=identify_file(path=staged),
+            evidence=_file_identity(path=staged),
         )
-    except BaseException as error:
-        record_run_failure(
-            client=client,
-            run_id=run_id,
-            interrupted=isinstance(error, KeyboardInterrupt),
-        )
-        raise
     return run_id
 
 
 def _reuse_or_recover(
     *,
-    client: MlflowClient,
+    store: LocalStore,
+    publisher: ArtifactPublisher,
     attempt: Run,
-    directory: Path,
-    artifact_root: Path,
     temporary: Path,
     identity: CaptureIdentity,
     layout: TraceLayout,
@@ -461,9 +393,7 @@ def _reuse_or_recover(
     retry_inference: bool,
 ) -> bool:
     run_id = attempt.info.run_id
-    _isolated_local_run(
-        client=client, artifact_root=artifact_root, run_id=run_id
-    )
+    store.isolated_run(run_id=run_id)
     metadata = _trace_metadata(attempt=attempt, identity=identity)
     state = attempt.data.tags.get("publication_state")
     if attempt.info.status == "FINISHED":
@@ -472,7 +402,7 @@ def _reuse_or_recover(
                 f"Finished routing capture {run_id} lacks verification"
             )
         _read_published(
-            client=client,
+            publisher=publisher,
             attempt=attempt,
             temporary=temporary,
             metadata=metadata,
@@ -481,8 +411,7 @@ def _reuse_or_recover(
         if retry_inference:
             raise ValueError("A verified routing capture cannot be retried")
         if confirm_not_running:
-            workspace = _staging_workspace(directory=directory, run_id=run_id)
-            _remove_workspace(workspace=workspace)
+            store.remove_workspace(run_id=run_id)
         return True
     if not confirm_not_running:
         raise ValueError(
@@ -496,10 +425,10 @@ def _reuse_or_recover(
     ) or state not in ("pending", "verified"):
         raise ValueError(f"Routing capture {run_id} has invalid attempt state")
 
-    workspace = _staging_workspace(directory=directory, run_id=run_id)
-    try:
+    workspace = store.workspace(run_id=run_id)
+    with failure_guard(client=store.client, run_id=run_id):
         if _recover_publication(
-            client=client,
+            publisher=publisher,
             attempt=attempt,
             workspace=workspace,
             temporary=temporary,
@@ -508,13 +437,6 @@ def _reuse_or_recover(
             retry_inference=retry_inference,
         ):
             return True
-    except BaseException as error:
-        record_run_failure(
-            client=client,
-            run_id=run_id,
-            interrupted=isinstance(error, KeyboardInterrupt),
-        )
-        raise
     if state == "verified":
         raise ValueError(
             f"Verified routing capture {run_id} requires inspection"
@@ -529,19 +451,11 @@ def _reuse_or_recover(
 
 def capture_routing(
     *,
-    tracking_directory: Annotated[
-        Path, typer.Option("--tracking-dir", help="Local tracking directory.")
-    ],
-    run_id: Annotated[
-        str, typer.Option("--run-id", help="Successful staged training run.")
-    ],
-    root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
-    confirm_not_running: Annotated[
-        bool, typer.Option(help="Confirm the previous attempt is inactive.")
-    ] = False,
-    retry_inference: Annotated[
-        bool, typer.Option(help="Explicitly repeat an incomplete capture.")
-    ] = False,
+    tracking_directory: Path,
+    run_id: str,
+    root: Path,
+    confirm_not_running: bool = False,
+    retry_inference: bool = False,
 ) -> None:
     """Capture routing from a training run's Best checkpoint.
 
@@ -560,15 +474,14 @@ def capture_routing(
     """
     if retry_inference and not confirm_not_running:
         raise ValueError("--retry-inference requires --confirm-not-running")
-    directory, client, artifact_root = _local_store(
-        tracking_directory=tracking_directory
-    )
+    store = LocalStore(directory=tracking_directory)
+    publisher = ArtifactPublisher(store=store)
     with tempfile.TemporaryDirectory(
-        dir=directory, prefix=".routing-"
+        dir=store.directory, prefix=".routing-"
     ) as name:
         temporary = Path(name)
         published = verify_published_training(
-            tracking_directory=directory,
+            tracking_directory=store.directory,
             run_id=run_id,
             destination=temporary,
         )
@@ -584,7 +497,7 @@ def capture_routing(
             num_experts=moe.num_experts,
             num_classes=config.num_classes,
         )
-        source = client.get_run(run_id=run_id)
+        source = store.client.get_run(run_id=run_id)
         identity = _capture_identity(published=published, root=root)
         digest = hashlib.sha256(
             json.dumps(
@@ -592,16 +505,15 @@ def capture_routing(
             ).encode()
         ).hexdigest()
         attempts = _matching_attempts(
-            client=client, source=source, digest=digest
+            store=store, source=source, digest=digest
         )
         previous = attempts[-1] if attempts else None
         if previous is None and confirm_not_running:
             raise ValueError("No matching routing capture attempt to recover")
         if previous is not None and _reuse_or_recover(
-            client=client,
+            store=store,
+            publisher=publisher,
             attempt=previous,
-            directory=directory,
-            artifact_root=artifact_root,
             temporary=temporary,
             identity=identity,
             layout=layout,
@@ -611,11 +523,9 @@ def capture_routing(
             capture_id = previous.info.run_id
         else:
             capture_id = _new_capture(
-                client=client,
+                store=store,
+                publisher=publisher,
                 source=source,
-                directory=directory,
-                artifact_root=artifact_root,
-                temporary=temporary,
                 root=root,
                 published=published,
                 identity=identity,

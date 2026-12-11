@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -253,3 +254,35 @@ def test_capture_requires_confirmed_explicit_retry_after_partial_inference(
     assert latest.info.status == "FINISHED"
     assert latest.data.tags["previous_capture_run_id"] == prior.info.run_id
     assert not source.attempts()
+
+
+def test_capture_retries_after_corrupted_published_artifact_without_staging(
+    source: Source,
+    device: torch.device,
+) -> None:
+    # Regression: a corrupted published trace raised RuntimeError during
+    # recovery and blocked --confirm-not-running --retry-inference.
+    command = capture_arguments(source=source)
+    stage_blocked_capture(source=source, device=device)
+    (previous,) = captures(source=source)
+    previous_id = previous.info.run_id
+    assert previous.info.status == "FAILED"
+
+    shutil.rmtree(path=source.staging(previous_id))
+    routing_dir = (
+        artifact_directory(client=source.client, run_id=previous_id)
+        / "routing"
+    )
+    routing_dir.mkdir(parents=True, exist_ok=True)
+    (routing_dir / "trace.pt").write_bytes(data=b"corrupted capture")
+
+    confirmed = [*command, "--confirm-not-running"]
+    without_retry = run_cli(arguments=confirmed, device=device)
+    assert isinstance(without_retry.exception, ValueError)
+
+    succeed(arguments=[*confirmed, "--retry-inference"], device=device)
+    prior, latest = captures(source=source)
+    assert prior.info.run_id == previous_id
+    assert prior.info.status == "FAILED"
+    assert latest.info.status == "FINISHED"
+    assert latest.data.tags["previous_capture_run_id"] == previous_id
