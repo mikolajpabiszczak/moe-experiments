@@ -497,16 +497,24 @@ def _reuse_or_recover(
         raise ValueError(f"Routing capture {run_id} has invalid attempt state")
 
     workspace = _staging_workspace(directory=directory, run_id=run_id)
-    if _recover_publication(
-        client=client,
-        attempt=attempt,
-        workspace=workspace,
-        temporary=temporary,
-        metadata=metadata,
-        layout=layout,
-        retry_inference=retry_inference,
-    ):
-        return True
+    try:
+        if _recover_publication(
+            client=client,
+            attempt=attempt,
+            workspace=workspace,
+            temporary=temporary,
+            metadata=metadata,
+            layout=layout,
+            retry_inference=retry_inference,
+        ):
+            return True
+    except BaseException as error:
+        record_run_failure(
+            client=client,
+            run_id=run_id,
+            interrupted=isinstance(error, KeyboardInterrupt),
+        )
+        raise
     if state == "verified":
         raise ValueError(
             f"Verified routing capture {run_id} requires inspection"
