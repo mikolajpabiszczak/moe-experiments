@@ -8,7 +8,7 @@ from torch import Tensor, nn
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.embedding import ViTEmbedding
 from moe_experiments.models.ffn import DenseFFN
-from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.ffn import MoEFFN, RoutingTrace
 from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
 
@@ -275,6 +275,26 @@ class ViT(nn.Module):
         logits, _, _ = self._forward(x=x, with_metrics=False)
         return logits
 
+    def forward_with_routing_trace(
+        self, x: Float[Tensor, "B C IH IW"]
+    ) -> tuple[Float[Tensor, "B N"], dict[int, RoutingTrace]]:
+        """Return logits and same-forward routing from each discrete block.
+
+        Args:
+            x: Images shaped (B, C, IH, IW), matching the configured input.
+
+        Returns:
+            Logits shaped (B, N) and traces keyed by zero-based block index.
+
+        Raises:
+            ValueError: If x is incompatible with the model or the model
+                does not use discrete MoE blocks.
+            RuntimeError: If PyTorch rejects routing dtypes or devices.
+        """
+        traces: dict[int, RoutingTrace] = {}
+        logits, _, _ = self._forward(x=x, with_metrics=False, traces=traces)
+        return logits, traces
+
     def forward_with_metrics(
         self, x: Float[Tensor, "B C IH IW"]
     ) -> tuple[
@@ -305,6 +325,7 @@ class ViT(nn.Module):
         *,
         x: Float[Tensor, "B C IH IW"],
         with_metrics: bool,
+        traces: dict[int, RoutingTrace] | None = None,
     ) -> tuple[
         Float[Tensor, "B N"],
         Float[Tensor, ""] | None,
@@ -316,6 +337,12 @@ class ViT(nn.Module):
         layer_losses: list[Tensor] = []
         layer_metrics: dict[int, RoutingMetrics] = {}
         for index, block in enumerate(self.blocks):
+            if traces is not None:
+                assert isinstance(block, TransformerBlock)
+                tokens, traces[index] = block._forward_with_routing_trace(
+                    x=tokens
+                )
+                continue
             tokens, auxiliary, metrics = self._forward_block(
                 block=block,
                 x=tokens,

@@ -3996,3 +3996,29 @@ for recipe provenance and baseline-count wording only.
   the publication verification error and left staging intact.
 - **Consequence:** Keep the positive-size constraint for expected identities,
   not for measuring the bytes being compared against them.
+
+### 2026-12-09 · Experiment · Reuse routing captures across offline views
+- **Context:** S13.1, [class-conditioned routing analysis](docs/experiment_spec.md#future-class-conditioned-routing-analysis).
+- **Observation:** Routing analysis is a separate pass over the official test
+  set. Its trace keeps each token's ordered requests and actual dispatch
+  decisions together so the same capture can answer questions about usage,
+  patch ranks and top-2 pairs.
+- **Evidence / reasoning:** Capacity is shared over a batch and across router
+  choice ranks. Rebatching can change which requests run; per-expert totals
+  alone cannot show whether two requests came from the same patch or which
+  rank survived.
+- **Consequence:** Match official evaluation's batches and reuse the verified
+  trace for different offline views. Report capture and evaluation as separate
+  test-set passes when both are run.
+
+### 2026-12-09 · Implementation · Packed choices preserve raw gate weights
+- **Context:** S13.2, [routing capture](docs/experiment_spec.md#routing-capture).
+- **Observation:** Each token's parallel expert IDs, retained flags and raw
+  gate weights share a slice specified by two offsets. Gate weights for
+  dropped choices are preserved as well as weights for executed choices.
+- **Evidence / reasoning:** Choice positions preserve the first versus second
+  distinction without promoting a surviving choice. Raw gates cannot be
+  reconstructed from IDs. Offsets permit variable choice counts in a future
+  format-compatible capture and use only the existing PyTorch stack.
+- **Consequence:** Counts, ranks and pairs can use the same trace; a later
+  weighted view can use the saved probabilities without another test pass.

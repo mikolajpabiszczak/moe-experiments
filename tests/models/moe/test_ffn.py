@@ -674,6 +674,62 @@ def test_top2_pooled_capacity_partial_and_fully_dropped_tokens(
     assert auxiliary_gradient[:, 3].abs().sum() > 0
 
 
+def test_routing_trace_records_requests_raw_gates_and_actual_retention(
+    device: torch.device,
+) -> None:
+    torch.manual_seed(seed=0)
+    layer = MoEFFN(
+        d_model=3,
+        num_experts=3,
+        expert_hidden_dim=4,
+        dropout=0.0,
+        capacity_factor=0.5,
+        top_k=2,
+    ).to(device=device)
+    probabilities = torch.tensor(
+        data=[[0.6, 0.3, 0.1], [0.5, 0.1, 0.4], [0.1, 0.7, 0.2]],
+        device=device,
+    )
+    with torch.no_grad():
+        layer.router.proj.weight.copy_(other=probabilities.log().T)
+        layer.router.proj.bias.zero_()
+    tokens = torch.eye(n=3, device=device).unsqueeze(dim=0)
+    ordinary = layer(x=tokens)
+    router_calls: list[object] = []
+
+    def observe(
+        module: torch.nn.Module, inputs: tuple[object, ...], output: object
+    ) -> None:
+        router_calls.append(output)
+
+    handle = layer.router.register_forward_hook(hook=observe)
+    try:
+        output, trace = layer.forward_with_routing_trace(x=tokens)
+    finally:
+        handle.remove()
+
+    assert len(router_calls) == 1
+    torch.testing.assert_close(actual=output, expected=ordinary)
+    torch.testing.assert_close(
+        actual=trace.expert_ids,
+        expected=torch.tensor(data=[[[0, 1], [0, 2], [1, 2]]], device=device),
+    )
+    # Capacity is one. Token 1 loses expert 0 but keeps its second choice.
+    torch.testing.assert_close(
+        actual=trace.retained,
+        expected=torch.tensor(
+            data=[[[True, False], [False, True], [True, False]]], device=device
+        ),
+    )
+    torch.testing.assert_close(
+        actual=trace.gate_weights,
+        expected=torch.tensor(
+            data=[[[0.6, 0.3], [0.5, 0.4], [0.7, 0.2]]], device=device
+        ),
+    )
+    assert not trace.gate_weights.requires_grad
+
+
 @pytest.mark.parametrize(argnames="top_k", argvalues=[2, 4])
 def test_topk_identical_experts_follow_raw_gate_formula(
     device: torch.device, top_k: int

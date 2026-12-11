@@ -5,7 +5,7 @@ from torch import Tensor, nn
 
 from moe_experiments.metrics.routing import RoutingMetrics, SoftRoutingMetrics
 from moe_experiments.models.attention import MultiHeadSelfAttention
-from moe_experiments.models.moe.ffn import MoEFFN
+from moe_experiments.models.moe.ffn import MoEFFN, RoutingTrace
 
 
 class TransformerBlock(nn.Module):
@@ -106,6 +106,17 @@ class TransformerBlock(nn.Module):
             )
             return x + transformed, auxiliary, metrics
         return x + self.ffn(x=normalized), None, None
+
+    def _forward_with_routing_trace(
+        self, *, x: Float[Tensor, "B L D"]
+    ) -> tuple[Float[Tensor, "B L D"], RoutingTrace]:
+        if x.shape[-1] != self.d_model or not isinstance(self.ffn, MoEFFN):
+            raise ValueError("Routing traces require matching MoE tokens")
+        x = self._attention_residual(x=x)
+        transformed, trace = self.ffn.forward_with_routing_trace(
+            x=self.norm2(input=x)
+        )
+        return x + transformed, trace
 
     def forward_with_soft_routing(
         self,

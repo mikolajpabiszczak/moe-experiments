@@ -882,7 +882,7 @@ approve their code, interfaces, tests or execution.
 These steps schedule future work; they do not change the current test protocol.
 Approve the capture contract before implementing or running it.
 
-- [ ] **S13.1** Define the routing analysis contract (documentation only).
+- [x] **S13.1** Define the [routing analysis contract](experiment_spec.md#future-class-conditioned-routing-analysis) (documentation only).
   - **Primary question — class specialization:** On the official CIFAR-100
     test set, do images of the same true class favor certain experts more
     than expected from overall usage in the same model and layer?
@@ -909,12 +909,14 @@ Approve the capture contract before implementing or running it.
     once-only and leave its results, reservation, and recovery unchanged.
     If both stages run, report two test-set passes with different purposes.
     Do not tune or select checkpoints using test routing results.
-  - Recommend reusing a verified trace for the same checkpoint and capture
-    settings. Changing class selection, rank, or plot format does not require
-    another pass. Open: when to allow another capture after a failed or
-    incomplete one, and which routing modes to support. Start with discrete
-    top-k (including top-1 and top-2) and defer SoftMoE.
-- [ ] **S13.2** Capture routing traces (depends on S13.1).
+  - Approved: every valid discrete top-k, with pair analysis specific to top-2;
+    SoftMoE remains deferred. Reuse verified matching traces across offline
+    selections. A new inference pass after an incomplete attempt requires an
+    explicit owner request and confirmation that the attempt is inactive, and
+    is allowed only if no verifiable complete trace survives.
+  - Verified: contract and cross-link checks, whitespace checks and applicable
+    documentation hooks passed. Review approved.
+- [x] **S13.2** Capture routing traces (depends on S13.1).
   - Add a standalone `capture-routing` CLI and `capture:routing` Task that
     take a training run ID and report the MLflow capture run ID for offline
     analysis. Reuse Best-checkpoint verification and test-data setup, not
@@ -932,15 +934,19 @@ Approve the capture contract before implementing or running it.
     inference settings. Mark the capture complete only after the full trace
     is published and verified; offline analysis must reject incomplete
     captures. Detect and reuse a verified matching capture under S13.1.
-  - Open: artifact format, failed publication handling, and whether to save
-    gate weights. Decide on weights before the first capture: counts, ranks,
-    and pairs do not require them, but expert IDs cannot recover them later.
+  - Implemented the [versioned tensor bundle](experiment_spec.md#routing-capture)
+    with raw gate weights for every requested choice, including drops.
+    Confirmed recovery publishes a surviving complete trace; explicit retry
+    is available only before verified publication and without a surviving
+    verifiable trace.
   - Keep SoftMoE deferred, but do not require a fixed number of choices per
     token in the trace contract. A later SoftMoE capture can reuse the shared
     dispatcher with the Best checkpoint's saved temperature and, if enabled,
     learned per-layer budgets. The usage and rank views can reuse variable
     assignment counts with explicit token or assignment denominators. Keep
     pair analysis discrete top-2 until SoftMoE pair counting is defined.
+  - Verified on synthetic CPU and selected MPS tests, with additional local
+    MLflow recovery checks. Independent review resolved; Review approved.
 - [ ] **S13.3** Summarize routing traces offline (depends on S13.2).
   - Use one full expert-count vector per image and layer for the selected
     view: CLS or patches, first or all choices, requested or executed
@@ -963,8 +969,8 @@ Approve the capture contract before implementing or running it.
     totals. Compare class pair frequencies with overall frequencies in the
     same model, layer, and counting view. In the executed view count a pair
     only if both assignments ran; a surviving single is not a pair.
-  - Open: precise tie handling, default denominators, and optional gate
-    weighting if S13.2 captures weights.
+  - Open: precise tie handling, default denominators, and optional weighting
+    using the gate weights saved in S13.2.
 - [ ] **S13.4** Visualize and document routing (depends on S13.3).
   - Add an offline `analyze-routing` CLI and `analyze:routing` Task that take
     a capture run ID and an explicit output directory. Depend on neither

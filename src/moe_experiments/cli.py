@@ -6,6 +6,7 @@ from moe_experiments.data.download import download_dataset, verify_dataset
 from moe_experiments.data.split import write_split
 from moe_experiments.training.entrypoint import train
 from moe_experiments.training.publication import recover_publish
+from moe_experiments.training.routing_capture import capture_routing
 from moe_experiments.training.staged_evaluation import (
     evaluate,
     recover_evaluation,
@@ -33,3 +34,4 @@ recover_app.command(name="evaluation")(recover_evaluation)
 app.add_typer(typer_instance=recover_app, name="recover")
 app.command(name="train")(train)
 app.command(name="evaluate")(evaluate)
+app.command(name="capture-routing")(capture_routing)
