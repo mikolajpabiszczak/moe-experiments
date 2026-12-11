@@ -1,6 +1,7 @@
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 _ROOT: Path = Path(__file__).resolve().parents[2]
@@ -46,21 +47,48 @@ def test_train_uses_tracking_directory_without_local_checkpoint(
     assert not tracking_directory.exists()
 
 
-def test_train_new_attempt_is_explicit_and_needs_no_output_path(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    argnames=("assignment", "has_new_attempt"),
+    argvalues=[
+        (None, False),
+        ("NEW_ATTEMPT=", False),
+        ("NEW_ATTEMPT=false", False),
+        ("NEW_ATTEMPT=true", True),
+    ],
+    ids=["unset", "empty", "false", "true"],
+)
+def test_train_new_attempt_accepts_only_boolean_values(
+    tmp_path: Path, assignment: str | None, has_new_attempt: bool
+) -> None:
+    config = tmp_path / "recipe.yaml"
+    config.write_text(data="name: smoke\nseed: 7\n", encoding="utf-8")
+    arguments = ["--dry", "train", f"CONFIG={config}"]
+    if assignment is not None:
+        arguments.append(assignment)
+    result = run_task(arguments=arguments, directory=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    output = result.stdout + result.stderr
+    assert ("--new-attempt" in output) is has_new_attempt
+    assert "--checkpoint" not in output
+    assert f'--tracking-dir "{_ROOT / "mlflow"}"' in output
+
+
+@pytest.mark.parametrize("value", argvalues=["1", "True", "typo"])
+def test_train_new_attempt_rejects_invalid_values(
+    tmp_path: Path, value: str
 ) -> None:
     config = tmp_path / "recipe.yaml"
     config.write_text(data="name: smoke\nseed: 7\n", encoding="utf-8")
     result = run_task(
-        arguments=["--dry", "train", f"CONFIG={config}", "NEW_ATTEMPT=true"],
+        arguments=["train", f"CONFIG={config}", f"NEW_ATTEMPT={value}"],
         directory=tmp_path,
     )
 
-    assert result.returncode == 0, result.stderr
-    output = result.stdout + result.stderr
-    assert "--new-attempt" in output
-    assert "--checkpoint" not in output
-    assert f'--tracking-dir "{_ROOT / "mlflow"}"' in output
+    assert result.returncode != 0
+    assert "NEW_ATTEMPT must be empty, true, or false" in result.stderr
+    assert "missing or corrupt" not in result.stderr
+    assert not list(tmp_path.glob("tracking*"))
 
 
 def test_train_task_delegates_freshness_to_mlflow_and_keeps_data_dependencies(
