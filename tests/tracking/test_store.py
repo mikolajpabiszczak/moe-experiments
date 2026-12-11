@@ -46,7 +46,7 @@ def test_paginated_search_returns_all_matching_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store, experiment_id, _ = make_store(tmp_path=tmp_path)
-    for index in range(4):
+    for index in range(6):
         store.client.create_run(
             experiment_id=experiment_id, tags={"search_group": str(index % 2)}
         )
@@ -84,7 +84,7 @@ def test_paginated_search_returns_all_matching_runs(
         run_view_type=ViewType.ALL,
     )
 
-    assert len(matches) == 2
+    assert len(matches) == 3
     assert all(run.data.tags["search_group"] == "1" for run in matches)
     assert any(token is not None for token in tokens)
 
@@ -134,7 +134,7 @@ def test_validate_attempt_chain_uses_caller_tag_names(tmp_path: Path) -> None:
     store.client.set_tag(
         run_id=broken.info.run_id, key="prior_try_id", value=run_ids[0]
     )
-    with pytest.raises(ValueError, match="attempt chain"):
+    with pytest.raises(ValueError, match="predecessor"):
         store.validate_attempt_chain(
             attempts=[
                 store.client.get_run(run_id=run_id) for run_id in run_ids
@@ -166,5 +166,9 @@ def test_failure_guard_records_failure_without_masking_error(
     assert store.client.get_run(run_id=run_ids[1]).info.status == "KILLED"
 
     store.client.set_terminated(run_id=run_ids[2], status="FINISHED")
-    with failure_guard(client=store.client, run_id=run_ids[2]):
+    with (
+        pytest.raises(OSError, match="late cleanup"),
+        failure_guard(client=store.client, run_id=run_ids[2]),
+    ):
         raise OSError("late cleanup")
+    assert store.client.get_run(run_id=run_ids[2]).info.status == "FINISHED"
