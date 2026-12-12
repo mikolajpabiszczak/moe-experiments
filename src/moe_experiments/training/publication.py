@@ -15,9 +15,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.tracking import (
-    ArtifactIdentity as TrackingArtifactIdentity,
-)
-from moe_experiments.tracking import (
     ArtifactPublisher,
     LocalStore,
     failure_guard,
@@ -448,12 +445,7 @@ def _publish_files(
         identities = publisher.publish(
             run_id=run_id,
             files={file.artifact: file.source for file in files},
-            expected={
-                file.artifact: TrackingArtifactIdentity(
-                    sha256=file.identity.sha256, bytes=file.identity.bytes
-                )
-                for file in files
-            },
+            expected={file.artifact: file.identity for file in files},
         )
         publisher.verify(run_id=run_id, expected=identities)
     except RuntimeError as error:
@@ -509,12 +501,7 @@ def _published_bundle(
     )
     paths = publisher.download_verified(
         run_id=run_id,
-        expected={
-            artifact: TrackingArtifactIdentity(
-                sha256=identity.sha256, bytes=identity.bytes
-            )
-            for artifact, identity in manifest.files.items()
-        },
+        expected=manifest.files,
         destination=destination,
     )
     payload = _read_object(path=paths[FINGERPRINT_ARTIFACT])
