@@ -128,6 +128,24 @@ def test_publish_rejects_noncanonical_artifact_paths(
         publisher.publish(run_id=run_id, files={artifact: source})
 
 
+def test_publish_rejects_source_changed_after_expected_identity(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+) -> None:
+    publisher, _, run_id, workspace = publisher_case
+    source = workspace / "payload.bin"
+    source.write_bytes(data=b"original")
+    expected = publisher.publish(run_id=run_id, files={source.name: source})
+    source.write_bytes(data=b"modified")
+
+    # Regression: a source can change after capture but before upload.
+    with pytest.raises(RuntimeError, match="changed during publication"):
+        publisher.publish(
+            run_id=run_id,
+            files={source.name: source},
+            expected=expected,
+        )
+
+
 def test_publish_rejects_source_filename_that_differs_from_artifact(
     publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
 ) -> None:
@@ -205,6 +223,48 @@ def test_verify_downloads_each_artifact_into_a_fresh_directory(
     assert verified == evidence
     assert len(destinations) == 2
     assert len(set(destinations)) == 2
+
+
+def test_download_verified_isolates_repeated_destination_calls(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+    tmp_path: Path,
+) -> None:
+    publisher, _, run_id, workspace = publisher_case
+    source = workspace / "payload.bin"
+    source.write_bytes(data=b"verified payload")
+    expected = publisher.publish(run_id=run_id, files={source.name: source})
+    destination = tmp_path / "downloads"
+    destination.mkdir()
+
+    first = publisher.download_verified(
+        run_id=run_id, expected=expected, destination=destination
+    )
+    second = publisher.download_verified(
+        run_id=run_id, expected=expected, destination=destination
+    )
+
+    assert first[source.name].read_bytes() == b"verified payload"
+    assert second[source.name].read_bytes() == b"verified payload"
+    assert first[source.name].parent != second[source.name].parent
+
+
+def test_download_verified_rejects_corrupt_bytes(
+    publisher_case: tuple[ArtifactPublisher, LocalStore, str, Path],
+    tmp_path: Path,
+) -> None:
+    publisher, store, run_id, workspace = publisher_case
+    source = workspace / "payload.bin"
+    source.write_bytes(data=b"expected payload")
+    expected = publisher.publish(run_id=run_id, files={source.name: source})
+    stored = store.artifact_root / run_id / "artifacts" / source.name
+    stored.write_bytes(data=b"corrupt bytes")
+    destination = tmp_path / "downloads"
+    destination.mkdir()
+
+    with pytest.raises(RuntimeError, match="readback verification"):
+        publisher.download_verified(
+            run_id=run_id, expected=expected, destination=destination
+        )
 
 
 def test_verify_rejects_corrupt_readback_before_commit(
