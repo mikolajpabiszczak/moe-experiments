@@ -1,13 +1,11 @@
 import hashlib
 import json
 import os
-import shutil
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
-from typing import Annotated, cast
+from pathlib import Path
+from typing import cast
 
-import typer
 from lightning.pytorch import Trainer
 from lightning.pytorch.trainer.states import TrainerFn, TrainerStatus
 from loguru import logger
@@ -16,12 +14,12 @@ from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field
 
 from moe_experiments.config.experiment import ExperimentConfig
-from moe_experiments.training._artifact_files import (
-    ArtifactIdentity,
-    identify_file,
-    measure_file,
-    read_artifact,
+from moe_experiments.tracking import (
+    ArtifactPublisher,
+    LocalStore,
+    failure_guard,
 )
+from moe_experiments.tracking.artifacts import ArtifactIdentity, measure_file
 from moe_experiments.training._checkpoint_evidence import (
     validate_completed_checkpoints,
 )
@@ -38,7 +36,6 @@ from moe_experiments.training._epoch_metrics import (
     accuracy_name,
     required_training_names,
 )
-from moe_experiments.training._publication_commit import commit_publication
 from moe_experiments.training._publication_manifest import (
     BEST_RECORD_ARTIFACT,
     COMPLETION_ARTIFACT,
@@ -49,7 +46,6 @@ from moe_experiments.training._publication_manifest import (
     PublicationManifest,
     parse_manifest_for_download,
 )
-from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     JsonValue,
@@ -59,7 +55,6 @@ from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
     _local_training_run,
-    _staging_workspace,
 )
 
 
@@ -194,7 +189,7 @@ def _validate_bundle(
 def _staged_bundle(
     *, directory: Path, run_id: str, require_completion: bool
 ) -> _Bundle:
-    workspace = _staging_workspace(directory=directory, run_id=run_id)
+    workspace = LocalStore(directory=directory).workspace(run_id=run_id)
     if not workspace.is_dir() or (workspace / "checkpoints").is_symlink():
         raise ValueError("Training staging workspace is missing or unsafe")
     fingerprint_file = _read_object(path=workspace / "fingerprint.json")
@@ -293,9 +288,9 @@ def record_training_completion(
         RuntimeError: If a checkpoint cannot be loaded.
         MlflowException: If the training run cannot be read.
     """
-    directory, _, run = _local_training_run(
-        tracking_directory=tracking_directory, run_id=run_id
-    )
+    store = LocalStore(directory=tracking_directory)
+    run = _local_training_run(store=store, run_id=run_id)
+    directory = store.directory
     if (
         run.info.status != "RUNNING"
         or run.data.tags.get("storage_protocol") != "staged-v1"
@@ -338,8 +333,7 @@ def record_training_completion(
             "Fit did not complete its configured epoch and update budget"
         )
     _write_completion(
-        path=_staging_workspace(directory=directory, run_id=run_id)
-        / "completion.json",
+        path=store.workspace(run_id=run_id) / "completion.json",
         completion=bundle.completion,
     )
 
@@ -381,50 +375,17 @@ def _validate_run_contents(
             raise ValueError("Validation metrics disagree with staged history")
 
 
-def _artifact_exists(
-    *, client: MlflowClient, run_id: str, artifact: str
-) -> bool:
-    path = PurePosixPath(artifact)
-    return any(
-        item.path == artifact and not item.is_dir
-        for item in client.list_artifacts(
-            run_id=run_id, path=str(object=path.parent)
-        )
-    )
-
-
-def _matches(
-    *,
-    client: MlflowClient,
-    run_id: str,
-    artifact: str,
-    identity: ArtifactIdentity,
-    destination: Path,
-) -> bool:
-    if not _artifact_exists(client=client, run_id=run_id, artifact=artifact):
-        return False
-    path = Path(
-        client.download_artifacts(
-            run_id=run_id, path=artifact, dst_path=str(object=destination)
-        )
-    )
-    # A truncated download is a mismatch, not an invalid expected identity.
-    digest, size = measure_file(path=path)
-    return digest == identity.sha256 and size == identity.bytes
-
-
 def _publish_files(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     run_id: str,
     bundle: _Bundle,
     run: Run,
     temporary: Path,
 ) -> None:
+    client = publisher.store.client
     sources = temporary / "sources"
-    downloads = temporary / "downloads"
     sources.mkdir()
-    downloads.mkdir()
     config_path = Path(
         client.download_artifacts(
             run_id=run_id, path=CONFIG_ARTIFACT, dst_path=str(object=sources)
@@ -438,18 +399,21 @@ def _publish_files(
     inputs.write_bytes(
         data=_canonical_json_bytes(payload=bundle.fingerprint.payload)
     )
-    files = [
-        _PublicationFile(
-            artifact=artifact,
-            source=source,
-            identity=identify_file(path=source),
+    source_files = {
+        **bundle.paths,
+        FINGERPRINT_ARTIFACT: inputs,
+        CONFIG_ARTIFACT: config_path,
+    }
+    files = []
+    for artifact, source in source_files.items():
+        digest, size = measure_file(path=source)
+        files.append(
+            _PublicationFile(
+                artifact=artifact,
+                source=source,
+                identity=ArtifactIdentity(sha256=digest, bytes=size),
+            )
         )
-        for artifact, source in {
-            **bundle.paths,
-            FINGERPRINT_ARTIFACT: inputs,
-            CONFIG_ARTIFACT: config_path,
-        }.items()
-    ]
     manifest = PublicationManifest(
         schema_version=1,
         run_id=run_id,
@@ -464,10 +428,11 @@ def _publish_files(
         data=manifest.encode(),
         encoding="utf-8",
     )
+    manifest_digest, manifest_size = measure_file(path=manifest_path)
     manifest_file = _PublicationFile(
         artifact=MANIFEST_ARTIFACT,
         source=manifest_path,
-        identity=identify_file(path=manifest_path),
+        identity=ArtifactIdentity(sha256=manifest_digest, bytes=manifest_size),
     )
     files.append(manifest_file)
     client.set_tag(
@@ -476,38 +441,28 @@ def _publish_files(
         value="publishing",
         synchronous=True,
     )
-    for file in files:
-        if not _matches(
-            client=client,
+    try:
+        identities = publisher.publish(
             run_id=run_id,
-            artifact=file.artifact,
-            identity=file.identity,
-            destination=downloads,
-        ):
-            client.log_artifact(
-                run_id=run_id,
-                local_path=str(object=file.source),
-                artifact_path=str(object=PurePosixPath(file.artifact).parent),
-            )
-    for file in files:
-        if not _matches(
-            client=client,
-            run_id=run_id,
-            artifact=file.artifact,
-            identity=file.identity,
-            destination=downloads,
-        ):
+            files={file.artifact: file.source for file in files},
+            expected={file.artifact: file.identity for file in files},
+        )
+        publisher.verify(run_id=run_id, expected=identities)
+    except RuntimeError as error:
+        if "Published artifact failed readback verification" in str(error):
             raise RuntimeError(
-                f"Published artifact failed verification: {file.artifact}"
-            )
-        if identify_file(path=file.source) != file.identity:
+                str(error).replace("readback verification", "verification")
+            ) from error
+        raise
+    for file in files:
+        digest, size = measure_file(path=file.source)
+        if digest != file.identity.sha256 or size != file.identity.bytes:
             raise RuntimeError(
                 f"Staged artifact changed during publication: {file.artifact}"
             )
-    commit_publication(
-        client=client,
+    publisher.commit(
         run_id=run_id,
-        expected_tags={
+        evidence_tags={
             "fingerprint": bundle.fingerprint.digest,
             "fingerprint_schema_version": "2",
             "publication_manifest_sha256": manifest_file.identity.sha256,
@@ -517,8 +472,9 @@ def _publish_files(
 
 
 def _published_bundle(
-    *, client: MlflowClient, run: Run, destination: Path
+    *, publisher: ArtifactPublisher, run: Run, destination: Path
 ) -> _Bundle:
+    client = publisher.store.client
     run_id = run.info.run_id
     tags = run.data.tags
     if (
@@ -526,30 +482,28 @@ def _published_bundle(
         or tags.get("fingerprint_schema_version") != "2"
     ):
         raise ValueError("Finished run lacks verified publication tags")
-    manifest_path, manifest_identity = read_artifact(
-        client=client,
-        run_id=run_id,
-        artifact=MANIFEST_ARTIFACT,
-        destination=destination,
+    manifest_directory = Path(tempfile.mkdtemp(dir=destination))
+    manifest_path = Path(
+        client.download_artifacts(
+            run_id=run_id,
+            path=MANIFEST_ARTIFACT,
+            dst_path=str(object=manifest_directory),
+        )
+    )
+    manifest_digest, manifest_size = measure_file(path=manifest_path)
+    manifest_identity = ArtifactIdentity(
+        sha256=manifest_digest, bytes=manifest_size
     )
     if tags.get("publication_manifest_sha256") != manifest_identity.sha256:
         raise ValueError("Published manifest digest does not match its tag")
     manifest = parse_manifest_for_download(
         data=_read_object(path=manifest_path), run_id=run_id
     )
-    paths: dict[str, Path] = {}
-    for artifact, identity in manifest.files.items():
-        path, downloaded_identity = read_artifact(
-            client=client,
-            run_id=run_id,
-            artifact=artifact,
-            destination=destination,
-        )
-        if downloaded_identity != identity:
-            raise ValueError(
-                f"Published artifact failed verification: {artifact}"
-            )
-        paths[artifact] = path
+    paths = publisher.download_verified(
+        run_id=run_id,
+        expected=manifest.files,
+        destination=destination,
+    )
     payload = _read_object(path=paths[FINGERPRINT_ARTIFACT])
     digest = tags.get("fingerprint")
     if not isinstance(digest, str):
@@ -589,8 +543,10 @@ def _published_bundle(
     return bundle
 
 
-def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
+def _publish(*, store: LocalStore, run: Run) -> None:
     run_id = run.info.run_id
+    client = store.client
+    publisher = ArtifactPublisher(store=store)
     if run.data.tags.get("storage_protocol") != "staged-v1":
         raise ValueError("Run does not use staged publication")
     if run.info.status not in {"RUNNING", "FAILED", "KILLED", "FINISHED"}:
@@ -599,39 +555,34 @@ def _publish(*, directory: Path, client: MlflowClient, run: Run) -> None:
         "publication_state"
     ) not in {"pending", "publishing", "verified"}:
         raise ValueError("Run lacks a valid publication state")
-    workspace = _staging_workspace(directory=directory, run_id=run_id)
-    try:
-        with tempfile.TemporaryDirectory(
-            dir=directory, prefix=".publication-"
-        ) as temporary_name:
-            temporary = Path(temporary_name)
-            if run.info.status == "FINISHED":
-                _published_bundle(
-                    client=client,
-                    run=run,
-                    destination=temporary,
-                )
-            else:
-                bundle = _staged_bundle(
-                    directory=directory, run_id=run_id, require_completion=True
-                )
-                _publish_files(
-                    client=client,
-                    run_id=run_id,
-                    bundle=bundle,
-                    run=run,
-                    temporary=temporary,
-                )
-        if workspace.exists():
-            shutil.rmtree(path=workspace)
-            sync_directory(path=workspace.parent)
-    except BaseException as error:
-        record_run_failure(
-            client=client,
-            run_id=run_id,
-            interrupted=isinstance(error, KeyboardInterrupt),
-        )
-        raise
+    with (
+        failure_guard(client=client, run_id=run_id),
+        tempfile.TemporaryDirectory(
+            dir=store.directory, prefix=".publication-"
+        ) as temporary_name,
+    ):
+        temporary = Path(temporary_name)
+        if run.info.status == "FINISHED":
+            _published_bundle(
+                publisher=publisher,
+                run=run,
+                destination=temporary,
+            )
+        else:
+            bundle = _staged_bundle(
+                directory=store.directory,
+                run_id=run_id,
+                require_completion=True,
+            )
+            _publish_files(
+                publisher=publisher,
+                run_id=run_id,
+                bundle=bundle,
+                run=run,
+                temporary=temporary,
+            )
+        if run.info.status == "FINISHED":
+            store.remove_workspace(run_id=run_id)
 
 
 @dataclass(frozen=True)
@@ -682,15 +633,18 @@ def verify_published_training(
         RuntimeError: If a checkpoint cannot be loaded.
         MlflowException: If a tracking or artifact operation fails.
     """
-    _, client, run = _local_training_run(
-        tracking_directory=tracking_directory, run_id=run_id
-    )
+    store = LocalStore(directory=tracking_directory)
+    run = _local_training_run(store=store, run_id=run_id)
     if (
         run.info.status != "FINISHED"
         or run.data.tags.get("storage_protocol") != "staged-v1"
     ):
         raise ValueError("Source must be a FINISHED staged-v1 training run")
-    bundle = _published_bundle(client=client, run=run, destination=destination)
+    bundle = _published_bundle(
+        publisher=ArtifactPublisher(store=store),
+        run=run,
+        destination=destination,
+    )
     config = ExperimentConfig.model_validate_json(
         json_data=bundle.paths[CONFIG_ARTIFACT].read_text(encoding="utf-8")
     )
@@ -719,27 +673,13 @@ def publish_training(*, tracking_directory: Path, run_id: str) -> None:
         RuntimeError: If checkpoint loading or publication verification fails.
         MlflowException: If a tracking or artifact operation fails.
     """
-    directory, client, run = _local_training_run(
-        tracking_directory=tracking_directory, run_id=run_id
-    )
-    _publish(directory=directory, client=client, run=run)
+    store = LocalStore(directory=tracking_directory)
+    run = _local_training_run(store=store, run_id=run_id)
+    _publish(store=store, run=run)
 
 
 def recover_publish(
-    *,
-    tracking_directory: Annotated[
-        Path, typer.Option("--tracking-dir", help="Local tracking directory.")
-    ],
-    run_id: Annotated[
-        str, typer.Option("--run-id", help="Training attempt identifier.")
-    ],
-    confirm_not_running: Annotated[
-        bool,
-        typer.Option(
-            "--confirm-not-running",
-            help="Confirm that no process is writing the attempt.",
-        ),
-    ],
+    *, tracking_directory: Path, run_id: str, confirm_not_running: bool
 ) -> None:
     """Recover a completed publication without retraining.
 

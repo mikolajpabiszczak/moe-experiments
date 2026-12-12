@@ -24,7 +24,15 @@ def _sync_directory(*, path: Path) -> None:
         os.close(fd=descriptor)
 
 
-def _validate_run_id(*, run_id: str) -> None:
+def validate_run_id(*, run_id: str) -> None:
+    """Validate that a run ID is safe as one path component.
+
+    Args:
+        run_id: MLflow run identifier to validate.
+
+    Raises:
+        ValueError: If the identifier is empty or contains path navigation.
+    """
     if (
         not run_id
         or run_id in (".", "..")
@@ -32,6 +40,55 @@ def _validate_run_id(*, run_id: str) -> None:
         or "\\" in run_id
     ):
         raise ValueError("Run ID must be a single path component")
+
+
+def staging_workspace(*, directory: Path, run_id: str) -> Path:
+    """Return a safe per-run staging path without requiring an MLflow store.
+
+    Args:
+        directory: Tracking directory that may not contain MLflow files yet.
+        run_id: MLflow run identifier used as one path component.
+
+    Returns:
+        The validated per-run staging path.
+
+    Raises:
+        ValueError: If the run ID or existing staging paths are unsafe.
+    """
+    validate_run_id(run_id=run_id)
+    staging = directory / "staging"
+    workspace = staging / run_id
+    if staging.is_symlink() or workspace.is_symlink():
+        raise ValueError("Staging directories must not be symlinks")
+    if staging.exists() and not staging.is_dir():
+        raise ValueError("Staging path must be a local directory")
+    if workspace.exists() and not workspace.is_dir():
+        raise ValueError("Run staging workspace must be a directory")
+    return workspace
+
+
+def create_staging_workspace(*, directory: Path, run_id: str) -> Path:
+    """Create and durably record a new per-run staging workspace.
+
+    Args:
+        directory: Existing tracking directory receiving the workspace.
+        run_id: MLflow run identifier used as one path component.
+
+    Returns:
+        The newly created workspace.
+
+    Raises:
+        FileExistsError: If the workspace already exists.
+        OSError: If directories cannot be created or synced.
+        ValueError: If the run ID or staging paths are unsafe.
+    """
+    workspace = staging_workspace(directory=directory, run_id=run_id)
+    staging = workspace.parent
+    staging.mkdir(exist_ok=True)
+    _sync_directory(path=directory)
+    workspace.mkdir()
+    _sync_directory(path=staging)
+    return workspace
 
 
 class LocalStore:
@@ -120,7 +177,7 @@ class LocalStore:
             MlflowException: If MLflow cannot read the run.
             ValueError: If the run is inactive or uses another artifact root.
         """
-        _validate_run_id(run_id=run_id)
+        validate_run_id(run_id=run_id)
         run = self.client.get_run(run_id=run_id)
         if run.info.lifecycle_stage != "active":
             raise ValueError("Run must be active")
@@ -188,16 +245,7 @@ class LocalStore:
         Raises:
             ValueError: If the run ID or staging paths are unsafe.
         """
-        _validate_run_id(run_id=run_id)
-        staging = self.directory / "staging"
-        workspace = staging / run_id
-        if staging.is_symlink() or workspace.is_symlink():
-            raise ValueError("Staging directories must not be symlinks")
-        if staging.exists() and not staging.is_dir():
-            raise ValueError("Staging path must be a local directory")
-        if workspace.exists() and not workspace.is_dir():
-            raise ValueError("Run staging workspace must be a directory")
-        return workspace
+        return staging_workspace(directory=self.directory, run_id=run_id)
 
     def create_workspace(self, *, run_id: str) -> Path:
         """Create and durably record a new per-run staging workspace.
@@ -213,13 +261,9 @@ class LocalStore:
             OSError: If directories cannot be created or synced.
             ValueError: If the run ID or staging paths are unsafe.
         """
-        workspace = self.workspace(run_id=run_id)
-        staging = workspace.parent
-        staging.mkdir(exist_ok=True)
-        _sync_directory(path=self.directory)
-        workspace.mkdir()
-        _sync_directory(path=staging)
-        return workspace
+        return create_staging_workspace(
+            directory=self.directory, run_id=run_id
+        )
 
     def remove_workspace(self, *, run_id: str) -> None:
         """Remove a per-run staging workspace durably when it exists.

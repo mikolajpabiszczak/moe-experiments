@@ -2,13 +2,14 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import override
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote
 
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.loggers import MLFlowLogger as NativeMLFlowLogger
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
+from moe_experiments.tracking import LocalStore, failure_guard
 from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
@@ -16,19 +17,6 @@ from moe_experiments.training.fingerprint import (
     _canonical_json_bytes,
     _git_output,
 )
-
-
-def sqlite_tracking_uri(*, database_path: Path) -> str:
-    """Build a percent-encoded SQLite tracking URI for a local database path.
-
-    Args:
-        database_path: Local path to the MLflow SQLite database file.
-
-    Returns:
-        SQLite tracking URI with reserved path characters encoded.
-    """
-    encoded_path = quote(string=database_path.as_posix(), safe="/")
-    return f"sqlite:///{encoded_path}"
 
 
 def validate_tracking_directory_for_repository(
@@ -98,101 +86,26 @@ def validate_tracking_directory_for_repository(
         )
 
 
-def _validate_run_id(*, run_id: str) -> None:
-    if (
-        not run_id
-        or run_id in (".", "..")
-        or Path(run_id).name != run_id
-        or "\\" in run_id
-    ):
-        raise ValueError("Run ID must be a single path component")
+def sqlite_tracking_uri(*, database_path: Path) -> str:
+    """Build the percent-encoded URI used for a local SQLite store.
+
+    Args:
+        database_path: Local path to the MLflow SQLite database file.
+
+    Returns:
+        Percent-encoded SQLite tracking URI.
+    """
+    encoded_path = quote(string=database_path.as_posix(), safe="/")
+    return f"sqlite:///{encoded_path}"
 
 
-def _staging_workspace(*, directory: Path, run_id: str) -> Path:
-    _validate_run_id(run_id=run_id)
-    staging = directory / "staging"
-    workspace = staging / run_id
-    if staging.is_symlink() or workspace.is_symlink():
-        raise ValueError("Staging directories must not be symlinks")
-    return workspace
-
-
-def _local_store(
-    *, tracking_directory: Path
-) -> tuple[Path, MlflowClient, Path]:
-    directory = tracking_directory.resolve(strict=True)
-    database = directory / "mlflow.db"
-    artifacts = directory / "artifacts"
-    if database.is_symlink() or artifacts.is_symlink():
-        raise ValueError(
-            "Tracking database and artifacts must not be symlinks"
-        )
-    if (
-        not directory.is_dir()
-        or not database.is_file()
-        or not artifacts.is_dir()
-    ):
-        raise ValueError("Tracking directory lacks its database or artifacts")
-    database_path = database.resolve(strict=True)
-    artifact_root = artifacts.resolve(strict=True)
-    if not database_path.is_relative_to(other=directory) or not (
-        artifact_root.is_relative_to(other=directory)
-    ):
-        raise ValueError(
-            "Tracking storage paths must stay inside the directory"
-        )
-    staging = directory / "staging"
-    if staging.is_symlink():
-        raise ValueError("Staging directory must not be a symlink")
-    staging_root = staging.resolve()
-    if (
-        artifact_root.is_relative_to(other=staging_root)
-        or staging_root.is_relative_to(other=artifact_root)
-        or database_path.is_relative_to(other=staging_root)
-    ):
-        raise ValueError("Tracking storage must be separate from staging")
-    client = MlflowClient(
-        tracking_uri=sqlite_tracking_uri(database_path=database_path)
-    )
-    return directory, client, artifact_root
-
-
-def _isolated_local_run(
-    *, client: MlflowClient, artifact_root: Path, run_id: str
-) -> Run:
-    _validate_run_id(run_id=run_id)
-    run = client.get_run(run_id=run_id)
-    if run.info.lifecycle_stage != "active":
-        raise ValueError("Run must be active")
-    uri = urlparse(url=run.info.artifact_uri)
-    if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
-        raise ValueError("Run artifacts must use local storage")
-    artifact_directory = Path(unquote(string=uri.path)).resolve()
-    # MLflow's local layout gives each run its own artifact directory.
-    expected_artifact_directory = artifact_root / run_id / "artifacts"
-    if artifact_directory != expected_artifact_directory:
-        raise ValueError(
-            "Run artifact location does not match its isolated "
-            "artifact directory"
-        )
-    return run
-
-
-def _local_training_run(
-    *, tracking_directory: Path, run_id: str
-) -> tuple[Path, MlflowClient, Run]:
-    _validate_run_id(run_id=run_id)
-    directory, client, artifact_root = _local_store(
-        tracking_directory=tracking_directory
-    )
-    run = _isolated_local_run(
-        client=client, artifact_root=artifact_root, run_id=run_id
-    )
+def _local_training_run(*, store: LocalStore, run_id: str) -> Run:
+    run = store.isolated_run(run_id=run_id)
     if "source_run_id" in run.data.tags or "mlflow.parentRunId" in (
         run.data.tags
     ):
         raise ValueError("Run must be an active training attempt")
-    return directory, client, run
+    return run
 
 
 class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
@@ -213,9 +126,8 @@ class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
     interrupted: bool = False
 
     def __init__(self, *, tracking_directory: Path, run_id: str) -> None:
-        directory, client, run = _local_training_run(
-            tracking_directory=tracking_directory, run_id=run_id
-        )
+        store = LocalStore(directory=tracking_directory)
+        run = _local_training_run(store=store, run_id=run_id)
         if run.info.status != "RUNNING" or (
             "storage_protocol" in run.data.tags
             or "publication_state" in run.data.tags
@@ -223,37 +135,30 @@ class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
             raise ValueError("Run is not a new running training attempt")
         super().__init__(
             tracking_uri=sqlite_tracking_uri(
-                database_path=directory / "mlflow.db"
+                database_path=store.database_path
             ),
             run_id=run_id,
             synchronous=True,
             log_model=False,
         )
-        self.tracking_directory = directory
-        self._attached_client = client
+        self.tracking_directory = store.directory
+        self._attached_client = store.client
         self._attached_run_id = run_id
-        try:
-            client.set_tag(
+        with failure_guard(
+            client=store.client, run_id=run_id, known_running=True
+        ):
+            store.client.set_tag(
                 run_id=run_id,
                 key="storage_protocol",
                 value="staged-v1",
                 synchronous=True,
             )
-            client.set_tag(
+            store.client.set_tag(
                 run_id=run_id,
                 key="publication_state",
                 value="pending",
                 synchronous=True,
             )
-        except Exception:
-            # Attachment checked RUNNING and has only attempted tag writes.
-            record_run_failure(
-                client=client,
-                run_id=run_id,
-                interrupted=False,
-                known_running=True,
-            )
-            raise
 
     @override
     def finalize(self, status: str = "success") -> None:
@@ -308,26 +213,10 @@ def prepare_training_store(
         OSError: If the local tracking store cannot be created.
         MlflowException: If MLflow cannot create or read the experiment.
     """
-    directory = tracking_directory.resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    database_path = directory / "mlflow.db"
-    artifact_root = directory / "artifacts"
-    staging = directory / "staging"
-    if database_path.is_symlink() or artifact_root.is_symlink():
-        raise ValueError(
-            "Tracking database and artifacts must not be symlinks"
-        )
-    if database_path.is_dir():
-        raise IsADirectoryError(
-            f"Tracking database path is a directory: {database_path}"
-        )
-    if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
-        raise ValueError("Staging path must be a local directory")
-    artifact_root.mkdir(exist_ok=True)
-    client = MlflowClient(
-        tracking_uri=sqlite_tracking_uri(database_path=database_path)
-    )
-    artifact_uri = artifact_root.resolve().as_uri()
+    store = LocalStore(directory=tracking_directory, create=True)
+    directory = store.directory
+    client = store.client
+    artifact_uri = store.artifact_root.as_uri()
     experiment = client.get_experiment_by_name(name=experiment_name)
     if experiment is None:
         experiment_id = client.create_experiment(
@@ -402,7 +291,7 @@ def create_deferred_training_run(
         },
     )
     run_id = run.info.run_id
-    try:
+    with failure_guard(client=client, run_id=run_id, known_running=True):
         tracking_logger = DeferredPublicationMLFlowLogger(
             tracking_directory=tracking_directory, run_id=run_id
         )
@@ -418,13 +307,6 @@ def create_deferred_training_run(
             ),
             artifact_file="fingerprint/inputs.json",
         )
-    except BaseException as error:
-        record_run_failure(
-            client=client,
-            run_id=run_id,
-            interrupted=isinstance(error, KeyboardInterrupt),
-        )
-        raise
     return tracking_logger, run_id
 
 

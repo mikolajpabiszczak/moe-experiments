@@ -104,6 +104,7 @@ class ArtifactPublisher:
         run_id: str,
         files: Mapping[str, Path],
         replace_mismatched: bool = True,
+        expected: Mapping[str, ArtifactIdentity] | None = None,
     ) -> dict[str, ArtifactIdentity]:
         """Upload missing or mismatched local files and return identities.
 
@@ -112,6 +113,8 @@ class ArtifactPublisher:
             files: Run-relative artifact paths mapped to local source files.
             replace_mismatched: Whether existing mismatched bytes may be
                 replaced from their local sources.
+            expected: Optional identities that each source must match at
+                upload.
 
         Returns:
             Verified desired identities keyed by artifact path.
@@ -136,9 +139,13 @@ class ArtifactPublisher:
                     "Artifact source filename must match the artifact path: "
                     f"{source.name} != {relative.name}"
                 )
-            expected = _identity(path=source)
+            desired = _identity(path=source)
+            if expected is not None and desired != expected.get(artifact):
+                raise RuntimeError(
+                    f"Artifact source changed during publication: {artifact}"
+                )
             stored = self._stored_identity(run=run, artifact=artifact)
-            if stored != expected:
+            if stored != desired:
                 if stored is not None and not replace_mismatched:
                     raise ValueError(
                         f"Stored artifact does not match and replacement is "
@@ -157,12 +164,12 @@ class ArtifactPublisher:
                 actual = self._readback(
                     client=self.store.client, run_id=run_id, artifact=artifact
                 )
-                if actual != expected:
+                if actual != desired:
                     raise RuntimeError(
                         f"Published artifact failed readback verification: "
                         f"{artifact}"
                     )
-            identities[artifact] = expected
+            identities[artifact] = desired
         return identities
 
     def verify(
@@ -200,6 +207,52 @@ class ArtifactPublisher:
                 raise RuntimeError(message)
             verified[artifact] = actual
         return verified
+
+    def download_verified(
+        self,
+        *,
+        run_id: str,
+        expected: Mapping[str, ArtifactIdentity],
+        destination: Path,
+    ) -> dict[str, Path]:
+        """Download and verify files into isolated directories per artifact.
+
+        Args:
+            run_id: Isolated local MLflow run owning the artifacts.
+            expected: Run-relative paths mapped to expected identities.
+            destination: Existing directory containing per-artifact subfolders.
+
+        Returns:
+            Exact verified download paths keyed by artifact path.
+
+        Raises:
+            MlflowException: If MLflow cannot download an artifact.
+            RuntimeError: If a download differs from its expected identity.
+            ValueError: If an artifact path, run, or download is unsafe.
+        """
+        self.store.isolated_run(run_id=run_id)
+        downloaded: dict[str, Path] = {}
+        for artifact, identity in expected.items():
+            _artifact_path(artifact=artifact)
+            directory = Path(
+                tempfile.mkdtemp(dir=destination, prefix="verified-")
+            )
+            path = Path(
+                self.store.client.download_artifacts(
+                    run_id=run_id,
+                    path=artifact,
+                    dst_path=str(object=directory),
+                )
+            )
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("Downloaded artifact is not a regular file")
+            if _identity(path=path) != identity:
+                raise RuntimeError(
+                    "Published artifact failed readback verification: "
+                    f"{artifact}"
+                )
+            downloaded[artifact] = path
+        return downloaded
 
     def commit(
         self,
