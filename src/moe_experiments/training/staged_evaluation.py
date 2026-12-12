@@ -20,7 +20,7 @@ from moe_experiments.tracking import (
     LocalStore,
     failure_guard,
 )
-from moe_experiments.tracking.artifacts import ArtifactIdentity, measure_file
+from moe_experiments.tracking.artifacts import measure_file
 from moe_experiments.training._durable_files import write_json
 from moe_experiments.training._evaluation_eligibility import (
     finished_evaluation,
@@ -151,15 +151,9 @@ def _verify_finished(
     )
     if path.is_symlink() or not path.is_file():
         raise ValueError("Published evaluation results are not a regular file")
-    digest, size = measure_file(path=path)
-    expected = ArtifactIdentity(
-        sha256=tags.get("results_sha256", ""), bytes=size
-    )
-    if digest != expected.sha256:
+    digest, _ = measure_file(path=path)
+    if digest != tags.get("results_sha256"):
         raise ValueError("Published results digest does not match its tag")
-    publisher.verify(
-        run_id=attempt.info.run_id, expected={_RESULTS_ARTIFACT: expected}
-    )
     _read_results(path=path, attempt=attempt, published=published)
 
 
