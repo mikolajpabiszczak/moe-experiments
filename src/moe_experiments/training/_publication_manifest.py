@@ -4,7 +4,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from moe_experiments.training._artifact_files import ArtifactIdentity
+from moe_experiments.tracking.artifacts import ArtifactIdentity
 
 CONFIG_ARTIFACT: Final = "config/resolved.json"
 FINGERPRINT_ARTIFACT: Final = "fingerprint/inputs.json"

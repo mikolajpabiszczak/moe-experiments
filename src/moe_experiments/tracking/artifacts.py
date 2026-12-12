@@ -232,10 +232,11 @@ class ArtifactPublisher:
         """
         self.store.isolated_run(run_id=run_id)
         downloaded: dict[str, Path] = {}
-        for index, (artifact, identity) in enumerate(expected.items()):
+        for artifact, identity in expected.items():
             _artifact_path(artifact=artifact)
-            directory = Path(destination / f"verified-{index}")
-            directory.mkdir()
+            directory = Path(
+                tempfile.mkdtemp(dir=destination, prefix="verified-")
+            )
             path = Path(
                 self.store.client.download_artifacts(
                     run_id=run_id,

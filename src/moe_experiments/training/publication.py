@@ -22,8 +22,7 @@ from moe_experiments.tracking import (
     LocalStore,
     failure_guard,
 )
-from moe_experiments.tracking.artifacts import measure_file
-from moe_experiments.training._artifact_files import ArtifactIdentity
+from moe_experiments.tracking.artifacts import ArtifactIdentity, measure_file
 from moe_experiments.training._checkpoint_evidence import (
     validate_completed_checkpoints,
 )
@@ -569,31 +568,34 @@ def _publish(*, store: LocalStore, run: Run) -> None:
         "publication_state"
     ) not in {"pending", "publishing", "verified"}:
         raise ValueError("Run lacks a valid publication state")
-    with failure_guard(client=client, run_id=run_id):
-        with tempfile.TemporaryDirectory(
+    with (
+        failure_guard(client=client, run_id=run_id),
+        tempfile.TemporaryDirectory(
             dir=store.directory, prefix=".publication-"
-        ) as temporary_name:
-            temporary = Path(temporary_name)
-            if run.info.status == "FINISHED":
-                _published_bundle(
-                    publisher=publisher,
-                    run=run,
-                    destination=temporary,
-                )
-            else:
-                bundle = _staged_bundle(
-                    directory=store.directory,
-                    run_id=run_id,
-                    require_completion=True,
-                )
-                _publish_files(
-                    publisher=publisher,
-                    run_id=run_id,
-                    bundle=bundle,
-                    run=run,
-                    temporary=temporary,
-                )
-        store.remove_workspace(run_id=run_id)
+        ) as temporary_name,
+    ):
+        temporary = Path(temporary_name)
+        if run.info.status == "FINISHED":
+            _published_bundle(
+                publisher=publisher,
+                run=run,
+                destination=temporary,
+            )
+        else:
+            bundle = _staged_bundle(
+                directory=store.directory,
+                run_id=run_id,
+                require_completion=True,
+            )
+            _publish_files(
+                publisher=publisher,
+                run_id=run_id,
+                bundle=bundle,
+                run=run,
+                temporary=temporary,
+            )
+        if run.info.status == "FINISHED":
+            store.remove_workspace(run_id=run_id)
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,3 @@
-from typing import Literal
-
 from loguru import logger
 from mlflow.tracking.client import MlflowClient
 
@@ -32,25 +30,3 @@ def record_run_failure(
         logger.exception(
             "Could not record failure for run {}: {}", run_id, cleanup_error
         )
-
-
-def finish_run(
-    *,
-    client: MlflowClient,
-    run_id: str,
-    run_kind: Literal["Training", "Evaluation"],
-) -> None:
-    """Write and confirm FINISHED after the caller verifies publication.
-
-    Args:
-        client: Client connected to the run's tracking store.
-        run_id: Identifier of the verified run to finish.
-        run_kind: Run kind used in the status confirmation error.
-
-    Raises:
-        MlflowException: If the status write or read fails in MLflow.
-        RuntimeError: If the reread status is not FINISHED.
-    """
-    client.set_terminated(run_id=run_id, status="FINISHED")
-    if client.get_run(run_id=run_id).info.status != "FINISHED":
-        raise RuntimeError(f"{run_kind} run status could not be verified")
