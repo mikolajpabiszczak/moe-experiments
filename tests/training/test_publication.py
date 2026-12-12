@@ -21,6 +21,7 @@ from lightning.pytorch import (
 )
 from lightning.pytorch.callbacks import LearningRateMonitor
 from loguru import logger as loguru_logger
+from mlflow.entities import Metric
 from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.config.moe import MoEConfig
@@ -32,6 +33,7 @@ from moe_experiments.training.publication import (
     publish_training,
     record_training_completion,
     recover_publish,
+    verify_published_training,
 )
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
@@ -891,6 +893,97 @@ def test_finished_cleanup_recovery_does_not_require_staging_marker(
         confirm_not_running=True,
     )
     assert case.client.get_run(run_id=case.run_id).info.status == "FINISHED"
+
+
+def test_downstream_verification_reads_best_once_without_latest_or_metrics(
+    tmp_path: Path,
+    make_publication_case: Callable[..., PublicationCase],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression: read-only consumers reloaded Latest and all metric histories.
+    case = make_publication_case()
+    write_marker(case=case)
+    publish_training(
+        tracking_directory=case.tracking_directory, run_id=case.run_id
+    )
+    best = (
+        read_json(path=case.staged.workspace / "best.json")
+        if (case.staged.workspace.exists())
+        else None
+    )
+    assert best is None
+    record = json.loads(
+        s=downloaded(
+            case=case,
+            artifact="recovery/best.json",
+            root=tmp_path / "record",
+        )
+    )
+    latest = json.loads(
+        s=downloaded(
+            case=case,
+            artifact="recovery/latest.json",
+            root=tmp_path / "latest-record",
+        )
+    )
+    downloads: list[str] = []
+    loads: list[Path] = []
+    metric_queries: list[str] = []
+    original_download = MlflowClient.download_artifacts
+    original_load = torch.load
+    original_history = MlflowClient.get_metric_history
+
+    def observe_download(
+        self: MlflowClient,
+        run_id: str,
+        path: str,
+        dst_path: str | None = None,
+    ) -> str:
+        downloads.append(path)
+        return original_download(
+            self, run_id=run_id, path=path, dst_path=dst_path
+        )
+
+    def observe_load(
+        *, f: Path, map_location: str, weights_only: bool
+    ) -> object:
+        loads.append(f)
+        return original_load(
+            f=f, map_location=map_location, weights_only=weights_only
+        )
+
+    def observe_history(
+        self: MlflowClient, run_id: str, key: str
+    ) -> list[Metric]:
+        metric_queries.append(key)
+        return original_history(self, run_id=run_id, key=key)
+
+    destination = tmp_path / "downstream"
+    destination.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            target=MlflowClient,
+            name="download_artifacts",
+            value=observe_download,
+        )
+        patch.setattr(target=torch, name="load", value=observe_load)
+        patch.setattr(
+            target=MlflowClient,
+            name="get_metric_history",
+            value=observe_history,
+        )
+        published = verify_published_training(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            destination=destination,
+        )
+
+    assert published.best_artifact == record["checkpoint"]
+    assert latest["checkpoint"] not in downloads
+    assert "recovery/latest.json" not in downloads
+    assert metric_queries == []
+    assert len(loads) == 1
+    assert loads[0] == published.best_checkpoint
 
 
 def test_recovery_requires_owner_confirmation_and_completion_marker(
