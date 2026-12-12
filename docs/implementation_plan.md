@@ -876,6 +876,14 @@ approve their code, interfaces, tests or execution.
 - [x] **S12.7** Convert the storage contract and README from future to
   implemented behavior and remove the obsolete local-output rules (documentation
   only; depends on S12.1-S12.6).
+- **Maintenance: remove legacy training tracking helpers.** Shared `tracking`
+  now owns durable file operations, canonical JSON encoding, file measurement,
+  SQLite URI construction and run-failure recording. Production and tests no
+  longer import the deleted training-private artifact, durability or run-status
+  shims, and training retains its domain-specific fingerprint, staging and
+  publication rules. Focused tests pass (91), the remaining heavy tail passes
+  (81), and Ruff, format, type and commit hooks pass. The monolithic suite has
+  resource-limited timeout evidence but no assertion failure before termination.
 
 ## Phase 13: Class-conditioned expert routing
 
