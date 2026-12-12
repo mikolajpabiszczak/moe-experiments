@@ -5,19 +5,15 @@ import typer
 from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.callbacks import LearningRateMonitor
 from loguru import logger
-from mlflow.entities import Run
-from mlflow.tracking.client import MlflowClient
 
 from moe_experiments.config.loader import load_config
+from moe_experiments.tracking import LocalStore
 from moe_experiments.training.build import (
     build_cifar100_data_module,
     build_classification_module,
     validate_execution_preflight,
 )
-from moe_experiments.training.fingerprint import (
-    FingerprintResult,
-    compute_fingerprint,
-)
+from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.publication import (
     publish_training,
     record_training_completion,
@@ -29,25 +25,6 @@ from moe_experiments.training.tracking import (
     prepare_training_store,
     validate_tracking_directory_for_repository,
 )
-
-
-def _matching_runs(
-    *, client: MlflowClient, experiment_id: str, fingerprint: FingerprintResult
-) -> list[Run]:
-    matches: list[Run] = []
-    page_token: str | None = None
-    while True:
-        # Inspect every page so an older unresolved attempt cannot be hidden.
-        page = client.search_runs(
-            experiment_ids=[experiment_id],
-            filter_string=f"tags.fingerprint = '{fingerprint.digest}'",
-            max_results=1000,
-            page_token=page_token,
-        )
-        matches.extend(page)
-        page_token = page.token
-        if page_token is None:
-            return matches
 
 
 def train(
@@ -130,10 +107,10 @@ def train(
         tracking_directory=tracking_directory,
         experiment_name=experiment_name,
     )
-    matching = _matching_runs(
-        client=client,
-        experiment_id=experiment_id,
-        fingerprint=fingerprint,
+    store = LocalStore(directory=tracking_directory)
+    matching = store.search_runs(
+        experiment_ids=[experiment_id],
+        filter_string=f"tags.fingerprint = '{fingerprint.digest}'",
     )
     successful = [run for run in matching if run.info.status == "FINISHED"]
     if successful:

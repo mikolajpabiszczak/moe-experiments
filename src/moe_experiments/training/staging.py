@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
+from moe_experiments.tracking import LocalStore
 from moe_experiments.training._artifact_files import measure_file
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
@@ -29,10 +30,6 @@ from moe_experiments.training._durable_files import (
 from moe_experiments.training.fingerprint import (
     FingerprintResult,
     _canonical_json_bytes,
-)
-from moe_experiments.training.tracking import (
-    _staging_workspace,
-    _validate_run_id,
 )
 
 
@@ -60,7 +57,7 @@ class EpochBoundaryCheckpoint(Checkpoint):
         fingerprint: FingerprintResult,
     ) -> None:
         super().__init__()
-        _validate_run_id(run_id=run_id)
+        LocalStore(directory=tracking_directory).workspace(run_id=run_id)
         self.tracking_directory = tracking_directory
         self.run_id = run_id
         self.fingerprint = fingerprint
@@ -97,15 +94,9 @@ class EpochBoundaryCheckpoint(Checkpoint):
         if digest != self.fingerprint.digest:
             raise ValueError("Fingerprint digest does not match its payload")
         self._validate_trainer(trainer=trainer)
-        self._workspace = _staging_workspace(
-            directory=self.tracking_directory, run_id=self.run_id
-        )
+        store = LocalStore(directory=self.tracking_directory)
+        self._workspace = store.create_workspace(run_id=self.run_id)
         self._checkpoints = self._workspace / "checkpoints"
-        staging = self._workspace.parent
-        staging.mkdir(exist_ok=True)
-        sync_directory(path=self.tracking_directory)
-        self._workspace.mkdir()
-        sync_directory(path=staging)
         self._checkpoints.mkdir()
         sync_directory(path=self._workspace)
         write_json(
