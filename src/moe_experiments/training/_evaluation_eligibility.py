@@ -1,40 +1,37 @@
 """Decide what a source's evaluation reservation and attempt records allow."""
 
-from itertools import pairwise
 from pathlib import Path
 
 from mlflow.entities import Run
 
+from moe_experiments.tracking import LocalStore
 
-def _linked_attempts(*, runs: list[Run], reservation: str) -> list[Run]:
+
+def _linked_attempts(
+    *, store: LocalStore, runs: list[Run], reservation: str
+) -> list[Run]:
     if any(run.info.lifecycle_stage != "active" for run in runs):
         raise ValueError(
             "Evaluation attempts include deleted runs; "
             "inspect them before proceeding"
         )
-    attempts = sorted(
-        runs, key=lambda run: int(run.data.tags["evaluation_attempt"])
+    attempts = store.validate_attempt_chain(
+        attempts=runs,
+        attempt_tag="evaluation_attempt",
+        previous_tag="previous_evaluation_run_id",
     )
-    numbers = [int(run.data.tags["evaluation_attempt"]) for run in attempts]
-    if (
-        numbers != list(range(1, len(attempts) + 1))
-        or not attempts
-        or attempts[0].info.run_id != reservation
-    ):
+    if not attempts or attempts[0].info.run_id != reservation:
         raise ValueError("Evaluation attempts do not match the reservation")
-    for previous, attempt in pairwise(attempts):
-        if (
-            attempt.data.tags.get("previous_evaluation_run_id")
-            != previous.info.run_id
-        ):
-            raise ValueError("Evaluation attempts are not linked in order")
     return attempts
 
 
-def finished_evaluation(*, source: Run, runs: list[Run]) -> Run | None:
+def finished_evaluation(
+    *, store: LocalStore, source: Run, runs: list[Run]
+) -> Run | None:
     """Select the attempt to verify, or allow the first evaluation.
 
     Args:
+        store: Validated local tracking store.
         source: Verified training source with its reservation tags.
         runs: All matching attempt records, including deleted runs.
 
@@ -56,7 +53,9 @@ def finished_evaluation(*, source: Run, runs: list[Run]) -> Run | None:
         return None
 
     attempts = _linked_attempts(
-        runs=runs, reservation=source.data.tags["evaluation_run_id"]
+        store=store,
+        runs=runs,
+        reservation=source.data.tags["evaluation_run_id"],
     )
     finished = [run for run in attempts if run.info.status == "FINISHED"]
     if not finished:
@@ -70,11 +69,12 @@ def finished_evaluation(*, source: Run, runs: list[Run]) -> Run | None:
 
 
 def recovery_history(
-    *, source: Run, runs: list[Run], run_id: str
+    *, store: LocalStore, source: Run, runs: list[Run], run_id: str
 ) -> list[Run]:
     """Require a linked history whose latest attempt is the requested run.
 
     Args:
+        store: Validated local tracking store.
         source: Verified training source with its reservation tags.
         runs: All matching attempt records if reserved, including deleted runs.
         run_id: Attempt ID requested for recovery.
@@ -90,7 +90,9 @@ def recovery_history(
     if "evaluation_run_id" not in source.data.tags:
         raise ValueError("Source has no evaluation reservation")
     attempts = _linked_attempts(
-        runs=runs, reservation=source.data.tags["evaluation_run_id"]
+        store=store,
+        runs=runs,
+        reservation=source.data.tags["evaluation_run_id"],
     )
     if attempts[-1].info.run_id != run_id:
         raise ValueError("Only the latest evaluation attempt is recoverable")

@@ -3,35 +3,31 @@
 from __future__ import annotations
 
 import math
-import shutil
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, override
+from typing import override
 
-import typer
 from lightning.pytorch import Callback, LightningModule, Trainer
 from loguru import logger
 from mlflow.entities import Run, ViewType
-from mlflow.tracking.client import MlflowClient
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from torch import Tensor
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
-from moe_experiments.training._artifact_files import (
-    identify_file,
-    read_artifact,
+from moe_experiments.tracking import (
+    ArtifactPublisher,
+    LocalStore,
+    failure_guard,
 )
-from moe_experiments.training._durable_files import sync_directory, write_json
+from moe_experiments.tracking.artifacts import ArtifactIdentity, measure_file
+from moe_experiments.training._durable_files import write_json
 from moe_experiments.training._evaluation_eligibility import (
     finished_evaluation,
     recovery_history,
     retry_recovery,
     verify_finished_recovery,
 )
-from moe_experiments.training._publication_commit import commit_publication
-from moe_experiments.training._run_status import record_run_failure
 from moe_experiments.training.build import prepare_inference
 from moe_experiments.training.fingerprint import _git_output
 from moe_experiments.training.module import ClassificationModule
@@ -39,14 +35,10 @@ from moe_experiments.training.publication import (
     PublishedTraining,
     verify_published_training,
 )
-from moe_experiments.training.tracking import (
-    _isolated_local_run,
-    _local_store,
-    _staging_workspace,
-)
 
 _PROTOCOL = "staged-v1"
 _TEST_SAMPLES = 10000
+_RESULTS_ARTIFACT = "evaluation/results.json"
 
 
 class _Results(BaseModel):
@@ -90,20 +82,12 @@ class _TestSamples(Callback):
         self.count += batch[0].shape[0]
 
 
-def _tagged_attempts(*, client: MlflowClient, source: Run) -> list[Run]:
-    attempts: list[Run] = []
-    page_token: str | None = None
-    while True:
-        page = client.search_runs(
-            experiment_ids=[source.info.experiment_id],
-            filter_string=f"tags.source_run_id = '{source.info.run_id}'",
-            run_view_type=ViewType.ALL,
-            page_token=page_token,
-        )
-        attempts.extend(page)
-        page_token = page.token
-        if page_token is None:
-            return attempts
+def _tagged_attempts(*, store: LocalStore, source: Run) -> list[Run]:
+    return store.search_runs(
+        experiment_ids=[source.info.experiment_id],
+        filter_string=f"tags.source_run_id = '{source.info.run_id}'",
+        run_view_type=ViewType.ALL,
+    )
 
 
 def _validate_results(
@@ -143,7 +127,7 @@ def _read_results(
 
 def _verify_finished(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     attempt: Run,
     published: PublishedTraining,
     temporary: Path,
@@ -158,27 +142,30 @@ def _verify_finished(
     destination = Path(
         tempfile.mkdtemp(dir=temporary, prefix="published-results-")
     )
-    path, identity = read_artifact(
-        client=client,
-        run_id=attempt.info.run_id,
-        artifact="evaluation/results.json",
-        destination=destination,
+    path = Path(
+        publisher.store.client.download_artifacts(
+            run_id=attempt.info.run_id,
+            path=_RESULTS_ARTIFACT,
+            dst_path=str(object=destination),
+        )
     )
-    if identity.sha256 != tags.get("results_sha256"):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Published evaluation results are not a regular file")
+    digest, size = measure_file(path=path)
+    expected = ArtifactIdentity(
+        sha256=tags.get("results_sha256", ""), bytes=size
+    )
+    if digest != expected.sha256:
         raise ValueError("Published results digest does not match its tag")
+    publisher.verify(
+        run_id=attempt.info.run_id, expected={_RESULTS_ARTIFACT: expected}
+    )
     _read_results(path=path, attempt=attempt, published=published)
-
-
-def _remove_workspace(*, workspace: Path) -> None:
-    if workspace.exists():
-        shutil.rmtree(path=workspace)
-        sync_directory(path=workspace.parent)
 
 
 def _reserve(
     *,
-    directory: Path,
-    client: MlflowClient,
+    store: LocalStore,
     source: Run,
     published: PublishedTraining,
     repository: Path,
@@ -211,49 +198,41 @@ def _reserve(
     }
     if previous is not None:
         tags["previous_evaluation_run_id"] = previous.info.run_id
-    run = client.create_run(
+    run = store.client.create_run(
         experiment_id=source.info.experiment_id,
         run_name=f"{published.config.name}-test",
         tags=tags,
     )
     run_id = run.info.run_id
-    try:
-        client.log_dict(
+    with failure_guard(client=store.client, run_id=run_id):
+        store.client.log_dict(
             run_id=run_id,
             dictionary=published.config.model_dump(mode="json"),
             artifact_file="config/resolved.json",
         )
         if previous is None:
             # Inference must not start before MLflow records the reservation.
-            client.set_tag(
+            store.client.set_tag(
                 run_id=published.run_id,
                 key="evaluation_run_id",
                 value=run_id,
                 synchronous=True,
             )
-        workspace = _staging_workspace(directory=directory, run_id=run_id)
-        workspace.mkdir(parents=True)
-        sync_directory(path=workspace.parent)
-    except BaseException as error:
-        record_run_failure(
-            client=client,
-            run_id=run_id,
-            interrupted=isinstance(error, KeyboardInterrupt),
-        )
-        raise
+        store.create_workspace(run_id=run_id)
     return run_id
 
 
 def _publish_results(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     run_id: str,
     path: Path,
     results: _Results,
-    temporary: Path,
 ) -> None:
     for key, value in results.metrics.items():
-        history = client.get_metric_history(run_id=run_id, key=key)
+        history = publisher.store.client.get_metric_history(
+            run_id=run_id, key=key
+        )
         if history:
             if len(history) != 1 or (
                 history[0].step != results.selected_global_step
@@ -263,74 +242,44 @@ def _publish_results(
                     f"Attempt records a conflicting metric: {key}"
                 )
             continue
-        client.log_metric(
+        publisher.store.client.log_metric(
             run_id=run_id,
             key=key,
             value=value,
             step=results.selected_global_step,
             synchronous=True,
         )
-    identity = identify_file(path=path)
-    client.log_artifact(
-        run_id=run_id, local_path=str(object=path), artifact_path="evaluation"
+    identities = publisher.publish(
+        run_id=run_id, files={_RESULTS_ARTIFACT: path}
     )
-    _, published_identity = read_artifact(
-        client=client,
+    publisher.commit(
         run_id=run_id,
-        artifact="evaluation/results.json",
-        destination=Path(
-            tempfile.mkdtemp(dir=temporary, prefix="published-results-")
-        ),
-    )
-    if published_identity != identity:
-        raise RuntimeError("Published results failed verification")
-    commit_publication(
-        client=client,
-        run_id=run_id,
-        expected_tags={"results_sha256": identity.sha256},
+        evidence_tags={"results_sha256": identities[_RESULTS_ARTIFACT].sha256},
         run_kind="Evaluation",
     )
 
 
 def _publish_staged_results(
     *,
-    client: MlflowClient,
+    publisher: ArtifactPublisher,
     attempt: Run,
     published: PublishedTraining,
     workspace: Path,
-    temporary: Path,
 ) -> None:
     path = workspace / "results.json"
     results = _read_results(path=path, attempt=attempt, published=published)
     _publish_results(
-        client=client,
+        publisher=publisher,
         run_id=attempt.info.run_id,
         path=path,
         results=results,
-        temporary=temporary,
     )
-    _remove_workspace(workspace=workspace)
-
-
-@contextmanager
-def _record_attempt_failure(
-    *, client: MlflowClient, run_id: str
-) -> Iterator[None]:
-    try:
-        yield
-    except BaseException as error:
-        record_run_failure(
-            client=client,
-            run_id=run_id,
-            interrupted=isinstance(error, KeyboardInterrupt),
-        )
-        raise
 
 
 def _infer_and_publish(
     *,
-    directory: Path,
-    client: MlflowClient,
+    store: LocalStore,
+    publisher: ArtifactPublisher,
     run_id: str,
     published: PublishedTraining,
     module: ClassificationModule,
@@ -338,7 +287,7 @@ def _infer_and_publish(
     temporary: Path,
 ) -> None:
     config = published.config
-    with _record_attempt_failure(client=client, run_id=run_id):
+    with failure_guard(client=store.client, run_id=run_id):
         samples = _TestSamples()
         trainer = Trainer(
             accelerator=config.runtime.device,
@@ -362,7 +311,7 @@ def _infer_and_publish(
         metrics = outputs[0]
         if any(not math.isfinite(value) for value in metrics.values()):
             raise ValueError("Evaluation returned non-finite test metrics")
-        attempt = client.get_run(run_id=run_id)
+        attempt = store.client.get_run(run_id=run_id)
         results = _Results(
             schema_version=1,
             source_run_id=published.run_id,
@@ -378,17 +327,16 @@ def _infer_and_publish(
             sample_count=samples.count,
             metrics={name: float(value) for name, value in metrics.items()},
         )
-        workspace = _staging_workspace(directory=directory, run_id=run_id)
+        workspace = store.workspace(run_id=run_id)
         write_json(
             path=workspace / "results.json",
             value=results.model_dump(mode="json"),
         )
         _publish_staged_results(
-            client=client,
+            publisher=publisher,
             attempt=attempt,
             published=published,
             workspace=workspace,
-            temporary=temporary,
         )
     logger.info(
         "Evaluation run {} of source {} published", run_id, published.run_id
@@ -396,23 +344,9 @@ def _infer_and_publish(
 
 
 def evaluate(
-    *,
-    tracking_directory: Annotated[
-        Path, typer.Option("--tracking-dir", help="Local tracking directory.")
-    ],
-    run_id: Annotated[
-        str,
-        typer.Option("--run-id", help="Successful staged training run."),
-    ],
-    root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
-    repository: Annotated[
-        Path, typer.Option(help="Git provenance repository.")
-    ],
+    *, tracking_directory: Path, run_id: str, root: Path, repository: Path
 ) -> None:
     """Evaluate a training run's Best weights once on the full test set.
-
-    A verified successful evaluation of the source is skipped; any other
-    reserved state stops for `recover evaluation`.
 
     Args:
         tracking_directory: Local directory containing the tracking store.
@@ -422,30 +356,31 @@ def evaluate(
 
     Raises:
         FileNotFoundError: If the tracking directory does not exist.
-        ValueError: If the source, its publication or its evaluation attempts
-            are invalid, soft_moe settings are invalid, or the reserved
-            source has no verified successful attempt.
-        RuntimeError: If the device is unavailable, weights do not match the
-            source configuration, or inference or publication fails.
-        OSError: If storage, data or repository paths cannot be accessed.
-        subprocess.CalledProcessError: If Git provenance cannot be read.
-        MlflowException: If tracking or artifact operations fail.
+        ValueError: If the source, publication, reservation, or results are
+            invalid.
+        RuntimeError: If device setup, inference, or publication fails.
+        OSError: If storage, data, or repository paths cannot be accessed.
     """
-    directory, client, _ = _local_store(tracking_directory=tracking_directory)
+    store = LocalStore(directory=tracking_directory)
+    publisher = ArtifactPublisher(store=store)
     with tempfile.TemporaryDirectory(
-        dir=directory, prefix=".evaluation-"
+        dir=store.directory, prefix=".evaluation-"
     ) as temporary_name:
         temporary = Path(temporary_name)
         published = verify_published_training(
-            tracking_directory=directory, run_id=run_id, destination=temporary
+            tracking_directory=store.directory,
+            run_id=run_id,
+            destination=temporary,
         )
-        source = client.get_run(run_id=run_id)
+        source = store.client.get_run(run_id=run_id)
         finished = finished_evaluation(
-            source=source, runs=_tagged_attempts(client=client, source=source)
+            store=store,
+            source=source,
+            runs=_tagged_attempts(store=store, source=source),
         )
         if finished is not None:
             _verify_finished(
-                client=client,
+                publisher=publisher,
                 attempt=finished,
                 published=published,
                 temporary=temporary,
@@ -458,16 +393,15 @@ def evaluate(
             return
         module, data_module = prepare_inference(published=published, root=root)
         attempt_id = _reserve(
-            directory=directory,
-            client=client,
+            store=store,
             source=source,
             published=published,
             repository=repository,
             previous=None,
         )
         _infer_and_publish(
-            directory=directory,
-            client=client,
+            store=store,
+            publisher=publisher,
             run_id=attempt_id,
             published=published,
             module=module,
@@ -478,41 +412,18 @@ def evaluate(
 
 def recover_evaluation(
     *,
-    tracking_directory: Annotated[
-        Path, typer.Option("--tracking-dir", help="Local tracking directory.")
-    ],
-    run_id: Annotated[
-        str,
-        typer.Option("--run-id", help="Latest evaluation attempt identifier."),
-    ],
-    confirm_not_running: Annotated[
-        bool,
-        typer.Option(
-            "--confirm-not-running",
-            help="Confirm that no process is writing the attempt.",
-        ),
-    ],
-    retry_inference: Annotated[
-        bool,
-        typer.Option(
-            "--retry-inference",
-            help="Repeat full-test inference after an incomplete attempt.",
-        ),
-    ] = False,
-    root: Annotated[
-        Path | None,
-        typer.Option(help="Prepared CIFAR-100 root for a retry."),
-    ] = None,
-    repository: Annotated[
-        Path | None,
-        typer.Option(help="Git provenance repository for a retry."),
-    ] = None,
+    tracking_directory: Path,
+    run_id: str,
+    confirm_not_running: bool,
+    retry_inference: bool = False,
+    root: Path | None = None,
+    repository: Path | None = None,
 ) -> None:
     """Recover an evaluation attempt's publication or explicitly retry it.
 
     Args:
         tracking_directory: Local directory containing the tracking store.
-        run_id: Evaluation attempt; must be its source's latest attempt.
+        run_id: Latest evaluation attempt identifier.
         confirm_not_running: Owner confirmation that no process is writing.
         retry_inference: Create a new attempt and repeat inference.
         root: Prepared dataset root, required with `retry_inference`.
@@ -520,24 +431,18 @@ def recover_evaluation(
 
     Raises:
         FileNotFoundError: If the tracking directory does not exist.
-        ValueError: If confirmation or retry inputs are absent, the attempt is
-            not its source's latest, or recovery evidence is invalid.
-        RuntimeError: If the device is unavailable, weights do not match the
-            source configuration, or inference or publication fails.
-        OSError: If storage, data or repository paths cannot be accessed.
-        subprocess.CalledProcessError: If Git provenance cannot be read.
-        MlflowException: If tracking or artifact operations fail.
+        ValueError: If confirmation, attempt history, or recovery evidence
+            is invalid.
+        RuntimeError: If device setup, inference, or publication fails.
+        OSError: If storage, data, or repository paths cannot be accessed.
     """
     if not confirm_not_running:
         raise ValueError(
             "Recovery requires confirmation that no process is writing"
         )
-    directory, client, artifact_root = _local_store(
-        tracking_directory=tracking_directory
-    )
-    attempt = _isolated_local_run(
-        client=client, artifact_root=artifact_root, run_id=run_id
-    )
+    store = LocalStore(directory=tracking_directory)
+    publisher = ArtifactPublisher(store=store)
+    attempt = store.isolated_run(run_id=run_id)
     source_id = attempt.data.tags.get("source_run_id")
     if (
         attempt.data.tags.get("evaluation_protocol") != _PROTOCOL
@@ -545,35 +450,36 @@ def recover_evaluation(
     ):
         raise ValueError("Run is not a staged-v1 evaluation attempt")
     with tempfile.TemporaryDirectory(
-        dir=directory, prefix=".evaluation-"
+        dir=store.directory, prefix=".evaluation-"
     ) as temporary_name:
         temporary = Path(temporary_name)
         published = verify_published_training(
-            tracking_directory=directory,
+            tracking_directory=store.directory,
             run_id=source_id,
             destination=temporary,
         )
-        source = client.get_run(run_id=source_id)
+        source = store.client.get_run(run_id=source_id)
         history = recovery_history(
+            store=store,
             source=source,
             runs=(
-                _tagged_attempts(client=client, source=source)
+                _tagged_attempts(store=store, source=source)
                 if "evaluation_run_id" in source.data.tags
                 else []
             ),
             run_id=run_id,
         )
-        workspace = _staging_workspace(directory=directory, run_id=run_id)
+        workspace = store.workspace(run_id=run_id)
         if verify_finished_recovery(
             attempt=attempt, history=history, retry_inference=retry_inference
         ):
             _verify_finished(
-                client=client,
+                publisher=publisher,
                 attempt=attempt,
                 published=published,
                 temporary=temporary,
             )
-            _remove_workspace(workspace=workspace)
+            store.remove_workspace(run_id=run_id)
             logger.info("Evaluation run {} is verified", run_id)
             return
         staged = workspace / "results.json"
@@ -591,31 +497,29 @@ def recover_evaluation(
             best_artifact=published.best_artifact,
         )
         if retry_paths is None:
-            with _record_attempt_failure(client=client, run_id=run_id):
+            with failure_guard(client=store.client, run_id=run_id):
                 _publish_staged_results(
-                    client=client,
+                    publisher=publisher,
                     attempt=attempt,
                     published=published,
                     workspace=workspace,
-                    temporary=temporary,
                 )
             logger.info("Recovered evaluation run {} publication", run_id)
             return
         root, repository = retry_paths
         module, data_module = prepare_inference(published=published, root=root)
         if attempt.info.status == "RUNNING":
-            client.set_terminated(run_id=run_id, status="FAILED")
+            store.client.set_terminated(run_id=run_id, status="FAILED")
         retry_id = _reserve(
-            directory=directory,
-            client=client,
+            store=store,
             source=source,
             published=published,
             repository=repository,
             previous=attempt,
         )
         _infer_and_publish(
-            directory=directory,
-            client=client,
+            store=store,
+            publisher=publisher,
             run_id=retry_id,
             published=published,
             module=module,
