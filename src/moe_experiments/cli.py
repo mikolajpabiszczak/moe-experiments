@@ -9,9 +9,9 @@ from moe_experiments.training.publication import recover_publish
 from moe_experiments.training.routing_capture_cli import (
     capture_routing_command,
 )
-from moe_experiments.training.staged_evaluation import (
-    evaluate,
-    recover_evaluation,
+from moe_experiments.training.staged_evaluation_cli import (
+    evaluate_command,
+    recover_evaluation_command,
 )
 
 app: typer.Typer = typer.Typer(
@@ -32,8 +32,8 @@ data_app.command(name="verify")(verify_dataset)
 data_app.command(name="split")(write_split)
 app.add_typer(typer_instance=data_app, name="data")
 recover_app.command(name="publish")(recover_publish)
-recover_app.command(name="evaluation")(recover_evaluation)
+recover_app.command(name="evaluation")(recover_evaluation_command)
 app.add_typer(typer_instance=recover_app, name="recover")
 app.command(name="train")(train)
-app.command(name="evaluate")(evaluate)
+app.command(name="evaluate")(evaluate_command)
 app.command(name="capture-routing")(capture_routing_command)
