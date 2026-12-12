@@ -9,11 +9,9 @@ import pytest
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.split import DataSplit
-from moe_experiments.training.fingerprint import (
-    JsonValue,
-    _canonical_json_bytes,
-    compute_fingerprint,
-)
+from moe_experiments.tracking import canonical_json_bytes
+from moe_experiments.tracking.files import JsonValue
+from moe_experiments.training.fingerprint import compute_fingerprint
 
 _DATASET_PATHS: tuple[str, ...] = (
     "cifar-100-python/train",
@@ -186,7 +184,7 @@ def expected_digest(*, payload: dict[str, object]) -> str:
 def test_canonical_json_keeps_unicode_as_utf8() -> None:
     payload: dict[str, JsonValue] = {"label": "café"}
 
-    assert _canonical_json_bytes(payload=payload) == b'{"label":"caf\xc3\xa9"}'
+    assert canonical_json_bytes(payload=payload) == b'{"label":"caf\xc3\xa9"}'
 
 
 def test_fingerprint_matches_schema_v2_and_canonical_digest(

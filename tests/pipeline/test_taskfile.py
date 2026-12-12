@@ -2,7 +2,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from moe_experiments.training.tracking import sqlite_tracking_uri
+from moe_experiments.tracking import sqlite_tracking_uri
 
 ROOT: Path = Path(__file__).resolve().parents[2]
 TASKFILE: Path = ROOT / "Taskfile.yml"
@@ -54,7 +54,7 @@ def test_tracking_uses_explicit_local_storage(tmp_path: Path) -> None:
         "--backend-store-uri "
         '"$(uv run python -c '
         "'import sys; from pathlib import Path; "
-        "from moe_experiments.training.tracking import sqlite_tracking_uri; "
+        "from moe_experiments.tracking import sqlite_tracking_uri; "
         "print(sqlite_tracking_uri("
         'database_path=Path(sys.argv[1]) / "mlflow.db"))\' '
         f'"{storage}")"'

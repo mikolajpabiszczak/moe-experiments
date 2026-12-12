@@ -12,11 +12,9 @@ from torch.nn import Linear
 from moe_experiments.config.data import DataConfig
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.split import create_split
-from moe_experiments.training.fingerprint import (
-    FingerprintResult,
-    JsonValue,
-    _canonical_json_bytes,
-)
+from moe_experiments.tracking import canonical_json_bytes
+from moe_experiments.tracking.files import JsonValue
+from moe_experiments.training.fingerprint import FingerprintResult
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from tests.training.conftest import device_advisories
 
@@ -91,7 +89,7 @@ def make_fingerprint(
             "machine": "test",
         },
     }
-    digest = sha256(_canonical_json_bytes(payload=payload)).hexdigest()
+    digest = sha256(canonical_json_bytes(payload=payload)).hexdigest()
     return config, FingerprintResult(digest=digest, payload=payload)
 
 
@@ -112,7 +110,7 @@ def change_config_setting(
         del values[setting]
     else:
         values[setting] = value
-    digest = sha256(_canonical_json_bytes(payload=payload)).hexdigest()
+    digest = sha256(canonical_json_bytes(payload=payload)).hexdigest()
     return FingerprintResult(digest=digest, payload=payload)
 
 

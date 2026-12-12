@@ -19,9 +19,9 @@ from moe_experiments.tracking import (
     ArtifactPublisher,
     LocalStore,
     failure_guard,
+    measure_file,
+    write_json,
 )
-from moe_experiments.tracking.artifacts import measure_file
-from moe_experiments.training._durable_files import write_json
 from moe_experiments.training._evaluation_eligibility import (
     finished_evaluation,
     recovery_history,

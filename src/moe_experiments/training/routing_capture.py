@@ -18,9 +18,10 @@ from moe_experiments.tracking import (
     ArtifactPublisher,
     LocalStore,
     failure_guard,
+    measure_file,
+    sync_directory,
+    sync_file,
 )
-from moe_experiments.tracking.artifacts import measure_file
-from moe_experiments.training._durable_files import sync_directory, sync_file
 from moe_experiments.training._routing_trace import (
     PENDING_TRACE_FILENAME,
     TRACE_FILENAME,

@@ -7,7 +7,7 @@ from typing import cast
 
 import torch
 
-from moe_experiments.training._artifact_files import measure_file
+from moe_experiments.tracking import measure_file
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
     CheckpointRecord,

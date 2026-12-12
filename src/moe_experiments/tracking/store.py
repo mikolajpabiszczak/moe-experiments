@@ -1,4 +1,3 @@
-import os
 import shutil
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -10,18 +9,20 @@ from loguru import logger
 from mlflow.entities import Run, ViewType
 from mlflow.tracking.client import MlflowClient
 
+from moe_experiments.tracking.files import sync_directory
 
-def _sqlite_tracking_uri(*, database_path: Path) -> str:
+
+def sqlite_tracking_uri(*, database_path: Path) -> str:
+    """Build the percent-encoded URI for a local SQLite MLflow store.
+
+    Args:
+        database_path: Local path to the MLflow SQLite database file.
+
+    Returns:
+        Percent-encoded SQLite tracking URI.
+    """
     encoded_path = quote(string=database_path.as_posix(), safe="/")
     return f"sqlite:///{encoded_path}"
-
-
-def _sync_directory(*, path: Path) -> None:
-    descriptor = os.open(path=path, flags=os.O_RDONLY)
-    try:
-        os.fsync(fd=descriptor)
-    finally:
-        os.close(fd=descriptor)
 
 
 def validate_run_id(*, run_id: str) -> None:
@@ -85,9 +86,9 @@ def create_staging_workspace(*, directory: Path, run_id: str) -> Path:
     workspace = staging_workspace(directory=directory, run_id=run_id)
     staging = workspace.parent
     staging.mkdir(exist_ok=True)
-    _sync_directory(path=directory)
+    sync_directory(path=directory)
     workspace.mkdir()
-    _sync_directory(path=staging)
+    sync_directory(path=staging)
     return workspace
 
 
@@ -141,7 +142,7 @@ class LocalStore:
         self._database_path = database_path
         self._artifact_root = artifact_root
         self._client = MlflowClient(
-            tracking_uri=_sqlite_tracking_uri(database_path=database_path)
+            tracking_uri=sqlite_tracking_uri(database_path=database_path)
         )
 
     @property
@@ -278,7 +279,7 @@ class LocalStore:
         workspace = self.workspace(run_id=run_id)
         if workspace.exists():
             shutil.rmtree(path=workspace)
-            _sync_directory(path=workspace.parent)
+            sync_directory(path=workspace.parent)
 
     def validate_attempt_chain(
         self,
@@ -320,6 +321,34 @@ class LocalStore:
         return ordered
 
 
+def record_run_failure(
+    *,
+    client: MlflowClient,
+    run_id: str,
+    interrupted: bool,
+    known_running: bool = False,
+) -> None:
+    """Record failure without replacing a caller's original error.
+
+    Args:
+        client: Client connected to the run's local tracking store.
+        run_id: MLflow run receiving the terminal status.
+        interrupted: Whether the work ended through a keyboard interrupt.
+        known_running: Whether the caller already established RUNNING status.
+    """
+    try:
+        if not known_running and (
+            client.get_run(run_id=run_id).info.status != "RUNNING"
+        ):
+            return
+        status = "KILLED" if interrupted else "FAILED"
+        client.set_terminated(run_id=run_id, status=status)
+    except Exception as cleanup_error:
+        logger.exception(
+            "Could not record failure for run {}: {}", run_id, cleanup_error
+        )
+
+
 @contextmanager
 def failure_guard(
     *, client: MlflowClient, run_id: str, known_running: bool = False
@@ -340,23 +369,10 @@ def failure_guard(
     try:
         yield
     except BaseException as error:
-        try:
-            if (
-                known_running
-                or client.get_run(run_id=run_id).info.status == "RUNNING"
-            ):
-                client.set_terminated(
-                    run_id=run_id,
-                    status=(
-                        "KILLED"
-                        if isinstance(error, KeyboardInterrupt)
-                        else "FAILED"
-                    ),
-                )
-        except Exception as cleanup_error:
-            logger.exception(
-                "Could not record failure for run {}: {}",
-                run_id,
-                cleanup_error,
-            )
+        record_run_failure(
+            client=client,
+            run_id=run_id,
+            interrupted=isinstance(error, KeyboardInterrupt),
+            known_running=known_running,
+        )
         raise

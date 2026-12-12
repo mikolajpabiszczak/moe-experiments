@@ -26,8 +26,7 @@ from moe_experiments.config.data import DataConfig
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import DataSplit
-from moe_experiments.training._artifact_files import measure_file
-from moe_experiments.training._durable_files import sync_directory, sync_file
+from moe_experiments.tracking import measure_file, sync_directory, sync_file
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.module import ClassificationModule

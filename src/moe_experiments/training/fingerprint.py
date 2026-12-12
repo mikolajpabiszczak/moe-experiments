@@ -1,5 +1,4 @@
 import hashlib
-import json
 import platform
 import subprocess
 from dataclasses import dataclass
@@ -8,10 +7,8 @@ from pathlib import Path
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.split import DataSplit
-
-type JsonValue = (
-    str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
-)
+from moe_experiments.tracking import canonical_json_bytes, measure_file
+from moe_experiments.tracking.files import JsonValue
 
 _SCHEMA_VERSION: int = 2
 _DATASET_FILES: tuple[str, ...] = (
@@ -54,27 +51,6 @@ def _git_output(*, repository: Path, arguments: list[str]) -> str:
         text=True,
     )
     return result.stdout.strip()
-
-
-def _sha256_file(*, path: Path) -> str:
-    with path.open(mode="rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def _canonical_json_bytes(*, payload: dict[str, JsonValue]) -> bytes:
-    """Encode a JSON payload using the canonical fingerprint settings.
-
-    Returns:
-        UTF-8 bytes using sorted keys and compact separators.
-    """
-    canonical_json = json.dumps(
-        obj=payload,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
-    return canonical_json.encode(encoding="utf-8")
 
 
 def compute_fingerprint(
@@ -120,7 +96,7 @@ def compute_fingerprint(
     )
     split_values: dict[str, JsonValue] = split.model_dump(mode="json")
     dataset_values: dict[str, JsonValue] = {
-        relative_path: _sha256_file(path=data_root / relative_path)
+        relative_path: measure_file(path=data_root / relative_path)[0]
         for relative_path in _DATASET_FILES
     }
     environment_values: dict[str, JsonValue] = {
@@ -142,6 +118,6 @@ def compute_fingerprint(
         "code": code_identity,
         "environment": environment_values,
     }
-    canonical_payload = _canonical_json_bytes(payload=payload)
+    canonical_payload = canonical_json_bytes(payload=payload)
     digest = hashlib.sha256(canonical_payload).hexdigest()
     return FingerprintResult(digest=digest, payload=payload)
