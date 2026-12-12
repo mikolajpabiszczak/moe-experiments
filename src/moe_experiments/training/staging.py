@@ -11,11 +11,17 @@ from pydantic import ValidationError
 
 from moe_experiments.config.optimization.optim import OptimConfig
 from moe_experiments.config.runtime import RuntimeConfig
+from moe_experiments.tracking import (
+    canonical_json_bytes,
+    measure_file,
+    sync_directory,
+    sync_file,
+    write_json,
+)
 from moe_experiments.tracking.store import (
     create_staging_workspace,
     validate_run_id,
 )
-from moe_experiments.training._artifact_files import measure_file
 from moe_experiments.training._checkpoint_format import (
     EPOCH_BOUNDARY_STATE_KEY,
     CheckpointRecord,
@@ -25,15 +31,7 @@ from moe_experiments.training._checkpoint_format import (
     checkpoint_path,
     select_best,
 )
-from moe_experiments.training._durable_files import (
-    sync_directory,
-    sync_file,
-    write_json,
-)
-from moe_experiments.training.fingerprint import (
-    FingerprintResult,
-    _canonical_json_bytes,
-)
+from moe_experiments.training.fingerprint import FingerprintResult
 
 
 class EpochBoundaryCheckpoint(Checkpoint):
@@ -90,7 +88,7 @@ class EpochBoundaryCheckpoint(Checkpoint):
         """
         if stage != "fit":
             return
-        canonical_payload = _canonical_json_bytes(
+        canonical_payload = canonical_json_bytes(
             payload=self.fingerprint.payload
         )
         digest = hashlib.sha256(canonical_payload).hexdigest()

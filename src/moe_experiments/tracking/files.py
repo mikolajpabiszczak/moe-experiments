@@ -1,4 +1,4 @@
-"""Filesystem durability operations for local run staging."""
+"""Durability and canonical encoding for local tracking artifacts."""
 
 import json
 import os
@@ -6,6 +6,34 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import IO
+
+type JsonValue = (
+    str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
+)
+
+
+def canonical_json_bytes(*, payload: dict[str, JsonValue]) -> bytes:
+    """Encode a JSON object in the canonical tracking representation.
+
+    Args:
+        payload: JSON-compatible object to encode.
+
+    Returns:
+        UTF-8 bytes using sorted keys and compact separators.
+
+    Raises:
+        TypeError: If the payload is not JSON-serializable or mapping keys
+            cannot be sorted together.
+        ValueError: If the payload contains non-finite numbers or a cycle.
+    """
+    canonical_json = json.dumps(
+        obj=payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return canonical_json.encode(encoding="utf-8")
 
 
 def _sync_file_descriptor(*, descriptor: int) -> None:
@@ -63,8 +91,8 @@ def sync_directory(*, path: Path) -> None:
 def write_json(*, path: Path, value: object) -> None:
     """Durably replace a JSON file using a temporary file alongside it.
 
-    A failed cleanup is noted on the original error.
-    A directory sync failure is reported after replacement, without rollback.
+    A failed cleanup is noted on the original error. A directory sync failure
+    is reported after replacement, without rollback.
 
     Args:
         path: Destination in an existing directory.

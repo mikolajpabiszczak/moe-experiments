@@ -3,8 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from moe_experiments.training import _durable_files
-from moe_experiments.training._durable_files import write_json
+from moe_experiments.tracking import files, write_json
 
 
 def test_write_json_cleans_up_on_serialization_failure(tmp_path: Path) -> None:
@@ -39,10 +38,10 @@ def test_write_json_cleans_up_on_os_error(
     with monkeypatch.context() as patch:
         if boundary == "file_sync":
             patch.setattr(
-                target=_durable_files, name="_sync_file_descriptor", value=fail
+                target=files, name="_sync_file_descriptor", value=fail
             )
         else:
-            patch.setattr(target=_durable_files.os, name="replace", value=fail)
+            patch.setattr(target=files.os, name="replace", value=fail)
         with pytest.raises(
             expected_exception=OSError, match="injected filesystem failure"
         ) as caught:
@@ -76,7 +75,7 @@ def test_write_json_preserves_original_error_when_cleanup_fails(
 
     with monkeypatch.context() as patch:
         patch.setattr(
-            target=_durable_files,
+            target=files,
             name="_sync_file_descriptor",
             value=fail_sync,
         )

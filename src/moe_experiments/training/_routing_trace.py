@@ -10,7 +10,7 @@ from jaxtyping import Int
 from torch import Tensor
 
 from moe_experiments.models.moe.ffn import RoutingTrace
-from moe_experiments.training._durable_files import sync_directory, sync_file
+from moe_experiments.tracking import sync_directory, sync_file
 
 SCHEMA_VERSION: int = 1
 TRACE_FILENAME: str = "trace.pt"

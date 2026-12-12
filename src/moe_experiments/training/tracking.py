@@ -2,21 +2,21 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import override
-from urllib.parse import quote
 
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.loggers import MLFlowLogger as NativeMLFlowLogger
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
-from moe_experiments.tracking import LocalStore, failure_guard
-from moe_experiments.training._run_status import record_run_failure
-from moe_experiments.training.fingerprint import (
-    FingerprintResult,
-    JsonValue,
-    _canonical_json_bytes,
-    _git_output,
+from moe_experiments.tracking import (
+    LocalStore,
+    canonical_json_bytes,
+    failure_guard,
+    record_run_failure,
+    sqlite_tracking_uri,
 )
+from moe_experiments.tracking.files import JsonValue
+from moe_experiments.training.fingerprint import FingerprintResult, _git_output
 
 
 def validate_tracking_directory_for_repository(
@@ -84,19 +84,6 @@ def validate_tracking_directory_for_repository(
             output=result.stdout,
             stderr=result.stderr,
         )
-
-
-def sqlite_tracking_uri(*, database_path: Path) -> str:
-    """Build the percent-encoded URI used for a local SQLite store.
-
-    Args:
-        database_path: Local path to the MLflow SQLite database file.
-
-    Returns:
-        Percent-encoded SQLite tracking URI.
-    """
-    encoded_path = quote(string=database_path.as_posix(), safe="/")
-    return f"sqlite:///{encoded_path}"
 
 
 def _local_training_run(*, store: LocalStore, run_id: str) -> Run:
@@ -302,7 +289,7 @@ def create_deferred_training_run(
         )
         client.log_text(
             run_id=run_id,
-            text=_canonical_json_bytes(payload=fingerprint.payload).decode(
+            text=canonical_json_bytes(payload=fingerprint.payload).decode(
                 encoding="utf-8"
             ),
             artifact_file="fingerprint/inputs.json",

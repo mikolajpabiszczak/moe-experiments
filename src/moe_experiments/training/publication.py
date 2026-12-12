@@ -17,9 +17,14 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.tracking import (
     ArtifactPublisher,
     LocalStore,
+    canonical_json_bytes,
     failure_guard,
+    flush_and_sync,
+    measure_file,
+    sync_directory,
 )
-from moe_experiments.tracking.artifacts import ArtifactIdentity, measure_file
+from moe_experiments.tracking.artifacts import ArtifactIdentity
+from moe_experiments.tracking.files import JsonValue
 from moe_experiments.training._checkpoint_evidence import (
     validate_completed_checkpoints,
 )
@@ -27,10 +32,6 @@ from moe_experiments.training._checkpoint_format import (
     CheckpointRecord,
     LatestCheckpointRecord,
     ValidationPoint,
-)
-from moe_experiments.training._durable_files import (
-    flush_and_sync,
-    sync_directory,
 )
 from moe_experiments.training._epoch_metrics import (
     accuracy_name,
@@ -46,11 +47,7 @@ from moe_experiments.training._publication_manifest import (
     PublicationManifest,
     parse_manifest_for_download,
 )
-from moe_experiments.training.fingerprint import (
-    FingerprintResult,
-    JsonValue,
-    _canonical_json_bytes,
-)
+from moe_experiments.training.fingerprint import FingerprintResult
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
@@ -115,7 +112,7 @@ def _fingerprint(
     ):
         raise ValueError("Invalid fingerprint payload schema")
     if (
-        hashlib.sha256(_canonical_json_bytes(payload=payload)).hexdigest()
+        hashlib.sha256(canonical_json_bytes(payload=payload)).hexdigest()
         != digest
     ):
         raise ValueError("Fingerprint payload digest does not match")
@@ -397,7 +394,7 @@ def _publish_files(
     inputs = sources / FINGERPRINT_ARTIFACT
     inputs.parent.mkdir()
     inputs.write_bytes(
-        data=_canonical_json_bytes(payload=bundle.fingerprint.payload)
+        data=canonical_json_bytes(payload=bundle.fingerprint.payload)
     )
     source_files = {
         **bundle.paths,
@@ -509,7 +506,7 @@ def _published_bundle(
     if not isinstance(digest, str):
         raise ValueError("Finished run lacks fingerprint tag")
     fingerprint, config = _fingerprint(payload=payload, digest=digest)
-    if paths[FINGERPRINT_ARTIFACT].read_bytes() != _canonical_json_bytes(
+    if paths[FINGERPRINT_ARTIFACT].read_bytes() != canonical_json_bytes(
         payload=payload
     ):
         raise ValueError("Published fingerprint payload is not canonical")
