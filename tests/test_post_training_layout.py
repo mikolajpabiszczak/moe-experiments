@@ -70,3 +70,61 @@ def test_training_dependencies_point_toward_training_artifacts() -> None:
         name == publication or name.startswith(f"{publication}.")
         for name in _imports(path=_TRAINING / "build.py")
     )
+
+
+def test_checkpoint_and_publication_helpers_are_consolidated() -> None:
+    assert (_TRAINING / "checkpoints.py").is_file()
+    assert (_TRAINING / "published.py").is_file()
+    assert not (_TRAINING / "_checkpoint_format.py").exists()
+    assert not (_TRAINING / "_checkpoint_evidence.py").exists()
+    assert not (_TRAINING / "_publication_manifest.py").exists()
+
+    for path in _TRAINING.rglob(pattern="*.py"):
+        imports = _imports(path=path)
+        assert "moe_experiments.training._checkpoint_format" not in imports
+        assert "moe_experiments.training._checkpoint_evidence" not in imports
+        assert "moe_experiments.training._publication_manifest" not in imports
+        assert not any(
+            name.endswith("._local_training_run") for name in imports
+        )
+
+
+def test_read_only_publication_consumers_avoid_write_side_module() -> None:
+    expected = {
+        "moe_experiments.training.published.PublishedTraining",
+        "moe_experiments.training.published.verify_published_training",
+    }
+    for relative in (
+        Path("evaluation/inference.py"),
+        Path("evaluation/staged.py"),
+        Path("routing/capture.py"),
+        Path("training/entrypoint.py"),
+    ):
+        imports = _imports(path=_TRAINING.parents[0] / relative)
+        if relative.name == "inference.py":
+            assert expected & imports == {
+                "moe_experiments.training.published.PublishedTraining"
+            }
+        elif relative.as_posix() == "training/entrypoint.py":
+            assert (
+                "moe_experiments.training.published.verify_published_training"
+                in imports
+            )
+        else:
+            assert expected <= imports
+
+        publication = "moe_experiments.training.publication"
+        if relative.as_posix() == "training/entrypoint.py":
+            assert not any(
+                name
+                in {
+                    f"{publication}.PublishedTraining",
+                    f"{publication}.verify_published_training",
+                }
+                for name in imports
+            )
+        else:
+            assert not any(
+                name == publication or name.startswith(f"{publication}.")
+                for name in imports
+            )

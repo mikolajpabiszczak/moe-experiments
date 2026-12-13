@@ -19,7 +19,20 @@ from moe_experiments.tracking.files import JsonValue
 from moe_experiments.training.fingerprint import FingerprintResult
 
 
-def _local_training_run(*, store: LocalStore, run_id: str) -> Run:
+def local_training_run(*, store: LocalStore, run_id: str) -> Run:
+    """Read an isolated run that belongs to the training lifecycle.
+
+    Args:
+        store: Local tracking store used to resolve the run.
+        run_id: MLflow run identifier.
+
+    Returns:
+        The requested top-level training run.
+
+    Raises:
+        ValueError: If the run is an evaluation or routing child attempt.
+        MlflowException: If the run cannot be read.
+    """
     run = store.isolated_run(run_id=run_id)
     if "source_run_id" in run.data.tags or "mlflow.parentRunId" in (
         run.data.tags
@@ -47,7 +60,7 @@ class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
 
     def __init__(self, *, tracking_directory: Path, run_id: str) -> None:
         store = LocalStore(directory=tracking_directory)
-        run = _local_training_run(store=store, run_id=run_id)
+        run = local_training_run(store=store, run_id=run_id)
         if run.info.status != "RUNNING" or (
             "storage_protocol" in run.data.tags
             or "publication_state" in run.data.tags

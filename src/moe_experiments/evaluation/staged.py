@@ -31,7 +31,7 @@ from moe_experiments.tracking import (
     write_json,
 )
 from moe_experiments.training.module import ClassificationModule
-from moe_experiments.training.publication import (
+from moe_experiments.training.published import (
     PublishedTraining,
     verify_published_training,
 )
