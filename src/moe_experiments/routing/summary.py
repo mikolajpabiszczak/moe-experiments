@@ -853,9 +853,8 @@ def summarize_top2_pairs(
         destination.view(size=(-1,)).scatter_add_(
             dim=0,
             index=(
-                layer_index[:, :, 0].transpose(dim0=0, dim1=1)
-                * trace.num_classes
-                + trace.labels.view(size=(1, -1))
+                layer_index[:, :, 0] * trace.num_classes
+                + trace.labels.view(size=(-1, 1))
             ).flatten(),
             src=state.sum(dim=2).flatten(),
         )
