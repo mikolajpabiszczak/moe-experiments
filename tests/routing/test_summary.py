@@ -253,9 +253,9 @@ def _rank_trace() -> LoadedTrace:
         [[0]],
         [[0]],
     ]
-    # The first layer is fully requested; the final patch count of the
-    # second layer is absent from executed views.
-    retained = [[[True]]] * 23 + [[[False]]]
+    # The first layer is fully requested; both patch counts of Image 3's
+    # second layer are absent from executed views.
+    retained = [[[True]]] * 22 + [[[False]], [[False]]]
     return _trace(
         labels=[0, 0, 1, 1],
         layers=2,
@@ -343,7 +343,7 @@ def test_ranked_flows_include_explicit_none_state_for_executed_view() -> None:
     flows = summarize_ranked_flows(
         trace=trace, rank=0, choice_scope="first", assignment_scope="executed"
     )
-    assert flows.overall_transitions[0, :, RANK_STATE_NONE].sum().item() == 0
+    assert flows.class_transitions[1, 0, 2, RANK_STATE_NONE].item() == 1
 
 
 # E + 2 state index appended after the expert states.
