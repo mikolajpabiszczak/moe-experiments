@@ -1,3 +1,4 @@
+import inspect
 import subprocess
 from pathlib import Path
 
@@ -5,6 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from moe_experiments.cli import app
+from moe_experiments.training.entrypoint import train
 
 
 @pytest.mark.parametrize(
@@ -29,6 +31,18 @@ def test_entry_points_show_central_command_tree(
         name in result.stdout
         for name in ("data", "train", "evaluate", "recover")
     )
+
+
+def test_train_accepts_plain_python_types() -> None:
+    signature = inspect.signature(obj=train)
+
+    assert signature.parameters["config"].annotation is Path
+    assert signature.parameters["root"].annotation is Path
+    assert signature.parameters["split"].annotation is Path
+    assert signature.parameters["tracking_directory"].annotation is Path
+    assert signature.parameters["experiment_name"].annotation is str
+    assert signature.parameters["repository"].annotation is Path
+    assert signature.parameters["new_attempt"].annotation is bool
 
 
 def test_data_subapp_lists_data_commands(
