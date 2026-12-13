@@ -146,6 +146,40 @@ def _ordered_history(
     return history
 
 
+def validate_best_checkpoint(
+    *,
+    best: CheckpointRecord,
+    path: Path,
+    requires_accelerator_rng: bool,
+    requires_soft_temperature: bool,
+) -> dict[str, object]:
+    """Verify and load one published Best checkpoint.
+
+    Args:
+        best: Best recovery record with ownership already checked.
+        path: Downloaded Best checkpoint file.
+        requires_accelerator_rng: Whether the fit used MPS or CUDA.
+        requires_soft_temperature: Whether the fit used soft routing.
+
+    Returns:
+        Deserialized Best checkpoint contents for inference.
+
+    Raises:
+        ValueError: If checkpoint identity, boundary or state is invalid.
+        OSError: If the checkpoint cannot be read.
+        RuntimeError: If PyTorch cannot load the checkpoint.
+        pickle.UnpicklingError: If weights-only loading rejects the contents.
+    """
+    if best.role != "best":
+        raise ValueError("Recovery record has invalid role")
+    return _checkpoint(
+        path=path,
+        record=best,
+        requires_accelerator_rng=requires_accelerator_rng,
+        requires_soft_temperature=requires_soft_temperature,
+    )
+
+
 def validate_completed_checkpoints(
     *,
     best: CheckpointRecord,

@@ -4,7 +4,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.trainer.states import TrainerFn, TrainerStatus
@@ -26,6 +26,7 @@ from moe_experiments.tracking import (
 from moe_experiments.tracking.artifacts import ArtifactIdentity
 from moe_experiments.tracking.files import JsonValue
 from moe_experiments.training._checkpoint_evidence import (
+    validate_best_checkpoint,
     validate_completed_checkpoints,
 )
 from moe_experiments.training._checkpoint_format import (
@@ -605,6 +606,33 @@ class PublishedTraining:
     best_sha256: str
     best_epoch: int
     best_global_step: int
+    state_dict: dict[str, Any]
+
+
+def _manifest_for_run(
+    *, client: MlflowClient, run: Run, destination: Path
+) -> PublicationManifest:
+    run_id = run.info.run_id
+    tags = run.data.tags
+    if (
+        tags.get("publication_state") != "verified"
+        or tags.get("fingerprint_schema_version") != "2"
+    ):
+        raise ValueError("Finished run lacks verified publication tags")
+    directory = Path(tempfile.mkdtemp(dir=destination))
+    path = Path(
+        client.download_artifacts(
+            run_id=run_id,
+            path=MANIFEST_ARTIFACT,
+            dst_path=str(object=directory),
+        )
+    )
+    digest, _ = measure_file(path=path)
+    if tags.get("publication_manifest_sha256") != digest:
+        raise ValueError("Published manifest digest does not match its tag")
+    return parse_manifest_for_download(
+        data=_read_object(path=path), run_id=run_id
+    )
 
 
 def verify_published_training(
@@ -637,23 +665,90 @@ def verify_published_training(
         or run.data.tags.get("storage_protocol") != "staged-v1"
     ):
         raise ValueError("Source must be a FINISHED staged-v1 training run")
-    bundle = _published_bundle(
-        publisher=ArtifactPublisher(store=store),
-        run=run,
+    client = store.client
+    manifest = _manifest_for_run(
+        client=client, run=run, destination=destination
+    )
+    initial = ArtifactPublisher(store=store).download_verified(
+        run_id=run_id,
+        expected={
+            artifact: manifest.files[artifact]
+            for artifact in (
+                CONFIG_ARTIFACT,
+                FINGERPRINT_ARTIFACT,
+                BEST_RECORD_ARTIFACT,
+            )
+        },
         destination=destination,
     )
-    config = ExperimentConfig.model_validate_json(
-        json_data=bundle.paths[CONFIG_ARTIFACT].read_text(encoding="utf-8")
+    fingerprint_tag = run.data.tags.get("fingerprint")
+    if not isinstance(fingerprint_tag, str):
+        raise ValueError("Finished run lacks fingerprint tag")
+    payload = _read_object(path=initial[FINGERPRINT_ARTIFACT])
+    fingerprint, fingerprint_config = _fingerprint(
+        payload=payload, digest=fingerprint_tag
     )
+    if initial[FINGERPRINT_ARTIFACT].read_bytes() != canonical_json_bytes(
+        payload=payload
+    ):
+        raise ValueError("Published fingerprint payload is not canonical")
+    config = ExperimentConfig.model_validate_json(
+        json_data=initial[CONFIG_ARTIFACT].read_text(encoding="utf-8")
+    )
+    logged_config = config.model_dump(mode="json", exclude={"name"})
+    fingerprint_values = fingerprint_config.model_dump(
+        mode="json", exclude={"name"}
+    )
+    if logged_config != fingerprint_values:
+        raise ValueError("Logged configuration does not match fingerprint")
+    if not run.data.tags.get("git_commit") or run.data.tags.get(
+        "git_dirty"
+    ) not in {"true", "false"}:
+        raise ValueError("Run lacks Git provenance")
+    best = CheckpointRecord.model_validate(
+        obj=_read_object(path=initial[BEST_RECORD_ARTIFACT])
+    )
+    best.validate_binding(run_id=run_id, digest=fingerprint.digest)
+    if best.role != "best":
+        raise ValueError("Recovery record has invalid role")
+    checkpoint_paths = [
+        artifact
+        for artifact in manifest.files
+        if artifact.startswith("checkpoints/")
+    ]
+    if best.checkpoint not in checkpoint_paths:
+        raise ValueError("Published manifest does not match recovery records")
+    manifest.validate_checkpoints(
+        best=best.checkpoint,
+        latest=(set(checkpoint_paths) - {best.checkpoint}).pop(),
+    )
+    checkpoint_path = ArtifactPublisher(store=store).download_verified(
+        run_id=run_id,
+        expected={best.checkpoint: manifest.files[best.checkpoint]},
+        destination=destination,
+    )[best.checkpoint]
+    moe = config.model.moe
+    checkpoint = validate_best_checkpoint(
+        best=best,
+        path=checkpoint_path,
+        requires_accelerator_rng=config.runtime.device in {"mps", "cuda"},
+        requires_soft_temperature=(
+            moe is not None and moe.routing_mode == "soft_moe"
+        ),
+    )
+    state_dict = checkpoint["state_dict"]
+    if not isinstance(state_dict, dict):
+        raise ValueError("Checkpoint lacks model state")
     return PublishedTraining(
         run_id=run_id,
-        fingerprint=bundle.fingerprint.digest,
+        fingerprint=fingerprint.digest,
         config=config,
-        best_artifact=bundle.best.checkpoint,
-        best_checkpoint=bundle.paths[bundle.best.checkpoint],
-        best_sha256=bundle.best.checkpoint_sha256,
-        best_epoch=bundle.best.epoch,
-        best_global_step=bundle.best.global_step,
+        best_artifact=best.checkpoint,
+        best_checkpoint=checkpoint_path,
+        best_sha256=best.checkpoint_sha256,
+        best_epoch=best.epoch,
+        best_global_step=best.global_step,
+        state_dict=state_dict,
     )
 
 

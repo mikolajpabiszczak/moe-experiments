@@ -162,10 +162,7 @@ def prepare_inference(
     validate_execution_preflight(config=config)
     seed_everything(seed=config.seed, workers=True)
     module = build_classification_module(config=config)
-    checkpoint = torch.load(
-        f=published.best_checkpoint, map_location="cpu", weights_only=True
-    )
-    module.load_state_dict(state_dict=checkpoint["state_dict"], strict=True)
+    module.load_state_dict(state_dict=published.state_dict, strict=True)
     if module.soft_alpha is not None and (
         not torch.isfinite(input=module.soft_alpha).item()
         or module.soft_alpha.item() <= 0.0

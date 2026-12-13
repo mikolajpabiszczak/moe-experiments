@@ -27,7 +27,10 @@ from mlflow.tracking.client import MlflowClient
 from moe_experiments.config.moe import MoEConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import DataSplit
-from moe_experiments.training.build import build_classification_module
+from moe_experiments.training.build import (
+    build_classification_module,
+    prepare_inference,
+)
 from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.publication import (
     publish_training,
@@ -977,13 +980,88 @@ def test_downstream_verification_reads_best_once_without_latest_or_metrics(
             run_id=case.run_id,
             destination=destination,
         )
+        module, _ = prepare_inference(
+            published=published, root=case.staged.data.root
+        )
 
     assert published.best_artifact == record["checkpoint"]
+    for name, expected in module.state_dict().items():
+        torch.testing.assert_close(
+            actual=expected,
+            expected=published.state_dict[name],
+            rtol=0.0,
+            atol=0.0,
+        )
     assert latest["checkpoint"] not in downloads
     assert "recovery/latest.json" not in downloads
     assert metric_queries == []
     assert len(loads) == 1
     assert loads[0] == published.best_checkpoint
+
+
+@pytest.mark.parametrize(
+    argnames="defect",
+    argvalues=[
+        "manifest-tag",
+        "manifest-bytes",
+        "config-bytes",
+        "missing-tag",
+        "missing-state-tag",
+        "best-checkpoint",
+    ],
+)
+def test_downstream_verification_rejects_tampered_or_missing_evidence(
+    tmp_path: Path,
+    make_publication_case: Callable[..., PublicationCase],
+    defect: str,
+) -> None:
+    # Regression: optimization must not turn evidence defects into success.
+    case = make_publication_case()
+    write_marker(case=case)
+    publish_training(
+        tracking_directory=case.tracking_directory, run_id=case.run_id
+    )
+    record = json.loads(
+        s=downloaded(
+            case=case,
+            artifact="recovery/best.json",
+            root=tmp_path / "record",
+        )
+    )
+    run = case.client.get_run(run_id=case.run_id)
+    root = Path(unquote(string=urlparse(url=run.info.artifact_uri).path))
+    if defect == "manifest-tag":
+        case.client.set_tag(
+            run_id=case.run_id,
+            key="publication_manifest_sha256",
+            value="0" * 64,
+        )
+    elif defect == "manifest-bytes":
+        (root / "publication" / "manifest.json").write_bytes(
+            data=b"corrupted manifest"
+        )
+    elif defect == "config-bytes":
+        (root / "config" / "resolved.json").write_bytes(
+            data=b"corrupted configuration"
+        )
+    elif defect == "missing-tag":
+        case.client.delete_tag(
+            run_id=case.run_id, key="publication_manifest_sha256"
+        )
+    elif defect == "missing-state-tag":
+        case.client.delete_tag(run_id=case.run_id, key="publication_state")
+    else:
+        checkpoint = root / record["checkpoint"]
+        checkpoint.write_bytes(data=b"corrupted checkpoint")
+    destination = tmp_path / "downstream"
+    destination.mkdir()
+
+    with pytest.raises((ValueError, RuntimeError, OSError)):
+        verify_published_training(
+            tracking_directory=case.tracking_directory,
+            run_id=case.run_id,
+            destination=destination,
+        )
 
 
 def test_recovery_requires_owner_confirmation_and_completion_marker(
