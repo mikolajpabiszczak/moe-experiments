@@ -12,7 +12,7 @@ from moe_experiments.training.build import (
     validate_execution_preflight,
 )
 from moe_experiments.training.module import ClassificationModule
-from moe_experiments.training.publication import PublishedTraining
+from moe_experiments.training.published import PublishedTraining
 
 
 def prepare_inference(

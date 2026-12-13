@@ -32,7 +32,7 @@ from moe_experiments.tracking import (
     sync_file,
 )
 from moe_experiments.tracking.files import JsonValue
-from moe_experiments.training.publication import (
+from moe_experiments.training.published import (
     PublishedTraining,
     verify_published_training,
 )

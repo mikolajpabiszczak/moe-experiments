@@ -34,8 +34,8 @@ from moe_experiments.training.publication import (
     publish_training,
     record_training_completion,
     recover_publish,
-    verify_published_training,
 )
+from moe_experiments.training.published import verify_published_training
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     MLFlowInterruptCallback,

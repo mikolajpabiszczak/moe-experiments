@@ -22,7 +22,7 @@ from moe_experiments.tracking.store import (
     create_staging_workspace,
     validate_run_id,
 )
-from moe_experiments.training._checkpoint_format import (
+from moe_experiments.training.checkpoints import (
     EPOCH_BOUNDARY_STATE_KEY,
     CheckpointRecord,
     CheckpointRole,

@@ -20,8 +20,8 @@ from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.publication import (
     publish_training,
     record_training_completion,
-    verify_published_training,
 )
+from moe_experiments.training.published import verify_published_training
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     MLFlowInterruptCallback,

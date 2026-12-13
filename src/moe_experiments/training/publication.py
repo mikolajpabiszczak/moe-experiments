@@ -1,10 +1,8 @@
-import hashlib
 import json
 import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.trainer.states import TrainerFn, TrainerStatus
@@ -25,21 +23,18 @@ from moe_experiments.tracking import (
     sync_directory,
 )
 from moe_experiments.tracking.artifacts import ArtifactIdentity
-from moe_experiments.tracking.files import JsonValue
-from moe_experiments.training._checkpoint_evidence import (
-    validate_best_checkpoint,
-    validate_completed_checkpoints,
-)
-from moe_experiments.training._checkpoint_format import (
-    CheckpointRecord,
-    LatestCheckpointRecord,
-    ValidationPoint,
-)
 from moe_experiments.training._epoch_metrics import (
     accuracy_name,
     required_training_names,
 )
-from moe_experiments.training._publication_manifest import (
+from moe_experiments.training.checkpoints import (
+    CheckpointRecord,
+    LatestCheckpointRecord,
+    ValidationPoint,
+    validate_completed_checkpoints,
+)
+from moe_experiments.training.fingerprint import FingerprintResult
+from moe_experiments.training.published import (
     BEST_RECORD_ARTIFACT,
     COMPLETION_ARTIFACT,
     CONFIG_ARTIFACT,
@@ -47,13 +42,15 @@ from moe_experiments.training._publication_manifest import (
     LATEST_RECORD_ARTIFACT,
     MANIFEST_ARTIFACT,
     PublicationManifest,
-    parse_manifest_for_download,
+    manifest_for_run,
+    parse_published_fingerprint,
+    read_published_object,
+    validate_published_run,
 )
-from moe_experiments.training.fingerprint import FingerprintResult
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
-    _local_training_run,
+    local_training_run,
 )
 
 
@@ -87,54 +84,14 @@ class _PublicationFile:
     identity: ArtifactIdentity
 
 
-def _read_object(*, path: Path) -> dict[str, JsonValue]:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"Expected a regular file: {path}")
-    value = json.loads(s=path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError(f"Expected a JSON object: {path}")
-    return cast(dict[str, JsonValue], value)
-
-
-def _fingerprint(
-    *, payload: dict[str, JsonValue], digest: str
-) -> tuple[FingerprintResult, ExperimentConfig]:
-    if (
-        set(payload)
-        != {
-            "schema_version",
-            "config",
-            "split",
-            "dataset",
-            "code",
-            "environment",
-        }
-        or type(payload["schema_version"]) is not int
-        or payload["schema_version"] != 2
-    ):
-        raise ValueError("Invalid fingerprint payload schema")
-    if (
-        hashlib.sha256(canonical_json_bytes(payload=payload)).hexdigest()
-        != digest
-    ):
-        raise ValueError("Fingerprint payload digest does not match")
-    values = payload["config"]
-    if not isinstance(values, dict) or "name" in values:
-        raise ValueError("Fingerprint lacks its resolved configuration")
-    config = ExperimentConfig.model_validate(obj={**values, "name": "staged"})
-    if config.model_dump(mode="json", exclude={"name"}) != values:
-        raise ValueError(
-            "Fingerprint configuration is not complete and resolved"
-        )
-    return FingerprintResult(digest=digest, payload=payload), config
-
-
 def _read_checkpoint_records(
     *, best_file: Path, latest_file: Path, run_id: str, digest: str
 ) -> tuple[CheckpointRecord, LatestCheckpointRecord]:
-    best = CheckpointRecord.model_validate(obj=_read_object(path=best_file))
+    best = CheckpointRecord.model_validate(
+        obj=read_published_object(path=best_file)
+    )
     latest = LatestCheckpointRecord.model_validate(
-        obj=_read_object(path=latest_file)
+        obj=read_published_object(path=latest_file)
     )
     best.validate_binding(run_id=run_id, digest=digest)
     latest.validate_binding(run_id=run_id, digest=digest)
@@ -191,7 +148,9 @@ def _staged_bundle(
     workspace = LocalStore(directory=directory).workspace(run_id=run_id)
     if not workspace.is_dir() or (workspace / "checkpoints").is_symlink():
         raise ValueError("Training staging workspace is missing or unsafe")
-    fingerprint_file = _read_object(path=workspace / "fingerprint.json")
+    fingerprint_file = read_published_object(
+        path=workspace / "fingerprint.json"
+    )
     payload = fingerprint_file.get("payload")
     digest = fingerprint_file.get("digest")
     if (
@@ -200,7 +159,9 @@ def _staged_bundle(
         or not isinstance(digest, str)
     ):
         raise ValueError("Invalid staged fingerprint")
-    fingerprint, config = _fingerprint(payload=payload, digest=digest)
+    fingerprint, config = parse_published_fingerprint(
+        payload=payload, digest=digest
+    )
     best, latest = _read_checkpoint_records(
         best_file=workspace / "best.json",
         latest_file=workspace / "latest.json",
@@ -210,7 +171,7 @@ def _staged_bundle(
     marker_path = workspace / "completion.json"
     if require_completion:
         completion = _Completion.model_validate(
-            obj=_read_object(path=marker_path)
+            obj=read_published_object(path=marker_path)
         )
     else:
         if marker_path.exists() or marker_path.is_symlink():
@@ -288,7 +249,7 @@ def record_training_completion(
         MlflowException: If the training run cannot be read.
     """
     store = LocalStore(directory=tracking_directory)
-    run = _local_training_run(store=store, run_id=run_id)
+    run = local_training_run(store=store, run_id=run_id)
     directory = store.directory
     if (
         run.info.status != "RUNNING"
@@ -340,17 +301,11 @@ def record_training_completion(
 def _validate_run_contents(
     *, client: MlflowClient, run: Run, bundle: _Bundle, config_path: Path
 ) -> None:
-    values = _read_object(path=config_path)
+    values = read_published_object(path=config_path)
     config = ExperimentConfig.model_validate(obj=values)
-    if (
-        config.model_dump(mode="json", exclude={"name"})
-        != bundle.fingerprint.payload["config"]
-    ):
-        raise ValueError("Logged configuration does not match fingerprint")
-    if not run.data.tags.get("git_commit") or run.data.tags.get(
-        "git_dirty"
-    ) not in {"true", "false"}:
-        raise ValueError("Run lacks Git provenance")
+    validate_published_run(
+        run=run, fingerprint_config=bundle.config, config=config
+    )
     expected_steps = [point.global_step - 1 for point in bundle.history]
     moe = bundle.config.model.moe
     names = required_training_names(
@@ -473,7 +428,7 @@ def _published_bundle(
 ) -> _Bundle:
     client = publisher.store.client
     run_id = run.info.run_id
-    manifest = _manifest_for_run(
+    manifest = manifest_for_run(
         client=client, run=run, destination=destination
     )
     paths = publisher.download_verified(
@@ -481,11 +436,13 @@ def _published_bundle(
         expected=manifest.files,
         destination=destination,
     )
-    payload = _read_object(path=paths[FINGERPRINT_ARTIFACT])
+    payload = read_published_object(path=paths[FINGERPRINT_ARTIFACT])
     digest = run.data.tags.get("fingerprint")
     if not isinstance(digest, str):
         raise ValueError("Finished run lacks fingerprint tag")
-    fingerprint, config = _fingerprint(payload=payload, digest=digest)
+    fingerprint, config = parse_published_fingerprint(
+        payload=payload, digest=digest
+    )
     if paths[FINGERPRINT_ARTIFACT].read_bytes() != canonical_json_bytes(
         payload=payload
     ):
@@ -497,7 +454,7 @@ def _published_bundle(
         digest=digest,
     )
     completion = _Completion.model_validate(
-        obj=_read_object(path=paths[COMPLETION_ARTIFACT])
+        obj=read_published_object(path=paths[COMPLETION_ARTIFACT])
     )
     manifest.validate_checkpoints(
         best=best.checkpoint, latest=latest.checkpoint
@@ -562,182 +519,6 @@ def _publish(*, store: LocalStore, run: Run) -> None:
             store.remove_workspace(run_id=run_id)
 
 
-@dataclass(frozen=True)
-class PublishedTraining:
-    """Verified published training evidence selected for evaluation.
-
-    Attributes:
-        run_id: FINISHED staged-v1 training run identifier.
-        fingerprint: Verified training fingerprint digest.
-        config: Published resolved training configuration.
-        best_artifact: Run-relative Best checkpoint artifact path.
-        best_checkpoint: Downloaded, verified Best checkpoint file.
-        best_sha256: Best checkpoint SHA-256 digest.
-        best_epoch: Zero-based epoch that produced Best.
-        best_global_step: Optimizer updates completed at Best.
-    """
-
-    run_id: str
-    fingerprint: str
-    config: ExperimentConfig
-    best_artifact: str
-    best_checkpoint: Path
-    best_sha256: str
-    best_epoch: int
-    best_global_step: int
-    state_dict: dict[str, Any]
-
-
-def _manifest_for_run(
-    *, client: MlflowClient, run: Run, destination: Path
-) -> PublicationManifest:
-    run_id = run.info.run_id
-    tags = run.data.tags
-    if (
-        tags.get("publication_state") != "verified"
-        or tags.get("fingerprint_schema_version") != "2"
-    ):
-        raise ValueError("Finished run lacks verified publication tags")
-    directory = Path(tempfile.mkdtemp(dir=destination))
-    path = Path(
-        client.download_artifacts(
-            run_id=run_id,
-            path=MANIFEST_ARTIFACT,
-            dst_path=str(object=directory),
-        )
-    )
-    digest, _ = measure_file(path=path)
-    if tags.get("publication_manifest_sha256") != digest:
-        raise ValueError("Published manifest digest does not match its tag")
-    return parse_manifest_for_download(
-        data=_read_object(path=path), run_id=run_id
-    )
-
-
-def verify_published_training(
-    *, tracking_directory: Path, run_id: str, destination: Path
-) -> PublishedTraining:
-    """Read-only verification of a FINISHED staged-v1 training publication.
-
-    Training staging is never modified.
-
-    Args:
-        tracking_directory: Local directory containing the tracking store.
-        run_id: FINISHED staged-v1 training run identifier.
-        destination: Existing directory receiving verified downloads.
-
-    Returns:
-        The verified Best checkpoint and its published configuration.
-
-    Raises:
-        FileNotFoundError: If the tracking directory does not exist.
-        ValueError: If the run is not a FINISHED staged-v1 training run or
-            its published evidence is invalid.
-        OSError: If local files or storage operations fail.
-        RuntimeError: If a checkpoint cannot be loaded.
-        MlflowException: If a tracking or artifact operation fails.
-    """
-    store = LocalStore(directory=tracking_directory)
-    run = _local_training_run(store=store, run_id=run_id)
-    if (
-        run.info.status != "FINISHED"
-        or run.data.tags.get("storage_protocol") != "staged-v1"
-    ):
-        raise ValueError("Source must be a FINISHED staged-v1 training run")
-    client = store.client
-    manifest = _manifest_for_run(
-        client=client, run=run, destination=destination
-    )
-    initial = ArtifactPublisher(store=store).download_verified(
-        run_id=run_id,
-        expected={
-            artifact: manifest.files[artifact]
-            for artifact in (
-                CONFIG_ARTIFACT,
-                FINGERPRINT_ARTIFACT,
-                BEST_RECORD_ARTIFACT,
-            )
-        },
-        destination=destination,
-    )
-    fingerprint_tag = run.data.tags.get("fingerprint")
-    if not isinstance(fingerprint_tag, str):
-        raise ValueError("Finished run lacks fingerprint tag")
-    payload = _read_object(path=initial[FINGERPRINT_ARTIFACT])
-    fingerprint, fingerprint_config = _fingerprint(
-        payload=payload, digest=fingerprint_tag
-    )
-    if initial[FINGERPRINT_ARTIFACT].read_bytes() != canonical_json_bytes(
-        payload=payload
-    ):
-        raise ValueError("Published fingerprint payload is not canonical")
-    config = ExperimentConfig.model_validate_json(
-        json_data=initial[CONFIG_ARTIFACT].read_text(encoding="utf-8")
-    )
-    logged_config = config.model_dump(mode="json", exclude={"name"})
-    fingerprint_values = fingerprint_config.model_dump(
-        mode="json", exclude={"name"}
-    )
-    if logged_config != fingerprint_values:
-        raise ValueError("Logged configuration does not match fingerprint")
-    if not run.data.tags.get("git_commit") or run.data.tags.get(
-        "git_dirty"
-    ) not in {"true", "false"}:
-        raise ValueError("Run lacks Git provenance")
-    best = CheckpointRecord.model_validate(
-        obj=_read_object(path=initial[BEST_RECORD_ARTIFACT])
-    )
-    best.validate_binding(run_id=run_id, digest=fingerprint.digest)
-    if best.role != "best":
-        raise ValueError("Recovery record has invalid role")
-    checkpoint_paths = [
-        artifact
-        for artifact in manifest.files
-        if artifact.startswith("checkpoints/")
-    ]
-    if len(checkpoint_paths) != 2 or best.checkpoint not in checkpoint_paths:
-        raise ValueError("Published manifest does not match recovery records")
-    latest_checkpoint = (set(checkpoint_paths) - {best.checkpoint}).pop()
-    manifest.validate_checkpoints(
-        best=best.checkpoint, latest=latest_checkpoint
-    )
-    manifest_identity = manifest.files[best.checkpoint]
-    if (
-        manifest_identity.sha256 != best.checkpoint_sha256
-        or manifest_identity.bytes != best.checkpoint_bytes
-    ):
-        raise ValueError("Published manifest does not match recovery records")
-    checkpoint_path = ArtifactPublisher(store=store).download_verified(
-        run_id=run_id,
-        expected={best.checkpoint: manifest.files[best.checkpoint]},
-        destination=destination,
-    )[best.checkpoint]
-    moe = config.model.moe
-    checkpoint = validate_best_checkpoint(
-        best=best,
-        path=checkpoint_path,
-        requires_accelerator_rng=config.runtime.device in {"mps", "cuda"},
-        requires_soft_temperature=(
-            moe is not None and moe.routing_mode == "soft_moe"
-        ),
-        identity_verified=True,
-    )
-    state_dict = checkpoint["state_dict"]
-    if not isinstance(state_dict, dict):
-        raise ValueError("Checkpoint lacks model state")
-    return PublishedTraining(
-        run_id=run_id,
-        fingerprint=fingerprint.digest,
-        config=config,
-        best_artifact=best.checkpoint,
-        best_checkpoint=checkpoint_path,
-        best_sha256=best.checkpoint_sha256,
-        best_epoch=best.epoch,
-        best_global_step=best.global_step,
-        state_dict=state_dict,
-    )
-
-
 def publish_training(*, tracking_directory: Path, run_id: str) -> None:
     """Verify and publish a completed staged training attempt.
 
@@ -752,7 +533,7 @@ def publish_training(*, tracking_directory: Path, run_id: str) -> None:
         MlflowException: If a tracking or artifact operation fails.
     """
     store = LocalStore(directory=tracking_directory)
-    run = _local_training_run(store=store, run_id=run_id)
+    run = local_training_run(store=store, run_id=run_id)
     _publish(store=store, run=run)
 
 
