@@ -253,7 +253,7 @@ def summarize_image_expert_usage(
     if weighting not in ("count", "gate"):
         raise ValueError("weighting must be 'count' or 'gate'")
 
-    assignments, retained, gates, _ = _image_assignments(trace=trace)
+    assignments, retained, gates = _image_assignments(trace=trace)
     token_slice = slice(0, 1) if token_scope == "cls" else slice(1, None)
     choice_slice = slice(0, 1) if choice_scope == "first" else slice(None)
     selected_ids = assignments[:, :, token_slice, choice_slice]
@@ -297,16 +297,14 @@ def summarize_image_expert_usage(
     )
 
 
-def _image_assignments(
-    *, trace: LoadedTrace
-) -> tuple[Tensor, Tensor, Tensor, int]:
+def _image_assignments(*, trace: LoadedTrace) -> tuple[Tensor, Tensor, Tensor]:
     """Reshape assignments into image-layer-token-choice axes.
 
     Args:
         trace: Validated routing trace.
 
     Returns:
-        Expert IDs, retention flags, gates and flattened token-row count.
+        Expert IDs, retention flags and gates.
 
     Raises:
         ValueError: If trace row dimensions do not match its declared layout.
@@ -326,7 +324,7 @@ def _image_assignments(
     ids = trace.expert_ids.to(dtype=torch.int64).view(size=shape)
     retained = trace.retained.view(size=shape)
     gates = trace.gate_weights.view(size=shape)
-    return ids, retained, gates, expected_rows
+    return ids, retained, gates
 
 
 def summarize_class_expert_usage(
@@ -365,6 +363,13 @@ def summarize_class_expert_usage(
         "executed_assignments",
     ):
         raise ValueError("Invalid expert-usage denominator")
+    if (
+        assignment_scope == "requested"
+        and denominator == "executed_assignments"
+    ):
+        raise ValueError(
+            "executed_assignments denominator requires executed scope"
+        )
     usage = summarize_image_expert_usage(
         trace=trace,
         token_scope=token_scope,
@@ -515,6 +520,13 @@ def summarize_patch_ranks(
         "executed_assignments",
     ):
         raise ValueError("Invalid patch-rank denominator")
+    if (
+        assignment_scope == "requested"
+        and denominator == "executed_assignments"
+    ):
+        raise ValueError(
+            "executed_assignments denominator requires executed scope"
+        )
     usage = summarize_image_expert_usage(
         trace=trace,
         token_scope="patches",
@@ -532,7 +544,6 @@ def summarize_patch_ranks(
         equal = usage.values == value.unsqueeze(dim=2)
         nonzero = value != 0
         tie = equal.sum(dim=2) > 1
-        unique = nonzero & ~tie
         tie_state = torch.full_like(
             input=order[:, :, rank], fill_value=RANK_TIE
         )
@@ -541,11 +552,6 @@ def summarize_patch_ranks(
         )
         ranks[:, :, rank] = torch.where(
             condition=nonzero, input=selected, other=RANK_NONE
-        )
-        ranks[:, :, rank] = torch.where(
-            condition=unique,
-            input=order[:, :, rank],
-            other=ranks[:, :, rank],
         )
     if denominator == "requested_assignments":
         divisor = usage.requested_assignments_per_image
@@ -576,7 +582,9 @@ def summarize_patch_ranks(
         ),
         dtype=torch.int64,
     )
-    class_sums = torch.zeros(size=class_counts.shape, dtype=torch.float32)
+    class_mean = torch.full(
+        size=class_counts.shape, fill_value=float("nan"), dtype=torch.float32
+    )
     for class_id in range(trace.num_classes):
         class_slice = trace.labels == class_id
         counts, means = _rank_state_statistics(
@@ -585,12 +593,7 @@ def summarize_patch_ranks(
             num_experts=trace.num_experts,
         )
         class_counts[:, class_id] = counts
-        # Reconstruct sums from means and counts for shape-consistent empty
-        # class handling; empty means are NaN and yield zero sums below.
-        class_sums[:, class_id] = torch.nan_to_num(means) * counts
-    class_mean = _safe_divide(
-        numerator=class_sums, denominator=class_counts.to(dtype=torch.float32)
-    )
+        class_mean[:, class_id] = means
     return PatchRankSummary(
         image_ranks=ranks,
         image_rank_shares=rank_shares,
@@ -781,7 +784,7 @@ def summarize_top2_pairs(
         raise ValueError(
             "executed_pairs denominator requires executed assignment scope"
         )
-    ids, retained, _, _ = _image_assignments(trace=trace)
+    ids, retained, _ = _image_assignments(trace=trace)
     token_slice = slice(0, 1) if token_scope == "cls" else slice(1, None)
     selected = ids[:, :, token_slice]
     keeps = retained[:, :, token_slice]
