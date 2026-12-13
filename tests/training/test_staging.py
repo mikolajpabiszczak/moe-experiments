@@ -26,7 +26,12 @@ from moe_experiments.config.data import DataConfig
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import DataSplit
-from moe_experiments.tracking import measure_file, sync_directory, sync_file
+from moe_experiments.tracking import (
+    measure_file,
+    prepare_experiment_store,
+    sync_directory,
+    sync_file,
+)
 from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.module import ClassificationModule
@@ -34,7 +39,6 @@ from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     DeferredPublicationMLFlowLogger,
     create_deferred_training_run,
-    prepare_training_store,
 )
 from tests.data.conftest import CifarArchive
 from tests.data.conftest import cifar_archive as cifar_archive
@@ -191,7 +195,7 @@ def make_case(
         data_root=cifar_archive.root,
         repository=repository,
     )
-    tracking_directory, client, experiment_id = prepare_training_store(
+    tracking_directory, client, experiment_id = prepare_experiment_store(
         tracking_directory=tmp_path / "tracking",
         experiment_name="staging-tests",
     )

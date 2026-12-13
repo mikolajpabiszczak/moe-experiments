@@ -1,4 +1,3 @@
-import subprocess
 import sys
 from pathlib import Path
 from typing import override
@@ -12,78 +11,12 @@ from moe_experiments.tracking import (
     LocalStore,
     canonical_json_bytes,
     failure_guard,
+    git_provenance,
     record_run_failure,
     sqlite_tracking_uri,
 )
 from moe_experiments.tracking.files import JsonValue
-from moe_experiments.training.fingerprint import FingerprintResult, _git_output
-
-
-def validate_tracking_directory_for_repository(
-    *, tracking_directory: Path, repository_path: Path
-) -> None:
-    """Reject non-ignored in-repository tracking directories before setup.
-
-    Args:
-        tracking_directory: Requested local directory for MLflow storage.
-        repository_path: Git repository used for code provenance.
-
-    Raises:
-        ValueError: If `tracking_directory` is inside `repository_path` and its
-            store entries are not gitignored.
-        subprocess.CalledProcessError: If `git check-ignore` fails with an
-            error.
-        OSError: If path resolution or invoking Git fails.
-    """
-    resolved_repository = repository_path.resolve()
-    resolved_tracking = tracking_directory.resolve()
-    if not resolved_tracking.is_relative_to(other=resolved_repository):
-        return
-    if resolved_tracking == resolved_repository:
-        raise ValueError(
-            "Tracking directory inside the repository must be gitignored; "
-            "choose an external or ignored directory (for example, mlflow/)"
-        )
-    relative_directory = resolved_tracking.relative_to(
-        other=resolved_repository
-    )
-    relative_prefix = relative_directory.as_posix()
-    probes = (
-        f"{relative_prefix}/",
-        f"{relative_prefix}/mlflow.db",
-        f"{relative_prefix}/artifacts/",
-        f"{relative_prefix}/staging/",
-    )
-    for probe in probes:
-        result = subprocess.run(
-            args=[
-                "git",
-                "-C",
-                str(object=resolved_repository),
-                "check-ignore",
-                "--quiet",
-                "--no-index",
-                "--",
-                probe,
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0:
-            continue
-        if result.returncode == 1:
-            raise ValueError(
-                "Tracking directory inside the repository must be gitignored; "
-                "choose an external or ignored directory (for example, "
-                "mlflow/)"
-            )
-        raise subprocess.CalledProcessError(
-            returncode=result.returncode,
-            cmd=result.args,
-            output=result.stdout,
-            stderr=result.stderr,
-        )
+from moe_experiments.training.fingerprint import FingerprintResult
 
 
 def _local_training_run(*, store: LocalStore, run_id: str) -> Run:
@@ -177,49 +110,6 @@ class DeferredPublicationMLFlowLogger(NativeMLFlowLogger):
             super().finalize(status=status)
 
 
-def prepare_training_store(
-    *, tracking_directory: Path, experiment_name: str
-) -> tuple[Path, MlflowClient, str]:
-    """Create the local MLflow store and resolve its training experiment.
-
-    Call this only after validating material training inputs, since it creates
-    the tracking directory, SQLite database and artifact root.
-
-    Args:
-        tracking_directory: Local directory for the MLflow database and
-            artifacts.
-        experiment_name: Training experiment to create or reuse.
-
-    Returns:
-        The resolved directory, local MLflow client and experiment ID.
-
-    Raises:
-        ValueError: If storage paths are unsafe or the experiment uses another
-            artifact location.
-        IsADirectoryError: If `mlflow.db` is a directory.
-        OSError: If the local tracking store cannot be created.
-        MlflowException: If MLflow cannot create or read the experiment.
-    """
-    store = LocalStore(directory=tracking_directory, create=True)
-    directory = store.directory
-    client = store.client
-    artifact_uri = store.artifact_root.as_uri()
-    experiment = client.get_experiment_by_name(name=experiment_name)
-    if experiment is None:
-        experiment_id = client.create_experiment(
-            name=experiment_name, artifact_location=artifact_uri
-        )
-    else:
-        if experiment.artifact_location != artifact_uri:
-            raise ValueError(
-                f"Experiment {experiment_name!r} artifact location "
-                f"{experiment.artifact_location!r} does not match "
-                f"{artifact_uri!r}"
-            )
-        experiment_id = experiment.experiment_id
-    return directory, client, experiment_id
-
-
 def create_deferred_training_run(
     *,
     client: MlflowClient,
@@ -256,14 +146,8 @@ def create_deferred_training_run(
         or fingerprint.payload["schema_version"] != 2
     ):
         raise ValueError("Training requires fingerprint schema version 2")
-    commit = _git_output(
-        repository=repository_path, arguments=["rev-parse", "HEAD"]
-    )
-    dirty = _git_output(
-        repository=repository_path,
-        arguments=["status", "--porcelain=v1", "--untracked-files=all"],
-    )
-    if dirty:
+    provenance = git_provenance(repository=repository_path)
+    if provenance.dirty:
         raise ValueError(
             "Repository worktree must be clean to create a training attempt"
         )
@@ -271,7 +155,7 @@ def create_deferred_training_run(
         experiment_id=experiment_id,
         run_name=run_name,
         tags={
-            "git_commit": commit,
+            "git_commit": provenance.commit,
             "git_dirty": "false",
             "fingerprint": fingerprint.digest,
             "fingerprint_schema_version": "2",

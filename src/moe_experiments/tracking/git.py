@@ -1,5 +1,6 @@
 """Public Git command and provenance helpers for tracking workflows."""
 
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,8 +27,18 @@ def git_output(*, repository: Path, arguments: list[str]) -> str:
 
     Returns:
         Stripped standard output from Git.
+
+    Raises:
+        OSError: If Git cannot be started.
+        subprocess.CalledProcessError: If the Git command fails.
     """
-    raise NotImplementedError
+    result = subprocess.run(
+        args=["git", "--no-pager", "-C", str(object=repository), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
 
 
 def git_provenance(*, repository: Path) -> GitProvenance:
@@ -38,5 +49,20 @@ def git_provenance(*, repository: Path) -> GitProvenance:
 
     Returns:
         Commit and dirty worktree state.
+
+    Raises:
+        OSError: If Git cannot be started.
+        subprocess.CalledProcessError: If a Git command fails.
     """
-    raise NotImplementedError
+    commit = git_output(repository=repository, arguments=["rev-parse", "HEAD"])
+    dirty = bool(
+        git_output(
+            repository=repository,
+            arguments=[
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+            ],
+        )
+    )
+    return GitProvenance(commit=commit, dirty=dirty)

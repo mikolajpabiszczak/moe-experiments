@@ -6,7 +6,11 @@ from lightning.pytorch.callbacks import LearningRateMonitor
 from loguru import logger
 
 from moe_experiments.config.loader import load_config
-from moe_experiments.tracking import LocalStore
+from moe_experiments.tracking import (
+    LocalStore,
+    prepare_experiment_store,
+    validate_tracking_directory_for_repository,
+)
 from moe_experiments.training.build import (
     build_cifar100_data_module,
     build_classification_module,
@@ -22,8 +26,6 @@ from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
     MLFlowInterruptCallback,
     create_deferred_training_run,
-    prepare_training_store,
-    validate_tracking_directory_for_repository,
 )
 
 
@@ -89,7 +91,7 @@ def train(
         tracking_directory=tracking_directory,
         repository_path=repository,
     )
-    tracking_directory, client, experiment_id = prepare_training_store(
+    tracking_directory, client, experiment_id = prepare_experiment_store(
         tracking_directory=tracking_directory,
         experiment_name=experiment_name,
     )

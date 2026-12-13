@@ -26,6 +26,7 @@ from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.models.moe.ffn import MoEFFN
 from moe_experiments.models.moe.router import SoftTopKRouter
 from moe_experiments.models.transformer_block import TransformerBlock
+from moe_experiments.tracking import prepare_experiment_store
 from moe_experiments.training import tracking
 from moe_experiments.training.fingerprint import FingerprintResult
 from moe_experiments.training.module import ClassificationModule
@@ -34,7 +35,6 @@ from moe_experiments.training.tracking import (
     JsonValue,
     MLFlowInterruptCallback,
     create_deferred_training_run,
-    prepare_training_store,
 )
 from tests.models.test_vit import make_small_moe_vit, make_soft_vit
 from tests.training.conftest import (
@@ -77,7 +77,7 @@ def tracking_client(*, tmp_path: Path) -> MlflowClient:
 
 
 def make_logger(*, tmp_path: Path) -> DeferredPublicationMLFlowLogger:
-    directory, client, experiment_id = prepare_training_store(
+    directory, client, experiment_id = prepare_experiment_store(
         tracking_directory=tmp_path / "tracking dir",
         experiment_name="dense-comparison",
     )
@@ -95,7 +95,7 @@ def create_training_run(
     repository: Path,
     run_name: str = "dense-seed-3",
 ) -> tuple[DeferredPublicationMLFlowLogger, str]:
-    directory, client, experiment_id = prepare_training_store(
+    directory, client, experiment_id = prepare_experiment_store(
         tracking_directory=tmp_path / "tracking dir",
         experiment_name="dense-comparison",
     )
@@ -486,7 +486,7 @@ def test_rejects_existing_experiment_artifact_mismatch(
     )
 
     with pytest.raises(ValueError, match="artifact location"):
-        prepare_training_store(
+        prepare_experiment_store(
             tracking_directory=tracking_directory,
             experiment_name="dense-comparison",
         )
@@ -529,7 +529,7 @@ def test_invalid_storage_fails_explicitly(
     with pytest.raises(
         IsADirectoryError if blocked_path == "database" else FileExistsError
     ):
-        prepare_training_store(
+        prepare_experiment_store(
             tracking_directory=tracking_directory,
             experiment_name="dense-comparison",
         )
@@ -967,7 +967,7 @@ def test_deferred_publication_rejects_another_runs_artifact_directory(
     tmp_path: Path,
 ) -> None:
     # Regression: runs must not publish into each other's artifact directories.
-    tracking_directory, client, experiment_id = prepare_training_store(
+    tracking_directory, client, experiment_id = prepare_experiment_store(
         tracking_directory=tmp_path / "tracking",
         experiment_name="deferred-publication",
     )
@@ -1023,7 +1023,7 @@ def test_tracking_uris_preserve_reserved_path_characters(
         "staged-v1"
     )
 
-    _, store_client, store_experiment_id = prepare_training_store(
+    _, store_client, store_experiment_id = prepare_experiment_store(
         tracking_directory=tracking_directory, experiment_name="reserved-path"
     )
     assert store_experiment_id == experiment_id

@@ -1,7 +1,6 @@
 """Standalone routing capture command."""
 
 import hashlib
-import json
 import os
 import tempfile
 from pathlib import Path
@@ -17,11 +16,14 @@ from moe_experiments.tracking import (
     ArtifactIdentity,
     ArtifactPublisher,
     LocalStore,
+    canonical_json_bytes,
     failure_guard,
+    file_identity,
     measure_file,
     sync_directory,
     sync_file,
 )
+from moe_experiments.tracking.files import JsonValue
 from moe_experiments.training._routing_trace import (
     PENDING_TRACE_FILENAME,
     TRACE_FILENAME,
@@ -42,7 +44,7 @@ _SOURCE_TAG: str = "capture_source_run_id"
 _IDENTITY_TAG: str = "capture_identity_sha256"
 _PREVIOUS_TAG: str = "previous_capture_run_id"
 
-type CaptureIdentity = dict[str, str | int | bool | dict[str, str]]
+type CaptureIdentity = dict[str, JsonValue]
 
 
 def _capture_identity(
@@ -116,11 +118,6 @@ def _trace_metadata(
     }
 
 
-def _file_identity(*, path: Path) -> ArtifactIdentity:
-    digest, size = measure_file(path=path)
-    return ArtifactIdentity(sha256=digest, bytes=size)
-
-
 def _evidence_tags(*, evidence: ArtifactIdentity) -> dict[str, str]:
     return {
         "trace_sha256": evidence.sha256,
@@ -151,7 +148,7 @@ def _read_published(
     )
     if path.is_symlink() or not path.is_file():
         raise ValueError("Published routing trace is not a regular file")
-    if _file_identity(path=path) != evidence:
+    if file_identity(path=path) != evidence:
         raise ValueError("Published routing trace evidence does not match")
     validate_trace(path=path, metadata=metadata, layout=layout)
     return evidence
@@ -209,7 +206,7 @@ def _recover_publication(
         if not staged.exists():
             continue
         try:
-            evidence = _file_identity(path=staged)
+            evidence = file_identity(path=staged)
             validate_trace(path=staged, metadata=metadata, layout=layout)
             if any(
                 attempt.data.tags.get(key, value) != value
@@ -377,7 +374,7 @@ def _new_capture(
             publisher=publisher,
             run_id=run_id,
             workspace=workspace,
-            evidence=_file_identity(path=staged),
+            evidence=file_identity(path=staged),
         )
     return run_id
 
@@ -501,9 +498,7 @@ def capture_routing(
         source = store.client.get_run(run_id=run_id)
         identity = _capture_identity(published=published, root=root)
         digest = hashlib.sha256(
-            json.dumps(
-                obj=identity, sort_keys=True, separators=(",", ":")
-            ).encode()
+            canonical_json_bytes(payload=identity)
         ).hexdigest()
         attempts = _matching_attempts(
             store=store, source=source, digest=digest

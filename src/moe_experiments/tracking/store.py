@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from itertools import pairwise
@@ -20,8 +21,63 @@ def validate_tracking_directory_for_repository(
     Args:
         tracking_directory: Requested local MLflow storage directory.
         repository_path: Git repository used for code provenance.
+
+    Raises:
+        ValueError: If an in-repository tracking directory or required store
+            entry is not gitignored.
+        subprocess.CalledProcessError: If `git check-ignore` fails with an
+            error.
+        OSError: If path resolution or Git invocation fails.
     """
-    raise NotImplementedError
+    resolved_repository = repository_path.resolve()
+    resolved_tracking = tracking_directory.resolve()
+    if not resolved_tracking.is_relative_to(other=resolved_repository):
+        return
+    if resolved_tracking == resolved_repository:
+        raise ValueError(
+            "Tracking directory inside the repository must be gitignored; "
+            "choose an external or ignored directory (for example, mlflow/)"
+        )
+    relative_directory = resolved_tracking.relative_to(
+        other=resolved_repository
+    )
+    relative_prefix = relative_directory.as_posix()
+    probes = (
+        f"{relative_prefix}/",
+        f"{relative_prefix}/mlflow.db",
+        f"{relative_prefix}/artifacts/",
+        f"{relative_prefix}/staging/",
+    )
+    for probe in probes:
+        result = subprocess.run(
+            args=[
+                "git",
+                "-C",
+                str(object=resolved_repository),
+                "check-ignore",
+                "--quiet",
+                "--no-index",
+                "--",
+                probe,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0:
+            continue
+        if result.returncode == 1:
+            raise ValueError(
+                "Tracking directory inside the repository must be gitignored; "
+                "choose an external or ignored directory (for example, "
+                "mlflow/)"
+            )
+        raise subprocess.CalledProcessError(
+            returncode=result.returncode,
+            cmd=result.args,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
 
 
 def prepare_experiment_store(
@@ -35,8 +91,32 @@ def prepare_experiment_store(
 
     Returns:
         Resolved directory, MLflow client and experiment identifier.
+
+    Raises:
+        ValueError: If storage paths are unsafe or the experiment uses another
+            artifact location.
+        IsADirectoryError: If `mlflow.db` is a directory.
+        OSError: If the local tracking store cannot be created.
+        MlflowException: If MLflow cannot create or read the experiment.
     """
-    raise NotImplementedError
+    store = LocalStore(directory=tracking_directory, create=True)
+    directory = store.directory
+    client = store.client
+    artifact_uri = store.artifact_root.as_uri()
+    experiment = client.get_experiment_by_name(name=experiment_name)
+    if experiment is None:
+        experiment_id = client.create_experiment(
+            name=experiment_name, artifact_location=artifact_uri
+        )
+    else:
+        if experiment.artifact_location != artifact_uri:
+            raise ValueError(
+                f"Experiment {experiment_name!r} artifact location "
+                f"{experiment.artifact_location!r} does not match "
+                f"{artifact_uri!r}"
+            )
+        experiment_id = experiment.experiment_id
+    return directory, client, experiment_id
 
 
 def sqlite_tracking_uri(*, database_path: Path) -> str:
