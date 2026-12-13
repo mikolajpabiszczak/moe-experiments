@@ -19,6 +19,7 @@ from moe_experiments.tracking import (
     LocalStore,
     canonical_json_bytes,
     failure_guard,
+    file_identity,
     flush_and_sync,
     measure_file,
     sync_directory,
@@ -404,12 +405,11 @@ def _publish_files(
     }
     files = []
     for artifact, source in source_files.items():
-        digest, size = measure_file(path=source)
         files.append(
             _PublicationFile(
                 artifact=artifact,
                 source=source,
-                identity=ArtifactIdentity(sha256=digest, bytes=size),
+                identity=file_identity(path=source),
             )
         )
     manifest = PublicationManifest(
@@ -426,11 +426,10 @@ def _publish_files(
         data=manifest.encode(),
         encoding="utf-8",
     )
-    manifest_digest, manifest_size = measure_file(path=manifest_path)
     manifest_file = _PublicationFile(
         artifact=MANIFEST_ARTIFACT,
         source=manifest_path,
-        identity=ArtifactIdentity(sha256=manifest_digest, bytes=manifest_size),
+        identity=file_identity(path=manifest_path),
     )
     files.append(manifest_file)
     client.set_tag(
