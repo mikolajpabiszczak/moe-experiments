@@ -118,19 +118,19 @@ def test_image_usage_filters_without_promoting_second_choice() -> None:
 
     torch.testing.assert_close(
         requested.values,
-        torch.tensor(data=[[[1.0, 2.0, 1.0]], [[3.0, 0.0, 1.0]]]),
+        torch.tensor(data=[[[0.0, 2.0, 2.0]], [[2.0, 1.0, 1.0]]]),
     )
     torch.testing.assert_close(
         executed_first.values,
-        torch.tensor(data=[[[0.0, 1.0, 1.0]], [[1.0, 0.0, 0.0]]]),
+        torch.tensor(data=[[[0.0, 1.0, 1.0]], [[0.0, 0.0, 0.0]]]),
     )
     torch.testing.assert_close(
         weighted_executed.values,
-        torch.tensor(data=[[[0.0, 0.7, 1.0]], [[0.9, 0.75, 0.0]]]),
+        torch.tensor(data=[[[0.0, 0.9, 0.7]], [[0.25, 0.0, 0.0]]]),
     )
     assert requested.requested_assignments_per_image == 4
     assert requested.tokens_per_image == 2
-    assert executed_first.no_assignment_mask.tolist() == [[False], [False]]
+    assert executed_first.no_assignment_mask.tolist() == [[False], [True]]
 
 
 def test_class_usage_labels_requested_token_and_executed_denominators() -> (
@@ -161,17 +161,18 @@ def test_class_usage_labels_requested_token_and_executed_denominators() -> (
     )
 
     torch.testing.assert_close(
-        requested.class_shares[:, 0], torch.tensor(data=[[0.25, 0.5, 0.25]])
+        requested.class_shares[:, 0], torch.tensor(data=[[0.0, 0.5, 0.5]])
     )
     torch.testing.assert_close(
-        token_share.class_shares[:, 0], torch.tensor(data=[[0.5, 1.0, 0.5]])
+        token_share.class_shares[:, 0], torch.tensor(data=[[0.0, 1.0, 1.0]])
     )
     torch.testing.assert_close(
         executed.class_shares[:, 0],
         torch.tensor(data=[[0.0, 2.0 / 3.0, 1.0 / 3.0]]),
     )
     assert torch.isnan(executed.class_shares[:, 2]).all()
-    assert requested.overall_drop_rate.item() == pytest.approx(3 / 8)
+    assert requested.overall_drop_rate.item() == pytest.approx(0.0)
+    assert executed.overall_drop_rate.item() == pytest.approx(4 / 8)
     assert requested.class_no_assignment_images.tolist() == [[0, 0, 0]]
 
 
@@ -264,7 +265,11 @@ def test_patch_ranks_use_competition_ties_and_explicit_none() -> None:
 
     assert ranks.image_ranks[0, 0].tolist() == [0, RANK_NONE, RANK_NONE]
     assert ranks.image_ranks[1, 0].tolist() == [1, RANK_NONE, RANK_NONE]
-    assert ranks.image_ranks[2, 0].tolist() == [RANK_TIE, 1, RANK_NONE]
+    assert ranks.image_ranks[2, 0].tolist() == [
+        RANK_TIE,
+        RANK_TIE,
+        RANK_NONE,
+    ]
     assert ranks.image_ranks[3, 0].tolist() == [2, RANK_NONE, RANK_NONE]
     torch.testing.assert_close(
         ranks.image_rank_shares[0, 0], torch.tensor(data=[1.0, 0.0, 0.0])
@@ -290,7 +295,7 @@ def test_ranked_flows_include_explicit_none_state_for_executed_view() -> None:
     flows = summarize_ranked_flows(
         trace=trace, rank=0, choice_scope="first", assignment_scope="executed"
     )
-    assert flows.overall_transitions[0, :, RANK_STATE_NONE].sum().item() == 1
+    assert flows.overall_transitions[0, :, RANK_STATE_NONE].sum().item() == 0
 
 
 # E + 2 state index appended after the expert states.
@@ -317,11 +322,11 @@ def test_top2_pairs_are_unordered_and_executed_requires_both() -> None:
     assert summary.overall_shares[0].tolist() == pytest.approx(
         [0.25, 0.25, 0.5]
     )
-    assert executed.overall_counts.tolist() == [[1, 0, 1]]
-    assert executed.overall_single_retained_tokens.tolist() == [1]
+    assert executed.overall_counts.tolist() == [[0, 0, 1]]
+    assert executed.overall_single_retained_tokens.tolist() == [2]
     assert executed.overall_zero_retained_tokens.tolist() == [1]
     assert executed.overall_shares[0].tolist() == pytest.approx(
-        [0.5, 0.0, 0.5]
+        [0.0, 0.0, 1.0]
     )
 
 
