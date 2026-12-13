@@ -27,10 +27,8 @@ from mlflow.tracking.client import MlflowClient
 from moe_experiments.config.moe import MoEConfig
 from moe_experiments.data.datamodule import CIFAR100DataModule
 from moe_experiments.data.split import DataSplit
-from moe_experiments.training.build import (
-    build_classification_module,
-    prepare_inference,
-)
+from moe_experiments.evaluation.inference import prepare_inference
+from moe_experiments.training.build import build_classification_module
 from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.publication import (
     publish_training,

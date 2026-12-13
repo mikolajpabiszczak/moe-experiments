@@ -7,13 +7,10 @@ import typer
 
 from moe_experiments.data.download import download_dataset, verify_dataset
 from moe_experiments.data.split import write_split
+from moe_experiments.evaluation.staged import evaluate, recover_evaluation
+from moe_experiments.routing.capture import capture_routing
 from moe_experiments.training.entrypoint import train
 from moe_experiments.training.publication import recover_publish
-from moe_experiments.training.routing_capture import capture_routing
-from moe_experiments.training.staged_evaluation import (
-    evaluate,
-    recover_evaluation,
-)
 
 app: typer.Typer = typer.Typer(
     help="Run CIFAR-100 training and evaluation experiments.",

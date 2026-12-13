@@ -15,6 +15,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from torch import Tensor
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
+from moe_experiments.evaluation.eligibility import (
+    finished_evaluation,
+    recovery_history,
+    retry_recovery,
+    verify_finished_recovery,
+)
+from moe_experiments.evaluation.inference import prepare_inference
 from moe_experiments.tracking import (
     ArtifactPublisher,
     LocalStore,
@@ -23,13 +30,6 @@ from moe_experiments.tracking import (
     measure_file,
     write_json,
 )
-from moe_experiments.training._evaluation_eligibility import (
-    finished_evaluation,
-    recovery_history,
-    retry_recovery,
-    verify_finished_recovery,
-)
-from moe_experiments.training.build import prepare_inference
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
     PublishedTraining,

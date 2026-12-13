@@ -11,7 +11,15 @@ from mlflow.entities import Run, ViewType
 from torchvision.datasets import CIFAR100
 
 from moe_experiments.data.datamodule import CIFAR100DataModule
+from moe_experiments.evaluation.inference import prepare_inference
 from moe_experiments.models.vit import ViT
+from moe_experiments.routing.trace import (
+    PENDING_TRACE_FILENAME,
+    TRACE_FILENAME,
+    TraceLayout,
+    TraceRecorder,
+    validate_trace,
+)
 from moe_experiments.tracking import (
     ArtifactIdentity,
     ArtifactPublisher,
@@ -24,14 +32,6 @@ from moe_experiments.tracking import (
     sync_file,
 )
 from moe_experiments.tracking.files import JsonValue
-from moe_experiments.training._routing_trace import (
-    PENDING_TRACE_FILENAME,
-    TRACE_FILENAME,
-    TraceLayout,
-    TraceRecorder,
-    validate_trace,
-)
-from moe_experiments.training.build import prepare_inference
 from moe_experiments.training.publication import (
     PublishedTraining,
     verify_published_training,
