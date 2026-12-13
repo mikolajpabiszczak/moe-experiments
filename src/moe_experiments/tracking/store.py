@@ -12,6 +12,33 @@ from mlflow.tracking.client import MlflowClient
 from moe_experiments.tracking.files import sync_directory
 
 
+def validate_tracking_directory_for_repository(
+    *, tracking_directory: Path, repository_path: Path
+) -> None:
+    """Reject an in-repository tracking directory that is not gitignored.
+
+    Args:
+        tracking_directory: Requested local MLflow storage directory.
+        repository_path: Git repository used for code provenance.
+    """
+    raise NotImplementedError
+
+
+def prepare_experiment_store(
+    *, tracking_directory: Path, experiment_name: str
+) -> tuple[Path, MlflowClient, str]:
+    """Create a local MLflow store and resolve one experiment.
+
+    Args:
+        tracking_directory: Local directory for the database and artifacts.
+        experiment_name: Experiment to create or reuse.
+
+    Returns:
+        Resolved directory, MLflow client and experiment identifier.
+    """
+    raise NotImplementedError
+
+
 def sqlite_tracking_uri(*, database_path: Path) -> str:
     """Build the percent-encoded URI for a local SQLite MLflow store.
 

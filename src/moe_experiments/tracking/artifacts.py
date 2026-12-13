@@ -42,6 +42,18 @@ def _identity(*, path: Path) -> ArtifactIdentity:
     return ArtifactIdentity(sha256=digest, bytes=size)
 
 
+def file_identity(*, path: Path) -> ArtifactIdentity:
+    """Measure one local file as an artifact identity.
+
+    Args:
+        path: Regular local file to measure.
+
+    Returns:
+        SHA-256 digest and byte count for the file.
+    """
+    raise NotImplementedError
+
+
 def _artifact_path(*, artifact: str) -> PurePosixPath:
     path = PurePosixPath(artifact)
     if (
