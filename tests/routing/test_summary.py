@@ -330,6 +330,17 @@ def test_top2_pairs_are_unordered_and_executed_requires_both() -> None:
     )
 
 
+def test_top2_pairs_reject_executed_denominator_for_requested_scope() -> None:
+    trace = _top2_trace()
+    with pytest.raises(ValueError, match="executed_pairs"):
+        summarize_top2_pairs(
+            trace=trace,
+            token_scope="patches",
+            assignment_scope="requested",
+            denominator="executed_pairs",
+        )
+
+
 def test_top2_pairs_reject_other_top_k() -> None:
     trace = _trace(
         labels=[0],

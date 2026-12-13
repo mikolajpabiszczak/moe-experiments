@@ -151,6 +151,21 @@ def test_load_verified_capture_is_read_only(
     assert not source.staging(attempt.info.run_id).exists()
 
 
+def test_load_verified_capture_rejects_inactive_run(
+    source: Source,
+    device: torch.device,
+) -> None:
+    succeed(arguments=capture_arguments(source=source), device=device)
+    (attempt,) = captures(source=source)
+    source.client.delete_run(run_id=attempt.info.run_id)
+
+    with pytest.raises(ValueError, match="active"):
+        load_verified_capture(
+            tracking_directory=source.tracking,
+            capture_run_id=attempt.info.run_id,
+        )
+
+
 def stage_blocked_capture(
     *, source: Source, device: torch.device
 ) -> list[torch.Tensor]:
