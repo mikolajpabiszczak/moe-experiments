@@ -19,6 +19,7 @@ from moe_experiments.tracking import (
     ArtifactPublisher,
     LocalStore,
     failure_guard,
+    git_provenance,
     measure_file,
     write_json,
 )
@@ -29,7 +30,6 @@ from moe_experiments.training._evaluation_eligibility import (
     verify_finished_recovery,
 )
 from moe_experiments.training.build import prepare_inference
-from moe_experiments.training.fingerprint import _git_output
 from moe_experiments.training.module import ClassificationModule
 from moe_experiments.training.publication import (
     PublishedTraining,
@@ -165,15 +165,7 @@ def _reserve(
     repository: Path,
     previous: Run | None,
 ) -> str:
-    commit = _git_output(
-        repository=repository, arguments=["rev-parse", "HEAD"]
-    )
-    dirty = bool(
-        _git_output(
-            repository=repository,
-            arguments=["status", "--porcelain=v1", "--untracked-files=all"],
-        )
-    )
+    provenance = git_provenance(repository=repository)
     number = (
         1
         if previous is None
@@ -187,8 +179,8 @@ def _reserve(
         "publication_state": "pending",
         "checkpoint_artifact": published.best_artifact,
         "checkpoint_sha256": published.best_sha256,
-        "git_commit": commit,
-        "git_dirty": "true" if dirty else "false",
+        "git_commit": provenance.commit,
+        "git_dirty": "true" if provenance.dirty else "false",
     }
     if previous is not None:
         tags["previous_evaluation_run_id"] = previous.info.run_id

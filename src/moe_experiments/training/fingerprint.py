@@ -1,13 +1,16 @@
 import hashlib
 import platform
-import subprocess
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
 from moe_experiments.config.experiment import ExperimentConfig
 from moe_experiments.data.split import DataSplit
-from moe_experiments.tracking import canonical_json_bytes, measure_file
+from moe_experiments.tracking import (
+    canonical_json_bytes,
+    git_output,
+    measure_file,
+)
 from moe_experiments.tracking.files import JsonValue
 
 _SCHEMA_VERSION: int = 2
@@ -43,16 +46,6 @@ class FingerprintResult:
     payload: dict[str, JsonValue]
 
 
-def _git_output(*, repository: Path, arguments: list[str]) -> str:
-    result = subprocess.run(
-        args=["git", "--no-pager", "-C", str(object=repository), *arguments],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
-
-
 def compute_fingerprint(
     *,
     config: ExperimentConfig,
@@ -78,7 +71,7 @@ def compute_fingerprint(
         importlib.metadata.PackageNotFoundError: If a runtime dependency is
             not installed.
     """
-    worktree_status = _git_output(
+    worktree_status = git_output(
         repository=repository,
         arguments=["status", "--porcelain", "--untracked-files=all"],
     )
@@ -86,7 +79,7 @@ def compute_fingerprint(
         raise ValueError(
             "Repository worktree must be clean to compute a fingerprint"
         )
-    code_identity = _git_output(
+    code_identity = git_output(
         repository=repository,
         arguments=["rev-parse", "HEAD^{tree}"],
     )

@@ -37,7 +37,18 @@ def measure_file(*, path: Path) -> tuple[str, int]:
     return digest, size
 
 
-def _identity(*, path: Path) -> ArtifactIdentity:
+def file_identity(*, path: Path) -> ArtifactIdentity:
+    """Measure one local file as an artifact identity.
+
+    Args:
+        path: Regular local file to measure.
+
+    Returns:
+        SHA-256 digest and byte count for the file.
+
+    Raises:
+        OSError: If the file cannot be statted or read.
+    """
     digest, size = measure_file(path=path)
     return ArtifactIdentity(sha256=digest, bytes=size)
 
@@ -82,7 +93,7 @@ class ArtifactPublisher:
             )
             if downloaded.is_symlink() or not downloaded.is_file():
                 raise RuntimeError("Downloaded artifact is not a regular file")
-            return _identity(path=downloaded)
+            return file_identity(path=downloaded)
 
     def _stored_identity(
         self, *, run: Run, artifact: str
@@ -96,7 +107,7 @@ class ArtifactPublisher:
             )
         if not path.exists():
             return None
-        return _identity(path=path)
+        return file_identity(path=path)
 
     def publish(
         self,
@@ -139,7 +150,7 @@ class ArtifactPublisher:
                     "Artifact source filename must match the artifact path: "
                     f"{source.name} != {relative.name}"
                 )
-            desired = _identity(path=source)
+            desired = file_identity(path=source)
             if expected is not None and desired != expected.get(artifact):
                 raise RuntimeError(
                     f"Artifact source changed during publication: {artifact}"
@@ -246,7 +257,7 @@ class ArtifactPublisher:
             )
             if path.is_symlink() or not path.is_file():
                 raise RuntimeError("Downloaded artifact is not a regular file")
-            if _identity(path=path) != identity:
+            if file_identity(path=path) != identity:
                 raise RuntimeError(
                     "Published artifact failed readback verification: "
                     f"{artifact}"
