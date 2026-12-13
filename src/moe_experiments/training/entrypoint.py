@@ -1,8 +1,6 @@
 import tempfile
 from pathlib import Path
-from typing import Annotated
 
-import typer
 from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.callbacks import LearningRateMonitor
 from loguru import logger
@@ -31,27 +29,13 @@ from moe_experiments.training.tracking import (
 
 def train(
     *,
-    config: Annotated[Path, typer.Option(help="Experiment YAML recipe.")],
-    root: Annotated[Path, typer.Option(help="Prepared CIFAR-100 root.")],
-    split: Annotated[Path, typer.Option(help="Persisted split JSON input.")],
-    tracking_directory: Annotated[
-        Path,
-        typer.Option(
-            "--tracking-dir", help="Local MLflow tracking directory."
-        ),
-    ],
-    experiment_name: Annotated[
-        str, typer.Option(help="MLflow experiment label.")
-    ],
-    repository: Annotated[
-        Path, typer.Option(help="Git provenance repository.")
-    ],
-    new_attempt: Annotated[
-        bool,
-        typer.Option(
-            "--new-attempt", help="Repeat a verified successful match."
-        ),
-    ] = False,
+    config: Path,
+    root: Path,
+    split: Path,
+    tracking_directory: Path,
+    experiment_name: str,
+    repository: Path,
+    new_attempt: bool = False,
 ) -> None:
     """Fit a dense, top-k or soft MoE ViT using MLflow-owned storage.
 
