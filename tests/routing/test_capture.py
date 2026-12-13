@@ -10,9 +10,7 @@ from mlflow.tracking.client import MlflowClient
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
-from tests.training.conftest import device_advisories
-from tests.training.test_entrypoint import arguments as arguments
-from tests.training.test_staged_evaluation import (
+from tests.evaluation.test_staged import (
     Source,
     artifact_directory,
     fail,
@@ -22,6 +20,8 @@ from tests.training.test_staged_evaluation import (
     run_cli,
     succeed,
 )
+from tests.training.conftest import device_advisories
+from tests.training.test_entrypoint import arguments as arguments
 from tests.training.test_tracking import (
     capture_sqlalchemy_deprecation as capture_sqlalchemy_deprecation,
 )
