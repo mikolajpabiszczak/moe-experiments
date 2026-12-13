@@ -42,6 +42,7 @@ from moe_experiments.training.published import (
     LATEST_RECORD_ARTIFACT,
     MANIFEST_ARTIFACT,
     PublicationManifest,
+    load_published_fingerprint,
     manifest_for_run,
     parse_published_fingerprint,
     read_published_object,
@@ -436,17 +437,10 @@ def _published_bundle(
         expected=manifest.files,
         destination=destination,
     )
-    payload = read_published_object(path=paths[FINGERPRINT_ARTIFACT])
-    digest = run.data.tags.get("fingerprint")
-    if not isinstance(digest, str):
-        raise ValueError("Finished run lacks fingerprint tag")
-    fingerprint, config = parse_published_fingerprint(
-        payload=payload, digest=digest
+    fingerprint, config = load_published_fingerprint(
+        run=run, path=paths[FINGERPRINT_ARTIFACT]
     )
-    if paths[FINGERPRINT_ARTIFACT].read_bytes() != canonical_json_bytes(
-        payload=payload
-    ):
-        raise ValueError("Published fingerprint payload is not canonical")
+    digest = fingerprint.digest
     best, latest = _read_checkpoint_records(
         best_file=paths[BEST_RECORD_ARTIFACT],
         latest_file=paths[LATEST_RECORD_ARTIFACT],

@@ -171,6 +171,34 @@ def parse_published_fingerprint(
     return FingerprintResult(digest=digest, payload=payload), config
 
 
+def load_published_fingerprint(
+    *, run: Run, path: Path
+) -> tuple[FingerprintResult, ExperimentConfig]:
+    """Load and authenticate a published fingerprint artifact.
+
+    Args:
+        run: Training run expected to own the fingerprint.
+        path: Verified local fingerprint artifact.
+
+    Returns:
+        Validated fingerprint and its resolved configuration.
+
+    Raises:
+        ValueError: If the tag, schema, digest, or canonical bytes are invalid.
+        OSError: If the artifact cannot be read.
+    """
+    digest = run.data.tags.get("fingerprint")
+    if not isinstance(digest, str):
+        raise ValueError("Finished run lacks fingerprint tag")
+    payload = read_published_object(path=path)
+    fingerprint, config = parse_published_fingerprint(
+        payload=payload, digest=digest
+    )
+    if path.read_bytes() != canonical_json_bytes(payload=payload):
+        raise ValueError("Published fingerprint payload is not canonical")
+    return fingerprint, config
+
+
 def parse_manifest_for_download(
     *, data: object, run_id: str
 ) -> PublicationManifest:
@@ -323,17 +351,9 @@ def verify_published_training(
         },
         destination=destination,
     )
-    fingerprint_tag = run.data.tags.get("fingerprint")
-    if not isinstance(fingerprint_tag, str):
-        raise ValueError("Finished run lacks fingerprint tag")
-    payload = read_published_object(path=initial[FINGERPRINT_ARTIFACT])
-    fingerprint, fingerprint_config = parse_published_fingerprint(
-        payload=payload, digest=fingerprint_tag
+    fingerprint, fingerprint_config = load_published_fingerprint(
+        run=run, path=initial[FINGERPRINT_ARTIFACT]
     )
-    if initial[FINGERPRINT_ARTIFACT].read_bytes() != canonical_json_bytes(
-        payload=payload
-    ):
-        raise ValueError("Published fingerprint payload is not canonical")
     config = ExperimentConfig.model_validate_json(
         json_data=initial[CONFIG_ARTIFACT].read_text(encoding="utf-8")
     )

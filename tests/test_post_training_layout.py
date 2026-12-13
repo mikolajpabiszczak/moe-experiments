@@ -113,11 +113,18 @@ def test_read_only_publication_consumers_avoid_write_side_module() -> None:
         else:
             assert expected <= imports
 
-        assert not any(
-            name
-            in {
-                "moe_experiments.training.publication.PublishedTraining",
-                "moe_experiments.training.publication.verify_published_training",
-            }
-            for name in imports
-        )
+        publication = "moe_experiments.training.publication"
+        if relative.as_posix() == "training/entrypoint.py":
+            assert not any(
+                name
+                in {
+                    f"{publication}.PublishedTraining",
+                    f"{publication}.verify_published_training",
+                }
+                for name in imports
+            )
+        else:
+            assert not any(
+                name == publication or name.startswith(f"{publication}.")
+                for name in imports
+            )
