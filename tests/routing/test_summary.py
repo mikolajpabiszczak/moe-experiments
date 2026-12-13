@@ -378,6 +378,63 @@ def test_top2_pairs_are_unordered_and_executed_requires_both() -> None:
     )
 
 
+def test_top2_pairs_preserve_image_layer_class_aggregation() -> None:
+    # Regression: layer indices were paired with image-major class counts.
+    trace = _trace(
+        labels=[0, 1],
+        layers=2,
+        tokens=3,
+        top_k=2,
+        experts=3,
+        classes=2,
+        choices=[
+            [[0, 1]],
+            [[0, 1]],
+            [[0, 1]],
+            [[0, 1]],
+            [[0, 1]],
+            [[0, 2]],
+            [[1, 2]],
+            [[1, 2]],
+            [[1, 2]],
+            [[0, 2]],
+            [[0, 2]],
+            [[0, 2]],
+        ],
+        retained=[
+            [[True, True]],
+            [[True, False]],
+            [[False, False]],
+            [[True, True]],
+            [[False, False]],
+            [[True, True]],
+            [[True, True]],
+            [[True, True]],
+            [[True, True]],
+            [[True, True]],
+            [[False, True]],
+            [[False, False]],
+        ],
+    )
+    summary = summarize_top2_pairs(
+        trace=trace,
+        token_scope="patches",
+        assignment_scope="executed",
+        denominator="executed_pairs",
+    )
+
+    assert summary.class_single_retained_tokens.tolist() == [[1, 0], [0, 1]]
+    assert summary.class_zero_retained_tokens.tolist() == [[1, 0], [1, 1]]
+    torch.testing.assert_close(
+        summary.class_shares[:, 0],
+        torch.tensor(data=[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
+    )
+    torch.testing.assert_close(
+        summary.class_shares[:, 1],
+        torch.tensor(data=[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
+    )
+
+
 def test_top2_pairs_reject_executed_denominator_for_requested_scope() -> None:
     trace = _top2_trace()
     with pytest.raises(ValueError, match="executed_pairs"):
