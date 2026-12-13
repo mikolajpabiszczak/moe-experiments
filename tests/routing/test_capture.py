@@ -151,6 +151,43 @@ def test_load_verified_capture_is_read_only(
     assert not source.staging(attempt.info.run_id).exists()
 
 
+def test_load_verified_capture_rejects_unverified_run(
+    source: Source,
+    device: torch.device,
+) -> None:
+    succeed(arguments=capture_arguments(source=source), device=device)
+    (attempt,) = captures(source=source)
+    source.client.set_tag(
+        run_id=attempt.info.run_id, key="publication_state", value="pending"
+    )
+
+    with pytest.raises(ValueError, match="verified FINISHED"):
+        load_verified_capture(
+            tracking_directory=source.tracking,
+            capture_run_id=attempt.info.run_id,
+        )
+
+
+def test_load_verified_capture_rejects_tampered_trace(
+    source: Source,
+    device: torch.device,
+) -> None:
+    succeed(arguments=capture_arguments(source=source), device=device)
+    (attempt,) = captures(source=source)
+    trace_path = (
+        artifact_directory(client=source.client, run_id=attempt.info.run_id)
+        / "routing"
+        / "trace.pt"
+    )
+    trace_path.write_bytes(data=trace_path.read_bytes() + b"tampered")
+
+    with pytest.raises(ValueError, match="evidence does not match"):
+        load_verified_capture(
+            tracking_directory=source.tracking,
+            capture_run_id=attempt.info.run_id,
+        )
+
+
 def test_load_verified_capture_rejects_inactive_run(
     source: Source,
     device: torch.device,
