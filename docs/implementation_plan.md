@@ -982,7 +982,7 @@ Approve the capture contract before implementing or running it.
     pair analysis discrete top-2 until SoftMoE pair counting is defined.
   - Verified on synthetic CPU and selected MPS tests, with additional local
     MLflow recovery checks. Independent review resolved; Review approved.
-- [ ] **S13.3** Summarize routing traces offline (depends on S13.2).
+- [x] **S13.3** Summarize routing traces offline (depends on S13.2).
   - Use one full expert-count vector per image and layer for the selected
     view: CLS or patches, first or all choices, requested or executed
     assignments. Derive winners, runners-up, and optional lower ranks with
@@ -1004,8 +1004,23 @@ Approve the capture contract before implementing or running it.
     totals. Compare class pair frequencies with overall frequencies in the
     same model, layer, and counting view. In the executed view count a pair
     only if both assignments ran; a surviving single is not a pair.
-  - Open: precise tie handling, default denominators, and optional weighting
-    using the gate weights saved in S13.2.
+  - Open decisions were resolved: competition ties use explicit `TIE`/`NONE`
+    states rather than expert-ID tie breaking; usage defaults to requested
+    assignments and pairs default to tokens with explicit denominator options;
+    gate weighting is optional for usage only, while ranks and pairs remain
+    count-based.
+  - Implemented validated CPU trace decoding and verified read-only MLflow
+    capture loading, per-image/class expert usage and comparisons, patch-usage
+    rank flows that follow the same images, and unordered top-2 pair summaries.
+    Executed first-choice views never promote a retained secondary choice;
+    executed pairs require both choices to run, and invalid denominator scopes
+    fail explicitly. Incomplete/unverified/deleted captures and tampered bytes
+    are rejected without inference or MLflow mutation.
+  - Verified 19 routing tests, 12 staged-evaluation tests, 215 model and
+    training-entrypoint tests, Ruff lint/format and ty. Independent read-only
+    review found and resolved active/local-run validation and denominator-scope
+    gaps; final re-review found no remaining defect. No training, downloads,
+    official-test evaluation or plotting CLI ran.
 - [ ] **S13.4** Visualize and document routing (depends on S13.3).
   - Add an offline `analyze-routing` CLI and `analyze:routing` Task that take
     a capture run ID and an explicit output directory. Depend on neither
