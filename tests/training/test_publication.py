@@ -1007,6 +1007,7 @@ def test_downstream_verification_reads_best_once_without_latest_or_metrics(
         "config-bytes",
         "missing-tag",
         "missing-state-tag",
+        "single-checkpoint",
         "best-checkpoint",
     ],
 )
@@ -1050,13 +1051,44 @@ def test_downstream_verification_rejects_tampered_or_missing_evidence(
         )
     elif defect == "missing-state-tag":
         case.client.delete_tag(run_id=case.run_id, key="publication_state")
+    elif defect == "single-checkpoint":
+        manifest_path = root / "publication" / "manifest.json"
+        manifest = json.loads(s=manifest_path.read_text(encoding="utf-8"))
+        latest = (
+            read_json(path=case.staged.workspace / "latest.json")
+            if (case.staged.workspace.exists())
+            else json.loads(
+                s=downloaded(
+                    case=case,
+                    artifact="recovery/latest.json",
+                    root=tmp_path / "latest-record",
+                )
+            )
+        )
+        extra_identity = manifest["files"].pop(latest["checkpoint"])
+        manifest["files"]["config/extra.json"] = extra_identity
+        encoded = json.dumps(obj=manifest, sort_keys=True).encode()
+        manifest_path.write_bytes(data=encoded)
+        case.client.set_tag(
+            run_id=case.run_id,
+            key="publication_manifest_sha256",
+            value=hashlib.sha256(encoded).hexdigest(),
+        )
     else:
         checkpoint = root / record["checkpoint"]
         checkpoint.write_bytes(data=b"corrupted checkpoint")
     destination = tmp_path / "downstream"
     destination.mkdir()
 
-    with pytest.raises((ValueError, RuntimeError, OSError)):
+    expected = (
+        pytest.raises(
+            ValueError,
+            match="Published manifest does not match recovery records",
+        )
+        if defect == "single-checkpoint"
+        else pytest.raises((ValueError, RuntimeError, OSError))
+    )
+    with expected:
         verify_published_training(
             tracking_directory=case.tracking_directory,
             run_id=case.run_id,
