@@ -6,7 +6,7 @@ from pathlib import Path
 from pickle import UnpicklingError
 
 import torch
-from jaxtyping import Int
+from jaxtyping import Bool, Float, Int
 from torch import Tensor
 
 from moe_experiments.models.moe.ffn import RoutingTrace
@@ -16,6 +16,9 @@ SCHEMA_VERSION: int = 1
 TRACE_FILENAME: str = "trace.pt"
 PENDING_TRACE_FILENAME: str = "trace.pt.tmp"
 _LABEL_SHAPE: str = "B"
+_SAMPLE_SHAPE: str = "N"
+_OFFSET_SHAPE: str = "R_plus_1"
+_ASSIGNMENT_SHAPE: str = "A"
 
 
 @dataclass(frozen=True)
@@ -258,3 +261,70 @@ def validate_trace(
         raise ValueError(
             "Routing trace gate weights are not valid probabilities"
         )
+
+
+@dataclass(frozen=True)
+class LoadedTrace:
+    """Validated discrete routing trace tensors and dimensions on CPU.
+
+    Args:
+        labels: True class labels in test-set order, shaped (N,).
+        token_offsets: Flat assignment offsets per image-layer-token row,
+            shaped (R_plus_1,).
+        expert_ids: Router-ordered expert indices for every assignment,
+            shaped (A,).
+        retained: Dispatcher retention flags for every assignment, shaped (A,).
+        gate_weights: Raw softmax probabilities for every assignment,
+            shaped (A,).
+        layer_indices: Zero-based MoE block indices in model order.
+        tokens_per_image: Tokens per image in each layer, including CLS.
+        top_k: Number of requested router choices per token.
+        num_experts: Number of available experts per layer.
+        num_classes: Number of target label classes.
+        capture_run_id: Optional MLflow capture run ID from bundle metadata.
+        source_run_id: Optional source training run ID from bundle metadata.
+    """
+
+    labels: Int[Tensor, _SAMPLE_SHAPE]
+    token_offsets: Int[Tensor, _OFFSET_SHAPE]
+    expert_ids: Int[Tensor, _ASSIGNMENT_SHAPE]
+    retained: Bool[Tensor, _ASSIGNMENT_SHAPE]
+    gate_weights: Float[Tensor, _ASSIGNMENT_SHAPE]
+    layer_indices: tuple[int, ...]
+    tokens_per_image: int
+    top_k: int
+    num_experts: int
+    num_classes: int
+    capture_run_id: str | None = None
+    source_run_id: str | None = None
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of images recorded in the trace."""
+        return int(self.labels.shape[0])
+
+    @property
+    def num_layers(self) -> int:
+        """Return the number of routed MoE layers."""
+        return len(self.layer_indices)
+
+    @property
+    def patches_per_image(self) -> int:
+        """Return the number of patch tokens per image, excluding CLS."""
+        return self.tokens_per_image - 1
+
+
+def load_trace_file(*, path: Path) -> LoadedTrace:
+    """Decode and validate a discrete routing trace file on CPU.
+
+    Args:
+        path: Path to a serialized ``trace.pt`` bundle.
+
+    Returns:
+        Validated ``LoadedTrace`` holding CPU tensors and dimensions.
+
+    Raises:
+        ValueError: If the bundle cannot be decoded or fails validation.
+        OSError: If the file cannot be read.
+    """
+    raise NotImplementedError("S13.3 interface scaffold")

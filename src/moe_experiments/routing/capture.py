@@ -16,6 +16,7 @@ from moe_experiments.models.vit import ViT
 from moe_experiments.routing.trace import (
     PENDING_TRACE_FILENAME,
     TRACE_FILENAME,
+    LoadedTrace,
     TraceLayout,
     TraceRecorder,
     validate_trace,
@@ -532,3 +533,23 @@ def capture_routing(
     logger.info(
         "Verified routing capture run {} for source {}", capture_id, run_id
     )
+
+
+def load_verified_capture(
+    *, tracking_directory: Path, capture_run_id: str
+) -> LoadedTrace:
+    """Load and verify a published routing capture run without inference.
+
+    Args:
+        tracking_directory: Local directory containing the tracking store.
+        capture_run_id: MLflow run ID of a FINISHED verified capture run.
+
+    Returns:
+        Validated ``LoadedTrace`` decoded from the verified artifact.
+
+    Raises:
+        ValueError: If the run is missing, incomplete, unverified or tampered.
+        OSError: If tracking or artifact files cannot be accessed.
+        MlflowException: If MLflow tracking operations fail.
+    """
+    raise NotImplementedError("S13.3 interface scaffold")
