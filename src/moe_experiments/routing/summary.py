@@ -777,6 +777,10 @@ def summarize_top2_pairs(
         raise ValueError("assignment_scope must be 'requested' or 'executed'")
     if denominator not in ("tokens", "executed_pairs"):
         raise ValueError("Invalid top-2 pair denominator")
+    if assignment_scope == "requested" and denominator == "executed_pairs":
+        raise ValueError(
+            "executed_pairs denominator requires executed assignment scope"
+        )
     ids, retained, _, _ = _image_assignments(trace=trace)
     token_slice = slice(0, 1) if token_scope == "cls" else slice(1, None)
     selected = ids[:, :, token_slice]

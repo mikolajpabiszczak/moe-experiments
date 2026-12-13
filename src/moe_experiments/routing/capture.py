@@ -554,7 +554,7 @@ def load_verified_capture(
         MlflowException: If MLflow tracking operations fail.
     """
     store = LocalStore(directory=tracking_directory, create=False)
-    attempt = store.client.get_run(run_id=capture_run_id)
+    attempt = store.isolated_run(run_id=capture_run_id)
     tags = attempt.data.tags
     if (
         attempt.info.status != "FINISHED"
