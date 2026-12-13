@@ -884,6 +884,15 @@ approve their code, interfaces, tests or execution.
   publication rules. Focused tests pass (91), the remaining heavy tail passes
   (81), and Ruff, format, type and commit hooks pass. The monolithic suite has
   resource-limited timeout evidence but no assertion failure before termination.
+- **Maintenance: avoid redundant downstream publication verification.**
+  Evaluation, routing capture and `train --new-attempt` authenticate the full
+  manifest but download and deserialize only the resolved configuration,
+  fingerprint, Best record and Best checkpoint. Inference reuses the validated
+  state dictionary, while publication, recovery and ordinary fingerprint skips
+  retain full artifact and metric-history auditing. Focused publication,
+  evaluation, routing and entrypoint tests pass (79), as do Ruff, formatting,
+  type, diff and commit-hook checks. Independent review findings were resolved;
+  the review was approved. No downloads, full training or official evaluation ran.
 
 ## Phase 13: Class-conditioned expert routing
 

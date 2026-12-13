@@ -745,9 +745,10 @@ the verified run ID and fingerprint through Loguru.
 If no verified successful match exists but any matching run is incomplete,
 failed, interrupted or has invalid/unpublished artifacts, stop for inspection
 instead of starting automatically. Otherwise create a new attempt. The explicit
-`--new-attempt` option may bypass the ordinary skip only when the selected
-matching success is verified and there is no incomplete or invalid matching
-attempt; it never overrides recovery or publication checks. With no existing
+`--new-attempt` option may bypass the ordinary skip only after the lightweight
+Best-only verification of every matching FINISHED success and there is no
+incomplete or invalid matching attempt; it never overrides recovery or
+publication checks. With no existing
 match, training starts a new attempt. Task freshness cannot bypass these rules.
 
 ### Final test evaluation
@@ -759,12 +760,18 @@ there is no local result file or output-path option.
 
 **Source verification (no side effects).** The source must be an active,
 FINISHED staged-v1 training run in the selected tracking directory, not an
-evaluation attempt. Download its published manifest and every required artifact
-to a temporary directory and verify them exactly as read-only training
-publication verification does, without cleaning training staging. The verified
-`recovery/best.json` names the evaluation checkpoint; its artifact path, SHA-256,
-epoch and update are the selected identity. Reconstruct the model from the
-published `config/resolved.json` and strictly load the Best checkpoint's
+evaluation attempt. Download and authenticate the published manifest using its
+tagged SHA-256, validate its complete required-artifact inventory, then verify
+and download only the resolved configuration, fingerprint, Best recovery
+record and Best checkpoint needed by inference. Do not download or deserialize
+Latest or audit per-metric history during this downstream read-only check;
+original publication and `recover publish` retain those full checks. Verify the
+Best record's ownership, artifact identity, checkpoint contents and selected
+boundary, then reuse the already-deserialized checkpoint without another load
+or cleaning training staging. The verified `recovery/best.json` names the
+evaluation checkpoint; its artifact path, SHA-256, epoch and update are the
+selected identity. Reconstruct the model from the published
+`config/resolved.json` and strictly load the Best checkpoint's
 `state_dict`, without current YAML, device/batch overrides or optimizer
 restoration. Reject soft MoE with a nonzero auxiliary weight or a non-finite or
 non-positive selected soft temperature, an unavailable device, and missing or
@@ -1290,9 +1297,12 @@ For RUNNING, FAILED or KILLED runs, recovery requires an intact valid completion
 marker and repeats validation and artifact verification, even if a verified tag
 already exists. A FINISHED staged-v1 run is eligible only for read-only
 verification of the published manifest, its tag digest and required artifacts,
-followed by cleanup. It does not need an intact staging marker and must never
-republish or overwrite artifacts. Missing or invalid protocol, tag, manifest or
-artifacts is an error, not permission to repair a FINISHED run. Cleanup may be
+followed by cleanup. Recovery verifies the full artifact set, checkpoints and
+metric histories. Downstream consumers use the lightweight Best-only source
+verification described above. It does not need an intact staging marker and
+must never republish or overwrite artifacts. Missing or invalid protocol,
+tag, manifest or artifacts is an error, not permission to repair a FINISHED
+run. Cleanup may be
 repeated when staging is partially or entirely absent.
 
 An ordinary publication error is recorded as FAILED best-effort; a post-fit

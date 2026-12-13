@@ -30,6 +30,20 @@ Categories: Experiment, Architecture, Data, Implementation, Library, Error.
 
 ## Entries
 
+### 2026-12-13 · Implementation · Lightweight downstream publication verification
+- **Context:** Issue 07; FINISHED staged-v1 training runs consumed by evaluation,
+  routing capture and `train --new-attempt`.
+- **Observation:** publication recovery needs the full Best/Latest checkpoint
+  and metric-history audit, while downstream consumers only need an authenticated
+  manifest plus configuration, fingerprint and Best evidence. Reusing the loaded
+  Best checkpoint avoids a second `torch.load` during inference preparation.
+- **Evidence / reasoning:** the focused regression failed before the change
+  because downstream verification downloaded `checkpoints/latest-000002.ckpt`;
+  the green path downloads only manifest-selected downstream files and performs
+  zero per-metric history queries. Existing recovery remains on the full path.
+- **Consequence:** keep full auditing at publication/recovery boundaries, and use
+  Best-only verification for read-only consumers without weakening tamper checks.
+
 ### 2026-09-30 · Library · Python 3.14, but torchvision excludes 3.14.1
 - **Context:** S0.1 planning.
 - **Observation:** The project targets Python 3.14. torch 2.14.1 and

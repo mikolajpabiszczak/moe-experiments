@@ -1,3 +1,4 @@
+import tempfile
 from pathlib import Path
 from typing import Annotated
 
@@ -17,6 +18,7 @@ from moe_experiments.training.fingerprint import compute_fingerprint
 from moe_experiments.training.publication import (
     publish_training,
     record_training_completion,
+    verify_published_training,
 )
 from moe_experiments.training.staging import EpochBoundaryCheckpoint
 from moe_experiments.training.tracking import (
@@ -121,21 +123,22 @@ def train(
                 run.info.run_id,
             ),
         )
-        if new_attempt:
-            if any(run.info.status != "FINISHED" for run in matching):
-                raise ValueError(
-                    "Cannot create a new attempt while matching runs are "
-                    "incomplete, failed or interrupted"
-                )
-            publish_training(
-                tracking_directory=tracking_directory,
-                run_id=selected.info.run_id,
+        if new_attempt and any(
+            run.info.status != "FINISHED" for run in matching
+        ):
+            raise ValueError(
+                "Cannot create a new attempt while matching runs are "
+                "incomplete, failed or interrupted"
             )
-            for run in successful:
-                if run.info.run_id != selected.info.run_id:
-                    publish_training(
+        if new_attempt:
+            with tempfile.TemporaryDirectory(
+                dir=tracking_directory, prefix=".training-match-"
+            ) as temporary_name:
+                for run in successful:
+                    verify_published_training(
                         tracking_directory=tracking_directory,
                         run_id=run.info.run_id,
+                        destination=Path(temporary_name),
                     )
         else:
             publish_training(
