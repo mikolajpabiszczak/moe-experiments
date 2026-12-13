@@ -426,12 +426,22 @@ def test_top2_pairs_preserve_image_layer_class_aggregation() -> None:
     assert summary.class_single_retained_tokens.tolist() == [[1, 0], [0, 1]]
     assert summary.class_zero_retained_tokens.tolist() == [[1, 0], [1, 1]]
     torch.testing.assert_close(
+        summary.class_counts[:, 0],
+        torch.tensor(data=[[0, 0, 0], [0, 1, 0]]),
+    )
+    torch.testing.assert_close(
+        summary.class_counts[:, 1],
+        torch.tensor(data=[[0, 0, 2], [0, 0, 0]]),
+    )
+    torch.testing.assert_close(
         summary.class_shares[:, 0],
-        torch.tensor(data=[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
+        torch.tensor(data=[[float("nan")] * 3, [0.0, 1.0, 0.0]]),
+        equal_nan=True,
     )
     torch.testing.assert_close(
         summary.class_shares[:, 1],
-        torch.tensor(data=[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
+        torch.tensor(data=[[0.0, 0.0, 1.0], [float("nan")] * 3]),
+        equal_nan=True,
     )
 
 
