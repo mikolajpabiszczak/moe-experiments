@@ -78,10 +78,11 @@ def _checkpoint(
     record: CheckpointRecord,
     requires_accelerator_rng: bool,
     requires_soft_temperature: bool,
+    identity_verified: bool = False,
 ) -> dict[str, object]:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Checkpoint is not a regular file: {path}")
-    if measure_file(path=path) != (
+    if not identity_verified and measure_file(path=path) != (
         record.checkpoint_sha256,
         record.checkpoint_bytes,
     ):
@@ -152,6 +153,7 @@ def validate_best_checkpoint(
     path: Path,
     requires_accelerator_rng: bool,
     requires_soft_temperature: bool,
+    identity_verified: bool = False,
 ) -> dict[str, object]:
     """Verify and load one published Best checkpoint.
 
@@ -160,6 +162,8 @@ def validate_best_checkpoint(
         path: Downloaded Best checkpoint file.
         requires_accelerator_rng: Whether the fit used MPS or CUDA.
         requires_soft_temperature: Whether the fit used soft routing.
+        identity_verified: Whether the caller already verified the identity
+            against the recovery record.
 
     Returns:
         Deserialized Best checkpoint contents for inference.
@@ -177,6 +181,7 @@ def validate_best_checkpoint(
         record=best,
         requires_accelerator_rng=requires_accelerator_rng,
         requires_soft_temperature=requires_soft_temperature,
+        identity_verified=identity_verified,
     )
 
 

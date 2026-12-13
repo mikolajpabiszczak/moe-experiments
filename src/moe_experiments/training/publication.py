@@ -474,28 +474,8 @@ def _published_bundle(
 ) -> _Bundle:
     client = publisher.store.client
     run_id = run.info.run_id
-    tags = run.data.tags
-    if (
-        tags.get("publication_state") != "verified"
-        or tags.get("fingerprint_schema_version") != "2"
-    ):
-        raise ValueError("Finished run lacks verified publication tags")
-    manifest_directory = Path(tempfile.mkdtemp(dir=destination))
-    manifest_path = Path(
-        client.download_artifacts(
-            run_id=run_id,
-            path=MANIFEST_ARTIFACT,
-            dst_path=str(object=manifest_directory),
-        )
-    )
-    manifest_digest, manifest_size = measure_file(path=manifest_path)
-    manifest_identity = ArtifactIdentity(
-        sha256=manifest_digest, bytes=manifest_size
-    )
-    if tags.get("publication_manifest_sha256") != manifest_identity.sha256:
-        raise ValueError("Published manifest digest does not match its tag")
-    manifest = parse_manifest_for_download(
-        data=_read_object(path=manifest_path), run_id=run_id
+    manifest = _manifest_for_run(
+        client=client, run=run, destination=destination
     )
     paths = publisher.download_verified(
         run_id=run_id,
@@ -503,7 +483,7 @@ def _published_bundle(
         destination=destination,
     )
     payload = _read_object(path=paths[FINGERPRINT_ARTIFACT])
-    digest = tags.get("fingerprint")
+    digest = run.data.tags.get("fingerprint")
     if not isinstance(digest, str):
         raise ValueError("Finished run lacks fingerprint tag")
     fingerprint, config = _fingerprint(payload=payload, digest=digest)
@@ -716,12 +696,18 @@ def verify_published_training(
         for artifact in manifest.files
         if artifact.startswith("checkpoints/")
     ]
-    if best.checkpoint not in checkpoint_paths:
+    if len(checkpoint_paths) != 2 or best.checkpoint not in checkpoint_paths:
         raise ValueError("Published manifest does not match recovery records")
+    latest_checkpoint = (set(checkpoint_paths) - {best.checkpoint}).pop()
     manifest.validate_checkpoints(
-        best=best.checkpoint,
-        latest=(set(checkpoint_paths) - {best.checkpoint}).pop(),
+        best=best.checkpoint, latest=latest_checkpoint
     )
+    manifest_identity = manifest.files[best.checkpoint]
+    if (
+        manifest_identity.sha256 != best.checkpoint_sha256
+        or manifest_identity.bytes != best.checkpoint_bytes
+    ):
+        raise ValueError("Published manifest does not match recovery records")
     checkpoint_path = ArtifactPublisher(store=store).download_verified(
         run_id=run_id,
         expected={best.checkpoint: manifest.files[best.checkpoint]},
@@ -735,6 +721,7 @@ def verify_published_training(
         requires_soft_temperature=(
             moe is not None and moe.routing_mode == "soft_moe"
         ),
+        identity_verified=True,
     )
     state_dict = checkpoint["state_dict"]
     if not isinstance(state_dict, dict):
