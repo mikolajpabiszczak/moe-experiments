@@ -797,51 +797,69 @@ def summarize_top2_pairs(
         for first in range(trace.num_experts)
         for second in range(first + 1, trace.num_experts)
     )
-    pair_index = {pair: index for index, pair in enumerate(pairs)}
+    pair_lookup = torch.full(
+        size=(trace.num_experts, trace.num_experts),
+        fill_value=-1,
+        dtype=torch.int64,
+    )
+    for index, (first, second) in enumerate(pairs):
+        pair_lookup[first, second] = index
+        pair_lookup[second, first] = index
+    low = selected.amin(dim=-1)
+    high = selected.amax(dim=-1)
+    pair_ids = pair_lookup[low, high]
+    retained_count = keeps.sum(dim=-1, dtype=torch.int64)
+    counted = torch.ones_like(input=retained_count, dtype=torch.bool)
+    if assignment_scope == "executed":
+        counted = retained_count == 2
+    layer_index = torch.arange(trace.num_layers).view(size=(1, -1, 1))
+    layer_index = layer_index.expand_as(other=pair_ids)
+    class_index = trace.labels.view(size=(-1, 1, 1)).expand_as(other=pair_ids)
     count_shape = (trace.num_layers, len(pairs))
     overall = torch.zeros(size=count_shape, dtype=torch.int64)
+    overall.view(size=(-1,)).scatter_add_(
+        dim=0,
+        index=(layer_index * len(pairs) + pair_ids)[counted],
+        src=torch.ones_like(input=pair_ids[counted], dtype=torch.int64),
+    )
     by_class = torch.zeros(
         size=(trace.num_layers, trace.num_classes, len(pairs)),
         dtype=torch.int64,
     )
-    singles = torch.zeros(size=(trace.num_layers,), dtype=torch.int64)
+    by_class.view(size=(-1,)).scatter_add_(
+        dim=0,
+        index=(
+            layer_index * trace.num_classes * len(pairs)
+            + class_index * len(pairs)
+            + pair_ids
+        )[counted],
+        src=torch.ones_like(input=pair_ids[counted], dtype=torch.int64),
+    )
+    retained_singles = retained_count == 1
+    retained_zeroes = retained_count == 0
+    singles = retained_singles.sum(dim=(0, 2), dtype=torch.int64)
+    zeroes = retained_zeroes.sum(dim=(0, 2), dtype=torch.int64)
+    executed_pairs = retained_count == 2
     class_singles = torch.zeros(
         size=(trace.num_layers, trace.num_classes), dtype=torch.int64
     )
-    zeroes = torch.zeros_like(input=singles)
     class_zeroes = torch.zeros_like(input=class_singles)
-    executed_pair_counts = torch.zeros(
-        size=(trace.num_layers,), dtype=torch.int64
-    )
-    class_executed_pairs = torch.zeros(
-        size=(trace.num_layers, trace.num_classes), dtype=torch.int64
-    )
-    for image in range(trace.sample_count):
-        class_id = int(trace.labels[image].item())
-        for layer in range(trace.num_layers):
-            for token in range(selected.shape[2]):
-                keep = keeps[image, layer, token]
-                retained_count = int(keep.sum().item())
-                if retained_count == 1:
-                    singles[layer] += 1
-                    class_singles[layer, class_id] += 1
-                elif retained_count == 0:
-                    zeroes[layer] += 1
-                    class_zeroes[layer, class_id] += 1
-                if assignment_scope == "executed" and retained_count != 2:
-                    continue
-                first, second = sorted(
-                    (
-                        int(selected[image, layer, token, 0].item()),
-                        int(selected[image, layer, token, 1].item()),
-                    )
-                )
-                index = pair_index[(first, second)]
-                overall[layer, index] += 1
-                by_class[layer, class_id, index] += 1
-                if retained_count == 2:
-                    executed_pair_counts[layer] += 1
-                    class_executed_pairs[layer, class_id] += 1
+    class_executed_pairs = torch.zeros_like(input=class_singles)
+    for state, destination in (
+        (retained_singles, class_singles),
+        (retained_zeroes, class_zeroes),
+        (executed_pairs, class_executed_pairs),
+    ):
+        destination.view(size=(-1,)).scatter_add_(
+            dim=0,
+            index=(
+                layer_index[:, :, 0].transpose(dim0=0, dim1=1)
+                * trace.num_classes
+                + trace.labels.view(size=(1, -1))
+            ).flatten(),
+            src=state.sum(dim=2).flatten(),
+        )
+    executed_pair_counts = executed_pairs.sum(dim=(0, 2), dtype=torch.int64)
     tokens_per_layer = trace.sample_count * selected.shape[2]
     class_tokens = (
         torch.bincount(input=trace.labels, minlength=trace.num_classes)
