@@ -893,6 +893,14 @@ approve their code, interfaces, tests or execution.
   evaluation, routing and entrypoint tests pass (79), as do Ruff, formatting,
   type, diff and commit-hook checks. Independent review findings were resolved;
   the review was approved. No downloads, full training or official evaluation ran.
+- **Maintenance: extract post-training workflows from `training`.** Final test
+  evaluation and its eligibility rules live in `evaluation`, discrete routing
+  capture and trace encoding live in `routing`, and shared checkpoint/data
+  inference preparation lives in `evaluation.inference`. `training.build`
+  retains only training assembly and preflight concerns; package CLI wiring and
+  mirrored tests use the new packages with no stale training imports. The full
+  suite passes (907), `task check` passes, and independent read-only review found
+  no defect, contract ambiguity or evidence gap. No workflow behavior changed.
 
 ## Phase 13: Class-conditioned expert routing
 
