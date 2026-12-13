@@ -176,6 +176,20 @@ def test_class_usage_labels_requested_token_and_executed_denominators() -> (
     assert requested.class_no_assignment_images.tolist() == [[0, 0, 0]]
 
 
+def test_class_usage_rejects_executed_denominator_for_requested_scope() -> (
+    None
+):
+    # Regression: requested counts were labeled as executed-assignment shares.
+    with pytest.raises(ValueError, match="executed_assignments"):
+        summarize_class_expert_usage(
+            trace=_top2_trace(),
+            token_scope="patches",
+            choice_scope="all",
+            assignment_scope="requested",
+            denominator="executed_assignments",
+        )
+
+
 def test_executed_view_reports_images_with_no_assignment() -> None:
     trace = _trace(
         labels=[0],
@@ -274,6 +288,40 @@ def test_patch_ranks_use_competition_ties_and_explicit_none() -> None:
     torch.testing.assert_close(
         ranks.image_rank_shares[0, 0], torch.tensor(data=[1.0, 0.0, 0.0])
     )
+
+
+def test_patch_ranks_reject_executed_denominator_for_requested_scope() -> None:
+    # Regression: requested counts were labeled as executed-assignment shares.
+    with pytest.raises(ValueError, match="executed_assignments"):
+        summarize_patch_ranks(
+            trace=_rank_trace(),
+            choice_scope="first",
+            assignment_scope="requested",
+            denominator="executed_assignments",
+        )
+
+
+def test_patch_rank_class_mean_preserves_no_assignment_nan() -> None:
+    # Regression: an all-dropped class mean was converted from NaN to zero.
+    trace = _trace(
+        labels=[0],
+        layers=1,
+        tokens=3,
+        top_k=1,
+        experts=3,
+        classes=1,
+        choices=[[[0]], [[0]], [[0]]],
+        retained=[[[True]], [[False]], [[False]]],
+    )
+    summary = summarize_patch_ranks(
+        trace=trace,
+        choice_scope="first",
+        assignment_scope="executed",
+        denominator="executed_assignments",
+    )
+
+    assert torch.isnan(summary.overall_rank_mean_shares[0, :, :]).all()
+    assert torch.isnan(summary.class_rank_mean_shares[0, 0, :, :]).all()
 
 
 def test_ranked_flows_follow_same_images_not_layer_marginals() -> None:
