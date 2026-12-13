@@ -901,6 +901,16 @@ approve their code, interfaces, tests or execution.
   mirrored tests use the new packages with no stale training imports. The full
   suite passes (907), `task check` passes, and independent read-only review found
   no defect, contract ambiguity or evidence gap. No workflow behavior changed.
+- **Maintenance: consolidate training checkpoint and publication modules.**
+  Checkpoint schemas, naming, Best selection and evidence verification live in
+  `training.checkpoints`; manifest schema and read-only published-run verification
+  live in `training.published`. Full and downstream verification share one
+  fingerprint/config/Git-provenance implementation while preserving full-bundle
+  auditing versus Best-only downstream reads. `local_training_run` is public,
+  downstream consumers avoid write-side publication imports, and structural
+  tests enforce the consolidated boundaries. Focused tests pass (54), the full
+  suite passes (908), and `task check` passes. Review approved; no workflow
+  behavior or experiment contract changed.
 
 ## Phase 13: Class-conditioned expert routing
 
