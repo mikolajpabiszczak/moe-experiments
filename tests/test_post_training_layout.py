@@ -18,9 +18,12 @@ def _imports(*, path: Path) -> set[str]:
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                parts = package.split(".")[: 1 - node.level]
+                parts = package.split(".")
+                base = parts[: max(0, len(parts) - node.level + 1)]
                 module = (
-                    ".".join([*parts, node.module]) if node.module else package
+                    ".".join([*base, node.module])
+                    if node.module
+                    else ".".join(base)
                 )
             else:
                 module = node.module or ""
@@ -30,6 +33,23 @@ def _imports(*, path: Path) -> set[str]:
                 for alias in node.names
             )
     return names
+
+
+def test_relative_imports_resolve_to_full_modules(tmp_path: Path) -> None:
+    cases = (
+        (
+            "from .publication import PublishedTraining",
+            "moe_experiments.training.publication.PublishedTraining",
+        ),
+        ("from .. import evaluation", "moe_experiments.evaluation"),
+        ("from ..routing import capture", "moe_experiments.routing.capture"),
+    )
+
+    for index, (source, expected) in enumerate(cases):
+        path = tmp_path / f"case_{index}.py"
+        path.write_text(data=source, encoding="utf-8")
+
+        assert expected in _imports(path=path)
 
 
 def test_training_dependencies_point_toward_training_artifacts() -> None:
