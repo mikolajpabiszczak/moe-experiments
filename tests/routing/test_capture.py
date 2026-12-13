@@ -7,6 +7,7 @@ import yaml
 from mlflow.entities import Run
 from mlflow.tracking.client import MlflowClient
 
+from moe_experiments.routing.capture import load_verified_capture
 from tests.data.conftest import cifar_archive as cifar_archive
 from tests.data.test_datamodule import DatasetBoundary
 from tests.data.test_datamodule import dataset_boundary as dataset_boundary
@@ -124,6 +125,30 @@ def test_capture_publishes_best_trace_and_reuses_without_evaluation(
 
     succeed(arguments=source.evaluate_arguments(), device=device)
     assert len(source.attempts()) == 1
+
+
+def test_load_verified_capture_is_read_only(
+    source: Source,
+    device: torch.device,
+) -> None:
+    succeed(arguments=capture_arguments(source=source), device=device)
+    (attempt,) = captures(source=source)
+    before = attempt.data.tags
+
+    loaded = load_verified_capture(
+        tracking_directory=source.tracking,
+        capture_run_id=attempt.info.run_id,
+    )
+
+    assert loaded.capture_run_id == attempt.info.run_id
+    assert loaded.source_run_id == source.run_id
+    assert loaded.sample_count == 10000
+    assert loaded.num_layers == 2
+    assert loaded.top_k == 2
+    refreshed = source.client.get_run(run_id=attempt.info.run_id)
+    assert refreshed.data.tags == before
+    assert refreshed.info.status == "FINISHED"
+    assert not source.staging(attempt.info.run_id).exists()
 
 
 def stage_blocked_capture(
