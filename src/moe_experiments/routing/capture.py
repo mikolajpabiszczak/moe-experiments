@@ -16,8 +16,10 @@ from moe_experiments.models.vit import ViT
 from moe_experiments.routing.trace import (
     PENDING_TRACE_FILENAME,
     TRACE_FILENAME,
+    LoadedTrace,
     TraceLayout,
     TraceRecorder,
+    load_trace_file,
     validate_trace,
 )
 from moe_experiments.tracking import (
@@ -532,3 +534,61 @@ def capture_routing(
     logger.info(
         "Verified routing capture run {} for source {}", capture_id, run_id
     )
+
+
+def load_verified_capture(
+    *, tracking_directory: Path, capture_run_id: str
+) -> LoadedTrace:
+    """Load and verify a published routing capture run without inference.
+
+    Args:
+        tracking_directory: Local directory containing the tracking store.
+        capture_run_id: MLflow run ID of a FINISHED verified capture run.
+
+    Returns:
+        Validated ``LoadedTrace`` decoded from the verified artifact.
+
+    Raises:
+        ValueError: If the run is missing, incomplete, unverified or tampered.
+        OSError: If tracking or artifact files cannot be accessed.
+        MlflowException: If MLflow tracking operations fail.
+    """
+    store = LocalStore(directory=tracking_directory, create=False)
+    attempt = store.isolated_run(run_id=capture_run_id)
+    tags = attempt.data.tags
+    if (
+        attempt.info.status != "FINISHED"
+        or tags.get("publication_state") != "verified"
+        or tags.get("capture_protocol") != _PROTOCOL
+        or not tags.get("capture_source_run_id")
+    ):
+        raise ValueError("Routing capture is not a verified FINISHED capture")
+    expected = ArtifactIdentity(
+        sha256=tags.get("trace_sha256", ""),
+        bytes=int(tags.get("trace_bytes", -1)),
+    )
+    with tempfile.TemporaryDirectory(
+        dir=store.directory, prefix=".routing-analysis-"
+    ) as name:
+        destination = Path(name)
+        path = Path(
+            store.client.download_artifacts(
+                run_id=capture_run_id,
+                path=_ARTIFACT,
+                dst_path=str(destination),
+            )
+        )
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Published routing trace is not a regular file")
+        if file_identity(path=path) != expected:
+            raise ValueError("Published routing trace evidence does not match")
+        trace = load_trace_file(path=path)
+        if trace.capture_run_id != capture_run_id:
+            raise ValueError(
+                "Routing trace capture run identity does not match"
+            )
+        if trace.source_run_id != tags.get("capture_source_run_id"):
+            raise ValueError(
+                "Routing trace source run identity does not match"
+            )
+        return trace

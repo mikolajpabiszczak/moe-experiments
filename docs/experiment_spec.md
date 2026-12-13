@@ -931,6 +931,57 @@ prior run and staging and link the new attempt with `previous_capture_run_id`.
 Disclose the retry and any partial pass in reporting. Operation is sequential
 and single-owner, matching the operational assumption for official evaluation.
 
+### Offline routing summaries
+
+Offline summarization operates strictly on CPU tensors decoded from a verified
+discrete top-k trace (`routing/trace.pt`). `load_verified_capture` verifies an
+active FINISHED `routing-v1` capture run (`publication_state=verified`), checks
+its `trace_sha256` and `trace_bytes` tags against the downloaded artifact bytes,
+and validates bundle metadata, dimensions, ranges and uniform top-k offsets.
+Incomplete, unverified or tampered captures fail with `ValueError` without
+creating runs or triggering inference. `load_trace_file` validates and decodes a
+trace file directly into a `LoadedTrace`.
+
+**Counting views and weighting.** Per-image, per-layer usage vectors shaped
+`(N, M, E)` are parameterized explicitly by `token_scope` (`cls` for position 0
+or `patches` for positions `1..L-1`), `choice_scope` (`first` for router choice
+0 or `all` for choices `0..K-1`), `assignment_scope` (`requested` or `executed`)
+and `weighting` (`count` default, or `gate` summing raw softmax `gate_weights`).
+In `executed` `first` views, router choice 0 is counted only when `retained` is
+true; a surviving secondary choice is never promoted. Images with zero active
+assignments in a layer are explicitly flagged.
+
+**Denominators and class-vs-overall comparisons.** Class summaries compare
+true-class usage against overall usage in the same model, layer and view,
+reporting counts/weights, shares, signed share differences, relative lifts,
+drop rates and zero-assignment image counts. Expert usage supports explicit
+`denominator`: `requested_assignments` (default: `tokens * choices`, keeping
+capacity drops visible and avoiding zero division), `tokens` (fraction of tokens
+including each expert) and `executed_assignments` (conditional share among
+surviving assignments; `NaN` when zero ran). Empty classes yield `NaN` shares
+and lifts. Every summary records its view and denominator labels.
+
+**Patch-usage ranks and cross-layer flows.** Patch-usage ranks are count-based
+(`patches` scope) and use competition ranking with explicit `RANK_TIE = -1` and
+`RANK_NONE = -2` states rather than breaking ties by expert ID. For sorted
+descending counts `v_0 >= ... >= v_{E-1}` at rank `r`: `v_r == 0` yields
+`RANK_NONE`, `>= 2` experts sharing `v_r` yields `RANK_TIE`, and a unique expert
+yields its index `0..E-1`. Rank summaries report per-image rank states and
+shares alongside per-layer class/overall rank counts and mean shares across all
+`E + 2` states (`expert_0..expert_{E-1}`, `tie`, `none`). Cross-layer ranked
+flows follow the same image across adjacent layers `(l, l+1)` at a selected
+rank, giving each image exactly one vote across the `E + 2` states; transitions
+are never inferred from layer totals.
+
+**Unordered top-2 pairs.** Pair summarization requires discrete `top_k == 2`
+with distinct choices per token and canonicalizes pairs as `(min, max)` in
+lexicographic order `(0, 1), ..., (E-2, E-1)`. In `executed` views, a pair is
+counted only when both assignments ran; surviving singles and fully dropped
+tokens are reported separately. Pair summaries are count-based and support
+explicit `denominator`: `tokens` (default, keeping drops and singles visible)
+and `executed_pairs` (conditional share among surviving pairs; `NaN` when zero
+pairs ran).
+
 ### Pipeline and local artifacts
 
 [Taskfile.yml](../Taskfile.yml) invokes `moe-experiments` commands rather than
@@ -1542,9 +1593,9 @@ not establish what an expert learned or whether it improves accuracy.
   rejected first choice. An executed top-2 pair requires both assignments to
   have run. Label denominators and show when no assignment ran.
 
-Use the verified artifact from [routing capture](#routing-capture). Precise
-ranking ties, default denominators and gate-weighted views are decisions for
-later steps.
+Use the verified artifact from [routing capture](#routing-capture) and the
+[offline routing summaries](#offline-routing-summaries). Plotting tooling,
+output formats and CLI/Task wiring remain decisions for S13.4.
 
 ### Future optimizer support
 
