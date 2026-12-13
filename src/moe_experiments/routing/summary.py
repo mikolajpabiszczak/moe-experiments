@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
+import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
 
@@ -243,7 +244,89 @@ def summarize_image_expert_usage(
         ValueError: If the trace has no tokens for the requested scope or any
             view setting is invalid.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    if token_scope not in ("cls", "patches"):
+        raise ValueError("token_scope must be 'cls' or 'patches'")
+    if choice_scope not in ("first", "all"):
+        raise ValueError("choice_scope must be 'first' or 'all'")
+    if assignment_scope not in ("requested", "executed"):
+        raise ValueError("assignment_scope must be 'requested' or 'executed'")
+    if weighting not in ("count", "gate"):
+        raise ValueError("weighting must be 'count' or 'gate'")
+
+    assignments, retained, gates, _ = _image_assignments(trace=trace)
+    token_slice = slice(0, 1) if token_scope == "cls" else slice(1, None)
+    choice_slice = slice(0, 1) if choice_scope == "first" else slice(None)
+    selected_ids = assignments[:, :, token_slice, choice_slice]
+    selected_retained = retained[:, :, token_slice, choice_slice]
+    selected_gates = gates[:, :, token_slice, choice_slice]
+    if selected_ids.shape[2] == 0:
+        raise ValueError("The trace has no tokens for the requested scope")
+
+    included = (
+        torch.ones_like(input=selected_retained)
+        if assignment_scope == "requested"
+        else selected_retained
+    )
+    active_counts = included.sum(dim=(2, 3), dtype=torch.int64)
+    values = torch.zeros(
+        size=(*selected_ids.shape[:2], trace.num_experts), dtype=torch.float32
+    )
+    weights = (
+        selected_gates
+        if weighting == "gate"
+        else torch.ones_like(input=selected_gates)
+    )
+    weights = weights * included.to(dtype=torch.float32)
+    values.scatter_add_(
+        dim=2,
+        index=selected_ids.flatten(start_dim=2).to(dtype=torch.int64),
+        src=weights.flatten(start_dim=2),
+    )
+    tokens = 1 if token_scope == "cls" else trace.patches_per_image
+    choices = 1 if choice_scope == "first" else trace.top_k
+    return ImageExpertUsage(
+        values=values,
+        active_assignments=active_counts,
+        requested_assignments_per_image=tokens * choices,
+        tokens_per_image=tokens,
+        no_assignment_mask=active_counts == 0,
+        token_scope=token_scope,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+        weighting=weighting,
+    )
+
+
+def _image_assignments(
+    *, trace: LoadedTrace
+) -> tuple[Tensor, Tensor, Tensor, int]:
+    """Reshape assignments into image-layer-token-choice axes.
+
+    Args:
+        trace: Validated routing trace.
+
+    Returns:
+        Expert IDs, retention flags, gates and flattened token-row count.
+
+    Raises:
+        ValueError: If trace row dimensions do not match its declared layout.
+    """
+    sample_count = trace.sample_count
+    expected_rows = sample_count * trace.num_layers * trace.tokens_per_image
+    if trace.token_offsets.shape != (expected_rows + 1,):
+        raise ValueError(
+            "Routing trace token rows do not match its dimensions"
+        )
+    shape = (
+        sample_count,
+        trace.num_layers,
+        trace.tokens_per_image,
+        trace.top_k,
+    )
+    ids = trace.expert_ids.to(dtype=torch.int64).view(size=shape)
+    retained = trace.retained.view(size=shape)
+    gates = trace.gate_weights.view(size=shape)
+    return ids, retained, gates, expected_rows
 
 
 def summarize_class_expert_usage(
@@ -276,7 +359,130 @@ def summarize_class_expert_usage(
     Raises:
         ValueError: If any view or denominator setting is invalid.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    if denominator not in (
+        "requested_assignments",
+        "tokens",
+        "executed_assignments",
+    ):
+        raise ValueError("Invalid expert-usage denominator")
+    usage = summarize_image_expert_usage(
+        trace=trace,
+        token_scope=token_scope,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+        weighting=weighting,
+    )
+    class_mask = torch.nn.functional.one_hot(
+        trace.labels.to(dtype=torch.int64), num_classes=trace.num_classes
+    ).to(dtype=torch.float32)
+    class_image_counts = class_mask.sum(dim=0, dtype=torch.int64)
+    class_values = torch.einsum("nc,nme->mce", class_mask, usage.values)
+    overall_values = usage.values.sum(dim=0)
+    if denominator == "requested_assignments":
+        overall_denominator = (
+            trace.sample_count * usage.requested_assignments_per_image
+        )
+        class_denominator = (
+            class_image_counts * usage.requested_assignments_per_image
+        ).to(dtype=torch.float32)
+    elif denominator == "tokens":
+        overall_denominator = trace.sample_count * usage.tokens_per_image
+        class_denominator = (class_image_counts * usage.tokens_per_image).to(
+            dtype=torch.float32
+        )
+    else:
+        overall_denominator = usage.active_assignments.sum(dim=0).to(
+            dtype=torch.float32
+        )
+        class_denominator = torch.einsum(
+            "nc,nm->mc", class_mask, usage.active_assignments.to(torch.float32)
+        )
+    overall_shares = _safe_divide(
+        numerator=overall_values,
+        denominator=_expand_denominator(
+            denominator=overall_denominator, values=overall_values
+        ),
+    )
+    class_shares = _safe_divide(
+        numerator=class_values,
+        denominator=_expand_denominator(
+            denominator=class_denominator, values=class_values
+        ),
+    )
+    share_diff = class_shares - overall_shares.unsqueeze(dim=1)
+    relative_lift = _safe_divide(
+        numerator=class_shares, denominator=overall_shares.unsqueeze(dim=1)
+    )
+
+    requested = usage.requested_assignments_per_image
+    if assignment_scope == "requested":
+        dropped = torch.zeros_like(input=usage.active_assignments)
+    else:
+        dropped = requested - usage.active_assignments
+    overall_drop_rate = dropped.sum(dim=0).to(torch.float32) / (
+        trace.sample_count * requested
+    )
+    class_dropped = torch.einsum(
+        "nc,nm->mc", class_mask, dropped.to(dtype=torch.float32)
+    )
+    class_drop_rate = _safe_divide(
+        numerator=class_dropped,
+        denominator=(class_image_counts * requested)
+        .to(torch.float32)
+        .unsqueeze(dim=0),
+    )
+    overall_none = usage.no_assignment_mask.sum(dim=0, dtype=torch.int64)
+    class_none = torch.einsum(
+        "nc,nm->mc", class_mask, usage.no_assignment_mask.to(torch.float32)
+    ).to(dtype=torch.int64)
+    return ClassExpertUsageSummary(
+        class_image_counts=class_image_counts,
+        overall_values=overall_values,
+        class_values=class_values,
+        overall_shares=overall_shares,
+        class_shares=class_shares,
+        share_diff=share_diff,
+        relative_lift=relative_lift,
+        overall_no_assignment_images=overall_none,
+        class_no_assignment_images=class_none,
+        overall_drop_rate=overall_drop_rate,
+        class_drop_rate=class_drop_rate,
+        token_scope=token_scope,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+        denominator=denominator,
+        weighting=weighting,
+    )
+
+
+def _expand_denominator(
+    *, denominator: Tensor | int, values: Tensor
+) -> Tensor:
+    """Broadcast a denominator over expert or pair values.
+
+    Returns:
+        Denominator tensor expanded to the shape of ``values``.
+    """
+    tensor = torch.as_tensor(data=denominator, dtype=torch.float32)
+    return tensor.unsqueeze(dim=-1).expand_as(other=values)
+
+
+def _safe_divide(*, numerator: Tensor, denominator: Tensor) -> Tensor:
+    """Divide finite numerators while preserving zero-denominator states.
+
+    Returns:
+        Quotient with ``NaN`` where the denominator is zero.
+    """
+    quotient = numerator / torch.where(
+        condition=denominator == 0,
+        input=torch.ones_like(input=denominator),
+        other=denominator,
+    )
+    return torch.where(
+        condition=denominator == 0,
+        input=torch.full_like(input=numerator, fill_value=float("nan")),
+        other=quotient,
+    )
 
 
 def summarize_patch_ranks(
@@ -303,7 +509,155 @@ def summarize_patch_ranks(
     Raises:
         ValueError: If the trace has no patch tokens or any setting is invalid.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    if denominator not in (
+        "requested_assignments",
+        "tokens",
+        "executed_assignments",
+    ):
+        raise ValueError("Invalid patch-rank denominator")
+    usage = summarize_image_expert_usage(
+        trace=trace,
+        token_scope="patches",
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+        weighting="count",
+    )
+    order = torch.argsort(
+        input=usage.values, dim=2, descending=True, stable=True
+    )
+    sorted_values = torch.gather(input=usage.values, dim=2, index=order)
+    ranks = torch.full_like(input=order, fill_value=RANK_NONE)
+    for rank in range(trace.num_experts):
+        value = sorted_values[:, :, rank]
+        equal = usage.values == value.unsqueeze(dim=2)
+        nonzero = value != 0
+        tie = equal.sum(dim=2) > 1
+        unique = nonzero & ~tie
+        tie_state = torch.full_like(
+            input=order[:, :, rank], fill_value=RANK_TIE
+        )
+        selected = torch.where(
+            condition=tie, input=tie_state, other=order[:, :, rank]
+        )
+        ranks[:, :, rank] = torch.where(
+            condition=nonzero, input=selected, other=RANK_NONE
+        )
+        ranks[:, :, rank] = torch.where(
+            condition=unique,
+            input=order[:, :, rank],
+            other=ranks[:, :, rank],
+        )
+    if denominator == "requested_assignments":
+        divisor = usage.requested_assignments_per_image
+    elif denominator == "tokens":
+        divisor = usage.tokens_per_image
+    else:
+        divisor = usage.active_assignments
+    rank_shares = _safe_divide(
+        numerator=sorted_values,
+        denominator=_expand_denominator(
+            denominator=divisor, values=sorted_values
+        ),
+    )
+    states = (
+        *(f"expert_{expert}" for expert in range(trace.num_experts)),
+        "tie",
+        "none",
+    )
+    overall_counts, overall_mean = _rank_state_statistics(
+        ranks=ranks, shares=rank_shares, num_experts=trace.num_experts
+    )
+    class_counts = torch.zeros(
+        size=(
+            trace.num_layers,
+            trace.num_classes,
+            trace.num_experts,
+            trace.num_experts + 2,
+        ),
+        dtype=torch.int64,
+    )
+    class_sums = torch.zeros(size=class_counts.shape, dtype=torch.float32)
+    for class_id in range(trace.num_classes):
+        class_slice = trace.labels == class_id
+        counts, means = _rank_state_statistics(
+            ranks=ranks[class_slice],
+            shares=rank_shares[class_slice],
+            num_experts=trace.num_experts,
+        )
+        class_counts[:, class_id] = counts
+        # Reconstruct sums from means and counts for shape-consistent empty
+        # class handling; empty means are NaN and yield zero sums below.
+        class_sums[:, class_id] = torch.nan_to_num(means) * counts
+    class_mean = _safe_divide(
+        numerator=class_sums, denominator=class_counts.to(dtype=torch.float32)
+    )
+    return PatchRankSummary(
+        image_ranks=ranks,
+        image_rank_shares=rank_shares,
+        overall_rank_counts=overall_counts,
+        class_rank_counts=class_counts,
+        overall_rank_mean_shares=overall_mean,
+        class_rank_mean_shares=class_mean,
+        state_labels=states,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+        denominator=denominator,
+    )
+
+
+def _rank_state_index(*, ranks: Tensor, num_experts: int) -> Tensor:
+    """Map expert IDs and sentinel states onto one compact state axis.
+
+    Returns:
+        Nonnegative state indices, with tie and none after expert indices.
+    """
+    tie = torch.full_like(input=ranks, fill_value=num_experts)
+    none = torch.full_like(input=ranks, fill_value=num_experts + 1)
+    return torch.where(
+        condition=ranks == RANK_TIE,
+        input=tie,
+        other=torch.where(
+            condition=ranks == RANK_NONE, input=none, other=ranks
+        ),
+    )
+
+
+def _rank_state_statistics(
+    *, ranks: Tensor, shares: Tensor, num_experts: int
+) -> tuple[Tensor, Tensor]:
+    """Aggregate rank states and mean shares at each layer and rank.
+
+    Returns:
+        State counts and per-state mean shares.
+    """
+    if ranks.shape[0] == 0:
+        shape = (ranks.shape[1], num_experts, num_experts + 2)
+        return torch.zeros(size=shape, dtype=torch.int64), torch.full(
+            size=shape, fill_value=float("nan")
+        )
+    states = _rank_state_index(ranks=ranks, num_experts=num_experts)
+    layer_rank_states = states.permute(dims=(1, 2, 0)).flatten(end_dim=1)
+    layer_rank_shares = shares.permute(dims=(1, 2, 0)).flatten(end_dim=1)
+    counts = torch.zeros(
+        size=(layer_rank_states.shape[0], num_experts + 2), dtype=torch.int64
+    )
+    sums = torch.zeros(
+        size=(layer_rank_states.shape[0], num_experts + 2),
+        dtype=torch.float32,
+    )
+    for row, (state, share) in enumerate(
+        zip(layer_rank_states, layer_rank_shares, strict=True)
+    ):
+        counts[row].scatter_add_(
+            dim=0,
+            index=state,
+            src=torch.ones_like(input=state, dtype=torch.int64),
+        )
+        sums[row].scatter_add_(dim=0, index=state, src=share)
+    shape = (ranks.shape[1], num_experts, num_experts + 2)
+    return counts.view(size=shape), _safe_divide(
+        numerator=sums, denominator=counts.to(dtype=torch.float32)
+    ).view(size=shape)
 
 
 def summarize_ranked_flows(
@@ -331,7 +685,64 @@ def summarize_ranked_flows(
         ValueError: If ``rank`` is out of range, the trace has fewer than two
             layers, or any setting is invalid.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    if rank < 0 or rank >= trace.num_experts:
+        raise ValueError("rank is outside the expert range")
+    if trace.num_layers < 2:
+        raise ValueError("Ranked flows require at least two routed layers")
+    ranks = summarize_patch_ranks(
+        trace=trace,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+    ).image_ranks[:, :, rank]
+    states = _rank_state_index(ranks=ranks, num_experts=trace.num_experts)
+    state_count = trace.num_experts + 2
+    overall = torch.zeros(
+        size=(trace.num_layers - 1, state_count, state_count),
+        dtype=torch.int64,
+    )
+    class_flows = torch.zeros(
+        size=(
+            trace.num_classes,
+            trace.num_layers - 1,
+            state_count,
+            state_count,
+        ),
+        dtype=torch.int64,
+    )
+    for layer in range(trace.num_layers - 1):
+        start = states[:, layer]
+        end = states[:, layer + 1]
+        index = start * state_count + end
+        overall[layer].view(size=(-1,)).scatter_add_(
+            dim=0,
+            index=index,
+            src=torch.ones_like(input=index, dtype=torch.int64),
+        )
+        for class_id in range(trace.num_classes):
+            selected = trace.labels == class_id
+            class_index = index[selected]
+            class_flows[class_id, layer].view(size=(-1,)).scatter_add_(
+                dim=0,
+                index=class_index,
+                src=torch.ones_like(input=class_index, dtype=torch.int64),
+            )
+    class_counts = torch.bincount(
+        input=trace.labels, minlength=trace.num_classes
+    )
+    state_labels = (
+        *(f"expert_{expert}" for expert in range(trace.num_experts)),
+        "tie",
+        "none",
+    )
+    return RankedFlowSummary(
+        rank=rank,
+        state_labels=state_labels,
+        overall_transitions=overall,
+        class_transitions=class_flows,
+        class_image_counts=class_counts,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+    )
 
 
 def summarize_top2_pairs(
@@ -358,4 +769,116 @@ def summarize_top2_pairs(
         ValueError: If ``trace.top_k != 2``, a token selects duplicate experts,
             or any view or denominator setting is invalid.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    if trace.top_k != 2:
+        raise ValueError("Top-2 pair summaries require top_k=2")
+    if token_scope not in ("cls", "patches"):
+        raise ValueError("token_scope must be 'cls' or 'patches'")
+    if assignment_scope not in ("requested", "executed"):
+        raise ValueError("assignment_scope must be 'requested' or 'executed'")
+    if denominator not in ("tokens", "executed_pairs"):
+        raise ValueError("Invalid top-2 pair denominator")
+    ids, retained, _, _ = _image_assignments(trace=trace)
+    token_slice = slice(0, 1) if token_scope == "cls" else slice(1, None)
+    selected = ids[:, :, token_slice]
+    keeps = retained[:, :, token_slice]
+    if selected.shape[2] == 0:
+        raise ValueError("The trace has no tokens for the requested scope")
+    if torch.any(input=selected[:, :, :, 0] == selected[:, :, :, 1]).item():
+        raise ValueError("Top-2 tokens must select distinct experts")
+    pairs = tuple(
+        (first, second)
+        for first in range(trace.num_experts)
+        for second in range(first + 1, trace.num_experts)
+    )
+    pair_index = {pair: index for index, pair in enumerate(pairs)}
+    count_shape = (trace.num_layers, len(pairs))
+    overall = torch.zeros(size=count_shape, dtype=torch.int64)
+    by_class = torch.zeros(
+        size=(trace.num_layers, trace.num_classes, len(pairs)),
+        dtype=torch.int64,
+    )
+    singles = torch.zeros(size=(trace.num_layers,), dtype=torch.int64)
+    class_singles = torch.zeros(
+        size=(trace.num_layers, trace.num_classes), dtype=torch.int64
+    )
+    zeroes = torch.zeros_like(input=singles)
+    class_zeroes = torch.zeros_like(input=class_singles)
+    executed_pair_counts = torch.zeros(
+        size=(trace.num_layers,), dtype=torch.int64
+    )
+    class_executed_pairs = torch.zeros(
+        size=(trace.num_layers, trace.num_classes), dtype=torch.int64
+    )
+    for image in range(trace.sample_count):
+        class_id = int(trace.labels[image].item())
+        for layer in range(trace.num_layers):
+            for token in range(selected.shape[2]):
+                keep = keeps[image, layer, token]
+                retained_count = int(keep.sum().item())
+                if retained_count == 1:
+                    singles[layer] += 1
+                    class_singles[layer, class_id] += 1
+                elif retained_count == 0:
+                    zeroes[layer] += 1
+                    class_zeroes[layer, class_id] += 1
+                if assignment_scope == "executed" and retained_count != 2:
+                    continue
+                first, second = sorted(
+                    (
+                        int(selected[image, layer, token, 0].item()),
+                        int(selected[image, layer, token, 1].item()),
+                    )
+                )
+                index = pair_index[(first, second)]
+                overall[layer, index] += 1
+                by_class[layer, class_id, index] += 1
+                if retained_count == 2:
+                    executed_pair_counts[layer] += 1
+                    class_executed_pairs[layer, class_id] += 1
+    tokens_per_layer = trace.sample_count * selected.shape[2]
+    class_tokens = (
+        torch.bincount(input=trace.labels, minlength=trace.num_classes)
+        * selected.shape[2]
+    )
+    if denominator == "tokens":
+        overall_denominator = tokens_per_layer
+        class_denominator = class_tokens
+    else:
+        overall_denominator = executed_pair_counts
+        class_denominator = class_executed_pairs
+    overall_shares = _safe_divide(
+        numerator=overall.to(dtype=torch.float32),
+        denominator=_expand_denominator(
+            denominator=overall_denominator,
+            values=overall.to(dtype=torch.float32),
+        ),
+    )
+    class_shares = _safe_divide(
+        numerator=by_class.to(dtype=torch.float32),
+        denominator=class_denominator.to(dtype=torch.float32).unsqueeze(
+            dim=-1
+        ),
+    )
+    share_diff = class_shares - overall_shares.unsqueeze(dim=1)
+    relative_lift = _safe_divide(
+        numerator=class_shares, denominator=overall_shares.unsqueeze(dim=1)
+    )
+    return Top2PairSummary(
+        pairs=pairs,
+        class_image_counts=torch.bincount(
+            input=trace.labels, minlength=trace.num_classes
+        ),
+        overall_counts=overall,
+        class_counts=by_class,
+        overall_shares=overall_shares,
+        class_shares=class_shares,
+        share_diff=share_diff,
+        relative_lift=relative_lift,
+        overall_single_retained_tokens=singles,
+        class_single_retained_tokens=class_singles,
+        overall_zero_retained_tokens=zeroes,
+        class_zero_retained_tokens=class_zeroes,
+        token_scope=token_scope,
+        assignment_scope=assignment_scope,
+        denominator=denominator,
+    )

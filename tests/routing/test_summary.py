@@ -383,9 +383,11 @@ def test_load_trace_file_rejects_nonuniform_offsets(tmp_path: Path) -> None:
             "num_classes": 1,
             "labels": torch.tensor(data=[0]),
             "token_offsets": torch.tensor(data=[0, 1, 3]),
-            "expert_ids": torch.tensor(data=[0, 1, 0]),
+            "expert_ids": torch.tensor(data=[0, 1, 0], dtype=torch.int32),
             "retained": torch.tensor(data=[True, True, True]),
-            "gate_weights": torch.tensor(data=[1.0, 1.0, 1.0]),
+            "gate_weights": torch.tensor(
+                data=[1.0, 1.0, 1.0], dtype=torch.float32
+            ),
             "capture_run_id": "capture",
             "capture_identity": {"source_run_id": "source"},
             "attempt": 1,

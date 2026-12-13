@@ -19,6 +19,7 @@ from moe_experiments.routing.trace import (
     LoadedTrace,
     TraceLayout,
     TraceRecorder,
+    load_trace_file,
     validate_trace,
 )
 from moe_experiments.tracking import (
@@ -552,4 +553,42 @@ def load_verified_capture(
         OSError: If tracking or artifact files cannot be accessed.
         MlflowException: If MLflow tracking operations fail.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    store = LocalStore(directory=tracking_directory, create=False)
+    attempt = store.client.get_run(run_id=capture_run_id)
+    tags = attempt.data.tags
+    if (
+        attempt.info.status != "FINISHED"
+        or tags.get("publication_state") != "verified"
+        or tags.get("capture_protocol") != _PROTOCOL
+        or not tags.get("capture_source_run_id")
+    ):
+        raise ValueError("Routing capture is not a verified FINISHED capture")
+    expected = ArtifactIdentity(
+        sha256=tags.get("trace_sha256", ""),
+        bytes=int(tags.get("trace_bytes", -1)),
+    )
+    with tempfile.TemporaryDirectory(
+        dir=store.directory, prefix=".routing-analysis-"
+    ) as name:
+        destination = Path(name)
+        path = Path(
+            store.client.download_artifacts(
+                run_id=capture_run_id,
+                path=_ARTIFACT,
+                dst_path=str(destination),
+            )
+        )
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Published routing trace is not a regular file")
+        if file_identity(path=path) != expected:
+            raise ValueError("Published routing trace evidence does not match")
+        trace = load_trace_file(path=path)
+        if trace.capture_run_id != capture_run_id:
+            raise ValueError(
+                "Routing trace capture run identity does not match"
+            )
+        if trace.source_run_id != tags.get("capture_source_run_id"):
+            raise ValueError(
+                "Routing trace source run identity does not match"
+            )
+        return trace

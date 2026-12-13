@@ -327,4 +327,129 @@ def load_trace_file(*, path: Path) -> LoadedTrace:
         ValueError: If the bundle cannot be decoded or fails validation.
         OSError: If the file cannot be read.
     """
-    raise NotImplementedError("S13.3 interface scaffold")
+    try:
+        bundle = torch.load(f=path, map_location="cpu", weights_only=True)
+    except (RuntimeError, EOFError, UnpicklingError) as error:
+        raise ValueError("Could not decode the routing trace") from error
+    if (
+        not isinstance(bundle, dict)
+        or bundle.get("schema_version") != SCHEMA_VERSION
+    ):
+        raise ValueError("Invalid routing trace schema")
+
+    required = (
+        "layer_indices",
+        "tokens_per_image",
+        "num_experts",
+        "num_classes",
+        "labels",
+        "token_offsets",
+        "expert_ids",
+        "retained",
+        "gate_weights",
+    )
+    if any(key not in bundle for key in required):
+        raise ValueError("Routing trace is missing required fields")
+    layer_indices = bundle["layer_indices"]
+    tokens_per_image = bundle["tokens_per_image"]
+    num_experts = bundle["num_experts"]
+    num_classes = bundle["num_classes"]
+    if not (
+        isinstance(layer_indices, list)
+        and layer_indices
+        and all(isinstance(layer, int) for layer in layer_indices)
+        and layer_indices == list(range(len(layer_indices)))
+        and isinstance(tokens_per_image, int)
+        and tokens_per_image > 0
+        and isinstance(num_experts, int)
+        and num_experts > 0
+        and isinstance(num_classes, int)
+        and num_classes > 0
+    ):
+        raise ValueError("Invalid routing trace dimensions")
+    labels = bundle["labels"]
+    offsets = bundle["token_offsets"]
+    ids = bundle["expert_ids"]
+    retained = bundle["retained"]
+    weights = bundle["gate_weights"]
+    if not (
+        isinstance(labels, Tensor)
+        and labels.ndim == 1
+        and labels.dtype == torch.int64
+        and labels.numel() > 0
+        and isinstance(offsets, Tensor)
+        and offsets.ndim == 1
+        and offsets.dtype == torch.int64
+        and isinstance(ids, Tensor)
+        and ids.ndim == 1
+        and ids.dtype == torch.int32
+        and isinstance(retained, Tensor)
+        and retained.dtype == torch.bool
+        and isinstance(weights, Tensor)
+        and weights.dtype == torch.float32
+        and all(
+            tensor.device.type == "cpu"
+            for tensor in (labels, offsets, ids, retained, weights)
+        )
+    ):
+        raise ValueError("Invalid routing trace arrays")
+    expected_offsets = (
+        labels.shape[0] * len(layer_indices) * tokens_per_image + 1
+    )
+    if offsets.shape != (expected_offsets,) or offsets[0].item() != 0:
+        raise ValueError(
+            "Routing trace offsets do not cover the full token set"
+        )
+    differences = offsets.diff()
+    if differences.numel() == 0 or not torch.all(input=differences > 0).item():
+        raise ValueError("Routing trace offsets must be strictly increasing")
+    if not torch.all(input=differences == differences[0]).item():
+        raise ValueError(
+            "Routing trace must use uniform discrete top-k offsets"
+        )
+    top_k = int(differences[0].item())
+    expected_assignments = (expected_offsets - 1) * top_k
+    if retained.shape != ids.shape or weights.shape != ids.shape:
+        raise ValueError(
+            "Routing trace assignment arrays have different shapes"
+        )
+    if (
+        ids.numel() != expected_assignments
+        or offsets[-1].item() != expected_assignments
+        or top_k <= 0
+    ):
+        raise ValueError("Routing trace assignment coverage is inconsistent")
+    if labels.min().item() < 0 or labels.max().item() >= num_classes:
+        raise ValueError("Routing trace labels are outside the class range")
+    if ids.min().item() < 0 or ids.max().item() >= num_experts:
+        raise ValueError(
+            "Routing trace expert IDs are outside the expert range"
+        )
+    if (
+        not torch.isfinite(weights).all().item()
+        or not torch.all(input=(weights >= 0) & (weights <= 1)).item()
+    ):
+        raise ValueError("Routing trace gate weights are invalid")
+    capture_run_id = bundle.get("capture_run_id")
+    identity = bundle.get("capture_identity")
+    source_run_id = (
+        identity.get("source_run_id") if isinstance(identity, dict) else None
+    )
+    return LoadedTrace(
+        labels=labels,
+        token_offsets=offsets,
+        expert_ids=ids,
+        retained=retained,
+        gate_weights=weights,
+        layer_indices=tuple(layer_indices),
+        tokens_per_image=tokens_per_image,
+        top_k=top_k,
+        num_experts=num_experts,
+        num_classes=num_classes,
+        capture_run_id=capture_run_id
+        if isinstance(capture_run_id, str)
+        else None,
+        source_run_id=source_run_id
+        if isinstance(source_run_id, str)
+        else None,
+    )
