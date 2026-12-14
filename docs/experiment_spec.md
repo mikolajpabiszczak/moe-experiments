@@ -935,12 +935,12 @@ and single-owner, matching the operational assumption for official evaluation.
 
 `moe-experiments analyze-routing --tracking-dir PATH --run-id CAPTURE_ID
 --output-dir PATH` reads one verified FINISHED `routing-v1` capture through
-`load_verified_capture` and writes self-contained Plotly HTML views plus one
-shared `plotly.min.js` bundle in the output directory. Analysis is strictly
+`load_verified_capture` and writes one interactive `dashboard.html` plus its
+sibling `plotly.min.js` bundle in the output directory. Analysis is strictly
 offline: it creates no MLflow run, loads no dataset and does not invoke
 capture, recovery or official evaluation. Invalid, incomplete, unverified or
-tampered captures fail before output is created. Regenerating plots from the same
-verified capture is allowed and overwrites only the selected output files.
+tampered captures fail before output is created. Regenerating the dashboard from
+the same verified capture deterministically overwrites those two files.
 
 One invocation selects one explicit counting view: `--token-scope`
 (`cls`/`patches`), `--choice-scope` (`first`/`all`), `--assignment-scope`
@@ -950,16 +950,19 @@ One invocation selects one explicit counting view: `--token-scope`
 Defaults are patches, all choices, requested assignments, requested-assignment
 denominator, token pair denominator, count weighting and winner rank 0.
 
-The `usage.html` class-by-expert heatmap compares class share with overall share
-in each layer. `rank_flow.html` follows the same images through adjacent layers;
-its ribbons count images, its rank means within-image patch usage, and explicit
-`tie`/`none` states are retained. `rank_by_expert.html` shows image counts by
-patch-usage rank and expert state, with mean patch share in hover text. Multiple
-class selections use `rank_flow_class_<id>.html` and
-`rank_by_expert_class_<id>.html`. For discrete top-2 traces,
-`top2_pairs.html` compares unordered same-token class pair shares with overall
-pair shares; executed pairs require both choices to survive. Every title records
-the counting scope and denominator, and every figure has layer controls.
+The dashboard renders one active Plotly figure in each panel. The expert-usage
+panel compares class share with overall share in each layer. The image-level
+ranked-flow panel follows the same images through adjacent layers; its ribbons
+count images, its rank means within-image patch usage, and explicit `tie`/`none`
+states are retained. The rank-by-expert panel shows image counts by patch-usage
+rank and expert state, with mean patch share in hover text. A shared class
+selector swaps the ranked-flow and rank-by-expert figures in place, and clicking
+a class row or cell in the usage heatmap selects the same class when it is in
+the invocation's class selection. For discrete top-2 traces only, a fourth panel
+compares unordered same-token class pair shares with overall pair shares;
+executed pairs require both choices to survive. Each figure retains its existing
+layer or rank controls, and every title records the counting scope and
+denominator.
 
 ### Offline routing summaries
 
