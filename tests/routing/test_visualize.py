@@ -108,9 +108,9 @@ def test_sankey_uses_image_transitions_and_exposes_rank_selector() -> None:
     )
 
     assert isinstance(figure.data[0], go.Sankey)
-    assert figure.data[0].value == (1, 1)
-    assert "Layer 0" in figure.data[0].node.label
-    assert "Layer 1" in figure.data[0].node.label
+    assert figure.data[0].link.value == (1, 1)
+    assert any("Layer 0" in label for label in figure.data[0].node.label)
+    assert any("Layer 1" in label for label in figure.data[0].node.label)
     assert [item.label for item in figure.layout.updatemenus[0].buttons] == [
         "winner",
         "runner-up",
@@ -139,9 +139,8 @@ def test_top2_heatmap_and_rank_heatmap_keep_denominators_visible() -> None:
         summary=ranks, layer_indices=(0, 1), class_id=0
     )
     assert rank_figure.data[0].y == ("winner", "runner-up", "rank 3")
-    assert (
-        rank_figure.data[0].z
-        == ranks.class_rank_counts[:, 0][:, :, :].tolist()[0]
+    assert [list(row) for row in rank_figure.data[0].z] == (
+        ranks.class_rank_counts[0, 0].tolist()
     )
     assert "mean patch share" in rank_figure.layout.title.text
 
