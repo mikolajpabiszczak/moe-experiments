@@ -251,6 +251,24 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
     assert "Plotly.react" in html
     assert "plotly_click" in html
     assert 'src="plotly.min.js"' in html
+    assert '<aside class="dashboard-controls">' in html
+    assert 'id="class-select"' in html
+    assert 'id="layer-select"' in html
+    assert 'id="rank-select"' in html
+    assert re.findall(r'<option value="(Layer [0-9]+)">', html) == [
+        "Layer 0",
+        "Layer 1",
+    ]
+    assert re.findall(r'<option value="(winner)">', html) == ["winner"]
+    for description in (
+        "Compares each true class's expert usage share with the overall share",
+        "Counts images of the selected class by patch-usage rank and "
+        "expert state",
+        "Follows the same images through adjacent layers",
+        "Compares unordered same-token expert pairs for each true class",
+    ):
+        assert description in html
+    assert "delete layout.updatemenus" in html
 
     analyze_routing(
         tracking_directory=tmp_path / "tracking",
