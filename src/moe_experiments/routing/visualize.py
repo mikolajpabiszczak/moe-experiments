@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import plotly.graph_objects as go
+import plotly.io as pio
 from plotly.graph_objects import Figure
 from plotly.offline import get_plotlyjs
 
@@ -347,11 +348,20 @@ def _dashboard_payload(
     pairs: Figure | None,
 ) -> str:
     payload: dict[str, Any] = {
-        "usage": usage.to_plotly_json(),
-        "classes": flows,
+        "usage": json.loads(pio.to_json(fig=usage)),
+        "classes": [
+            {
+                "class_id": item["class_id"],
+                "rank_flow": json.loads(pio.to_json(fig=item["rank_flow"])),
+                "rank_by_expert": json.loads(
+                    pio.to_json(fig=item["rank_by_expert"])
+                ),
+            }
+            for item in flows
+        ],
     }
     if pairs is not None:
-        payload["top2_pairs"] = pairs.to_plotly_json()
+        payload["top2_pairs"] = json.loads(pio.to_json(fig=pairs))
     return json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
 
 
@@ -546,12 +556,12 @@ def analyze_routing(
                 flows=flows,
                 layer_indices=trace.layer_indices,
                 class_id=class_id,
-            ).to_plotly_json(),
+            ),
             "rank_by_expert": build_rank_by_expert_heatmap(
                 summary=rank_summary,
                 layer_indices=trace.layer_indices,
                 class_id=class_id,
-            ).to_plotly_json(),
+            ),
         }
         for class_id in selected_classes
     ]
