@@ -361,7 +361,7 @@ def analyze_routing(
     weighting: Weighting = "count",
     class_ids: tuple[int, ...] | None = None,
     ranks: tuple[int, ...] | None = None,
-) -> tuple[Path, ...]:
+) -> Path:
     """Create offline HTML plots from one verified routing capture.
 
     Args:
@@ -482,4 +482,4 @@ def analyze_routing(
                 path=output_dir / "top2_pairs.html",
             )
         )
-    return tuple(paths)
+    return paths[0]

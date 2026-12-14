@@ -1,3 +1,5 @@
+import json
+import re
 from pathlib import Path
 
 import plotly.graph_objects as go
@@ -166,72 +168,149 @@ def test_analyze_rejects_non_verified_capture_without_creating_output(
     assert not output.exists()
 
 
-def test_analyze_writes_self_contained_html_and_top2_outputs(
+def test_analyze_writes_one_deterministic_dashboard_with_all_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace = _trace(top_k=2)
     monkeypatch.setattr(visualize, "load_verified_capture", lambda **_: trace)
     output = tmp_path / "plots"
+    usage = summarize_class_expert_usage(
+        trace=trace,
+        token_scope="patches",
+        choice_scope="all",
+        assignment_scope="requested",
+    )
+    ranks = summarize_patch_ranks(
+        trace=trace,
+        choice_scope="all",
+        assignment_scope="requested",
+    )
+    flows = {
+        0: summarize_ranked_flows(
+            trace=trace,
+            rank=0,
+            choice_scope="all",
+            assignment_scope="requested",
+        )
+    }
+    pairs = summarize_top2_pairs(
+        trace=trace, token_scope="patches", assignment_scope="requested"
+    )
 
-    paths = analyze_routing(
+    dashboard = analyze_routing(
         tracking_directory=tmp_path / "tracking",
         capture_run_id="capture",
         output_dir=output,
-        class_ids=(0,),
+        class_ids=(0, 1),
         ranks=(0,),
     )
 
-    assert {path.name for path in paths} == {
-        "usage.html",
-        "rank_flow.html",
-        "rank_by_expert.html",
-        "top2_pairs.html",
+    assert dashboard == output / "dashboard.html"
+    assert {path.name for path in output.iterdir()} == {
+        "dashboard.html",
+        "plotly.min.js",
     }
-    first = {path.name: path.read_text(encoding="utf-8") for path in paths}
-    assert (output / "plotly.min.js").is_file()
-    assert all("plotly.min.js" in html for html in first.values())
+    html = dashboard.read_text(encoding="utf-8")
+    match = re.search(
+        r'<script id="routing-data" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    assert match is not None
+    payload = json.loads(match.group(1))
+    assert (
+        payload["usage"]
+        == build_usage_heatmap(
+            summary=usage, layer_indices=trace.layer_indices
+        ).to_plotly_json()
+    )
+    assert (
+        payload["top2_pairs"]
+        == build_top2_pair_heatmap(
+            summary=pairs, layer_indices=trace.layer_indices
+        ).to_plotly_json()
+    )
+    assert [item["class_id"] for item in payload["classes"]] == [0, 1]
+    for class_id, item in zip((0, 1), payload["classes"], strict=True):
+        assert (
+            item["rank_flow"]
+            == build_ranked_flow_sankey(
+                flows=flows,
+                layer_indices=trace.layer_indices,
+                class_id=class_id,
+            ).to_plotly_json()
+        )
+        assert (
+            item["rank_by_expert"]
+            == build_rank_by_expert_heatmap(
+                summary=ranks,
+                layer_indices=trace.layer_indices,
+                class_id=class_id,
+            ).to_plotly_json()
+        )
+    assert re.findall(r'<option value="([0-9]+)">', html) == ["0", "1"]
+    assert "Plotly.react" in html
+    assert "plotly_click" in html
+    assert 'src="plotly.min.js"' in html
+
     analyze_routing(
         tracking_directory=tmp_path / "tracking",
         capture_run_id="capture",
         output_dir=output,
-        class_ids=(0,),
+        class_ids=(0, 1),
         ranks=(0,),
     )
-    assert {
-        path.name: path.read_text(encoding="utf-8") for path in paths
-    } == first
+    assert dashboard.read_text(encoding="utf-8") == html
 
 
-def test_analyze_top1_omits_pair_plot_and_rejects_invalid_selection(
+def test_analyze_top1_omits_pair_plot_and_invalid_selection_does_not_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
         visualize, "load_verified_capture", lambda **_: _trace()
     )
+    output = tmp_path / "plots"
 
-    paths = analyze_routing(
+    dashboard = analyze_routing(
         tracking_directory=tmp_path / "tracking",
         capture_run_id="capture",
-        output_dir=tmp_path / "plots",
+        output_dir=output,
         class_ids=(0,),
         ranks=(0,),
     )
-    assert "top2_pairs.html" not in {path.name for path in paths}
+    html = dashboard.read_text(encoding="utf-8")
+    match = re.search(
+        r'<script id="routing-data" type="application/json">(.*?)</script>',
+        html,
+        re.DOTALL,
+    )
+    assert match is not None
+    payload = json.loads(match.group(1))
+    assert "top2_pairs" not in payload
+    assert {path.name for path in output.iterdir()} == {
+        "dashboard.html",
+        "plotly.min.js",
+    }
 
+    invalid_class_output = tmp_path / "invalid-class"
     with pytest.raises(ValueError, match="class"):
         analyze_routing(
             tracking_directory=tmp_path / "tracking",
             capture_run_id="capture",
-            output_dir=tmp_path / "plots",
+            output_dir=invalid_class_output,
             class_ids=(2,),
         )
+    assert not invalid_class_output.exists()
+
+    invalid_rank_output = tmp_path / "invalid-rank"
     with pytest.raises(ValueError, match="rank"):
         analyze_routing(
             tracking_directory=tmp_path / "tracking",
             capture_run_id="capture",
-            output_dir=tmp_path / "plots",
+            output_dir=invalid_rank_output,
             ranks=(3,),
         )
+    assert not invalid_rank_output.exists()
 
 
 def test_sankey_rejects_invalid_class_before_indexing_trace() -> None:
@@ -279,7 +358,7 @@ def test_analyze_shares_one_offline_plotly_bundle(
         visualize, "load_verified_capture", lambda **_: _trace()
     )
 
-    paths = analyze_routing(
+    dashboard = analyze_routing(
         tracking_directory=tmp_path / "tracking",
         capture_run_id="capture",
         output_dir=tmp_path / "plots",
@@ -288,12 +367,9 @@ def test_analyze_shares_one_offline_plotly_bundle(
 
     bundle = tmp_path / "plots" / "plotly.min.js"
     assert bundle.is_file()
-    assert all(
-        "plotly.min.js" in path.read_text(encoding="utf-8") for path in paths
-    )
-    assert all(
-        "plotly.js v" not in path.read_text(encoding="utf-8") for path in paths
-    )
+    html = dashboard.read_text(encoding="utf-8")
+    assert 'src="plotly.min.js"' in html
+    assert "plotly.js v" not in html
 
 
 def test_analyze_routing_cli_help_forwarding_and_invalid_indices(
@@ -306,9 +382,9 @@ def test_analyze_routing_cli_help_forwarding_and_invalid_indices(
 
     calls: list[dict[str, object]] = []
 
-    def record(**kwargs: object) -> tuple[Path, ...]:
+    def record(**kwargs: object) -> Path:
         calls.append(kwargs)
-        return ()
+        return Path("dashboard.html")
 
     monkeypatch.setattr("moe_experiments.cli.analyze_routing", record)
     arguments = [
