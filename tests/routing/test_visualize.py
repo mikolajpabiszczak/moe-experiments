@@ -284,6 +284,99 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         "0",
         "1",
     ]
+    assert "views" in payload
+    assert set(payload["views"]["usage"]) == {
+        "cls|all|requested|requested_assignments|count",
+        "cls|all|requested|requested_assignments|gate",
+        "cls|all|requested|tokens|count",
+        "cls|all|requested|tokens|gate",
+        "cls|all|executed|requested_assignments|count",
+        "cls|all|executed|requested_assignments|gate",
+        "cls|all|executed|tokens|count",
+        "cls|all|executed|tokens|gate",
+        "cls|all|executed|executed_assignments|count",
+        "cls|all|executed|executed_assignments|gate",
+        "cls|first|requested|requested_assignments|count",
+        "cls|first|requested|requested_assignments|gate",
+        "cls|first|requested|tokens|count",
+        "cls|first|requested|tokens|gate",
+        "cls|first|executed|requested_assignments|count",
+        "cls|first|executed|requested_assignments|gate",
+        "cls|first|executed|tokens|count",
+        "cls|first|executed|tokens|gate",
+        "cls|first|executed|executed_assignments|count",
+        "cls|first|executed|executed_assignments|gate",
+        "patches|all|requested|requested_assignments|count",
+        "patches|all|requested|requested_assignments|gate",
+        "patches|all|requested|tokens|count",
+        "patches|all|requested|tokens|gate",
+        "patches|all|executed|requested_assignments|count",
+        "patches|all|executed|requested_assignments|gate",
+        "patches|all|executed|tokens|count",
+        "patches|all|executed|tokens|gate",
+        "patches|all|executed|executed_assignments|count",
+        "patches|all|executed|executed_assignments|gate",
+        "patches|first|requested|requested_assignments|count",
+        "patches|first|requested|requested_assignments|gate",
+        "patches|first|requested|tokens|count",
+        "patches|first|requested|tokens|gate",
+        "patches|first|executed|requested_assignments|count",
+        "patches|first|executed|requested_assignments|gate",
+        "patches|first|executed|tokens|count",
+        "patches|first|executed|tokens|gate",
+        "patches|first|executed|executed_assignments|count",
+        "patches|first|executed|executed_assignments|gate",
+    }
+    assert set(payload["views"]["ranks"]) == {
+        "all|requested|requested_assignments",
+        "all|requested|tokens",
+        "all|executed|requested_assignments",
+        "all|executed|tokens",
+        "all|executed|executed_assignments",
+        "first|requested|requested_assignments",
+        "first|requested|tokens",
+        "first|executed|requested_assignments",
+        "first|executed|tokens",
+        "first|executed|executed_assignments",
+    }
+    assert set(payload["views"]["flows"]) == {
+        "0|all|requested",
+        "0|all|executed",
+        "0|first|requested",
+        "0|first|executed",
+        "1|all|requested",
+        "1|all|executed",
+        "1|first|requested",
+        "1|first|executed",
+        "2|all|requested",
+        "2|all|executed",
+        "2|first|requested",
+        "2|first|executed",
+    }
+    assert set(payload["views"]["top2_pairs"]) == {
+        "cls|requested|tokens",
+        "cls|executed|tokens",
+        "cls|executed|executed_pairs",
+        "patches|requested|tokens",
+        "patches|executed|tokens",
+        "patches|executed|executed_pairs",
+    }
+    for value in (
+        "usage",
+        "top2_pairs",
+        "rank_flow",
+        "rank_by_expert",
+    ):
+        assert f'id="{value.replace("_", "-")}-control"' in html
+    for control_id in (
+        "token-scope-select",
+        "choice-scope-select",
+        "assignment-scope-select",
+        "denominator-select",
+        "pair-denominator-select",
+        "weighting-select",
+    ):
+        assert f'id="{control_id}"' in html
     assert "Plotly.react" in html
     assert "plotly_click" in html
     assert 'src="plotly.min.js"' in html
@@ -309,7 +402,25 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         "Compares unordered same-token expert pairs for each true class",
     ):
         assert description in normalized_html
-    assert "delete copy.layout.updatemenus" in html
+    assert "selectOption" in html
+    for description in (
+        "Restricts usage to the CLS token or to patch tokens.",
+        "Chooses the first requested router choice or all requested choices.",
+        "Counts requested routes or only assignments retained by capacity "
+        "limits.",
+        "Sets the base for expert shares; executed-only denominators require "
+        "executed assignments.",
+        "Sets the base for same-token pair shares; executed pairs require "
+        "both choices to run.",
+        "Weights each included route as one or by its raw gate probability.",
+    ):
+        assert description in normalized_html
+    for value in (
+        "requested assignments",
+        "capacity-retained assignments",
+        "raw gate probability",
+    ):
+        assert value in normalized_html.lower()
 
     analyze_routing(
         tracking_directory=tmp_path / "tracking",
@@ -344,7 +455,11 @@ def test_analyze_top1_omits_pair_plot_and_invalid_selection_does_not_write(
     )
     assert match is not None
     payload = json.loads(match.group(1))
-    assert "top2_pairs" not in payload
+    assert payload["top_k"] == 1
+    assert set(payload["views"]) == {"usage", "ranks", "flows"}
+    assert 'id="choice-scope-select"' not in html
+    assert 'id="pair-denominator-select"' not in html
+    assert 'id="top2-pairs"' not in html
     assert {path.name for path in output.iterdir()} == {
         "dashboard.html",
         "plotly.min.js",
@@ -461,7 +576,20 @@ def test_analyze_routing_cli_help_forwarding_and_invalid_indices(
     result = CliRunner().invoke(app=app, args=arguments)
     assert result.exit_code == 0
     assert calls[0]["class_ids"] == (0, 1)
-    assert calls[0]["ranks"] == (0, 1)
+    assert "token_scope" not in calls[0]
+    assert "choice_scope" not in calls[0]
+    assert "assignment_scope" not in calls[0]
+    assert "denominator" not in calls[0]
+    assert "pair_denominator" not in calls[0]
+    assert "weighting" not in calls[0]
+    assert "ranks" not in calls[0]
+    assert "--token-scope" not in help_result.output
+    assert "--choice-scope" not in help_result.output
+    assert "--assignment-scope" not in help_result.output
+    assert "--denominator" not in help_result.output
+    assert "--pair-denominator" not in help_result.output
+    assert "--weighting" not in help_result.output
+    assert "--ranks" not in help_result.output
 
     invalid = CliRunner().invoke(
         app=app, args=[*arguments[:-4], "--classes", "abc"]
