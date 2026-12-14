@@ -1,10 +1,12 @@
 """Offline Plotly visualizations for verified routing captures."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import plotly.graph_objects as go
 from plotly.graph_objects import Figure
+from plotly.offline import get_plotlyjs
 
 from moe_experiments.routing.capture import load_verified_capture
 from moe_experiments.routing.summary import (
@@ -338,14 +340,115 @@ def _select_indices(
     return selected
 
 
-def _write_html(*, figure: Figure, path: Path) -> Path:
-    figure.write_html(
-        file=path,
-        include_plotlyjs="directory",
-        full_html=True,
-        div_id=f"routing-{path.stem}",
+def _dashboard_payload(
+    *,
+    usage: Figure,
+    flows: list[dict[str, Any]],
+    pairs: Figure | None,
+) -> str:
+    payload: dict[str, Any] = {
+        "usage": usage.to_plotly_json(),
+        "classes": flows,
+    }
+    if pairs is not None:
+        payload["top2_pairs"] = pairs.to_plotly_json()
+    return json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
+
+
+def _dashboard_html(
+    *, payload: str, class_ids: tuple[int, ...], include_pairs: bool
+) -> str:
+    options = "\n".join(
+        f'<option value="{class_id}">class_{class_id}</option>'
+        for class_id in class_ids
     )
-    return path
+    pair_panel = (
+        ""
+        if not include_pairs
+        else """
+<section>
+  <h2>Top-2 expert pairs</h2>
+  <div id="top2-pairs"></div>
+</section>"""
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Routing dashboard</title>
+  <script src="plotly.min.js"></script>
+  <style>
+    body {{ font-family: system-ui, sans-serif; margin: 1rem; }}
+    section {{ margin-bottom: 2rem; }}
+    .plot {{ min-height: 420px; }}
+  </style>
+</head>
+<body>
+  <h1>Routing dashboard</h1>
+  <label for="class-select">True class</label>
+  <select id="class-select">{options}</select>
+  <section>
+    <h2>Expert usage</h2>
+    <div id="usage" class="plot"></div>
+  </section>
+{pair_panel}
+  <section>
+    <h2>Image-level ranked flow</h2>
+    <div id="rank-flow" class="plot"></div>
+  </section>
+  <section>
+    <h2>Rank by expert state</h2>
+    <div id="rank-by-expert" class="plot"></div>
+  </section>
+  <script id="routing-data" type="application/json">{payload}</script>
+  <script>
+    const dataElement = document.getElementById("routing-data");
+    const data = JSON.parse(dataElement.textContent);
+    const classSelect = document.getElementById("class-select");
+    const classes = new Map(
+      data.classes.map(item => [String(item.class_id), item]),
+    );
+
+    function selectClass(classId) {{
+      const figures = classes.get(String(classId));
+      if (!figures) return;
+      classSelect.value = String(classId);
+      Plotly.react(
+        "rank-flow",
+        figures.rank_flow.data,
+        figures.rank_flow.layout,
+      );
+      Plotly.react(
+        "rank-by-expert",
+        figures.rank_by_expert.data,
+        figures.rank_by_expert.layout,
+      );
+    }}
+
+    Plotly.newPlot("usage", data.usage.data, data.usage.layout);
+    if (data.top2_pairs) {{
+      Plotly.newPlot(
+        "top2-pairs",
+        data.top2_pairs.data,
+        data.top2_pairs.layout,
+      );
+    }}
+    classSelect.addEventListener(
+      "change",
+      () => selectClass(classSelect.value),
+    );
+    document.getElementById("usage").on("plotly_click", event => {{
+      const point = event.points[0];
+      const label = Array.isArray(point.y) ? point.y[0] : point.y;
+      const match = /^class_([0-9]+)$/.exec(label);
+      if (match && classes.has(match[1])) selectClass(match[1]);
+    }});
+    selectClass(classSelect.value);
+  </script>
+</body>
+</html>
+"""
 
 
 def analyze_routing(
@@ -362,12 +465,12 @@ def analyze_routing(
     class_ids: tuple[int, ...] | None = None,
     ranks: tuple[int, ...] | None = None,
 ) -> Path:
-    """Create offline HTML plots from one verified routing capture.
+    """Create one offline dashboard from a verified routing capture.
 
     Args:
         tracking_directory: Local MLflow tracking directory.
         capture_run_id: Verified FINISHED routing capture run ID.
-        output_dir: Directory receiving self-contained HTML plots.
+        output_dir: Directory receiving the dashboard and shared Plotly bundle.
         token_scope: CLS or patch-token usage view.
         choice_scope: First or all router choices.
         assignment_scope: Requested or capacity-retained assignments.
@@ -379,7 +482,7 @@ def analyze_routing(
             defaults to 0.
 
     Returns:
-        Written HTML paths in stable order.
+        Path to the generated dashboard.html file.
 
     Raises:
         ValueError: If the capture is invalid or a selection is unsupported.
@@ -433,53 +536,45 @@ def analyze_routing(
         if trace.top_k == 2
         else None
     )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    paths = [
-        _write_html(
-            figure=build_usage_heatmap(
-                summary=usage, layer_indices=trace.layer_indices
-            ),
-            path=output_dir / "usage.html",
-        )
+    usage_figure = build_usage_heatmap(
+        summary=usage, layer_indices=trace.layer_indices
+    )
+    class_figures = [
+        {
+            "class_id": class_id,
+            "rank_flow": build_ranked_flow_sankey(
+                flows=flows,
+                layer_indices=trace.layer_indices,
+                class_id=class_id,
+            ).to_plotly_json(),
+            "rank_by_expert": build_rank_by_expert_heatmap(
+                summary=rank_summary,
+                layer_indices=trace.layer_indices,
+                class_id=class_id,
+            ).to_plotly_json(),
+        }
+        for class_id in selected_classes
     ]
-    for class_id in selected_classes:
-        paths.append(
-            _write_html(
-                figure=build_ranked_flow_sankey(
-                    flows=flows,
-                    layer_indices=trace.layer_indices,
-                    class_id=class_id,
-                ),
-                path=output_dir
-                / (
-                    "rank_flow.html"
-                    if len(selected_classes) == 1
-                    else f"rank_flow_class_{class_id}.html"
-                ),
-            )
+    pair_figure = (
+        build_top2_pair_heatmap(
+            summary=pairs, layer_indices=trace.layer_indices
         )
-        paths.append(
-            _write_html(
-                figure=build_rank_by_expert_heatmap(
-                    summary=rank_summary,
-                    layer_indices=trace.layer_indices,
-                    class_id=class_id,
-                ),
-                path=output_dir
-                / (
-                    "rank_by_expert.html"
-                    if len(selected_classes) == 1
-                    else f"rank_by_expert_class_{class_id}.html"
-                ),
-            )
-        )
-    if pairs is not None:
-        paths.append(
-            _write_html(
-                figure=build_top2_pair_heatmap(
-                    summary=pairs, layer_indices=trace.layer_indices
-                ),
-                path=output_dir / "top2_pairs.html",
-            )
-        )
-    return paths[0]
+        if pairs is not None
+        else None
+    )
+    payload = _dashboard_payload(
+        usage=usage_figure, flows=class_figures, pairs=pair_figure
+    )
+    dashboard_html = _dashboard_html(
+        payload=payload,
+        class_ids=selected_classes,
+        include_pairs=pair_figure is not None,
+    )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    dashboard_path = output_dir / "dashboard.html"
+    dashboard_path.write_text(data=dashboard_html, encoding="utf-8")
+    (output_dir / "plotly.min.js").write_text(
+        data=get_plotlyjs(), encoding="utf-8"
+    )
+    return dashboard_path
