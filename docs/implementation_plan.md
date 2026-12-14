@@ -1021,7 +1021,7 @@ Approve the capture contract before implementing or running it.
     review found and resolved active/local-run validation and denominator-scope
     gaps; final re-review found no remaining defect. No training, downloads,
     official-test evaluation or plotting CLI ran.
-- [ ] **S13.4** Visualize and document routing (depends on S13.3).
+- [x] **S13.4** Visualize and document routing (depends on S13.3).
   - Add an offline `analyze-routing` CLI and `analyze:routing` Task that take
     a capture run ID and an explicit output directory. Depend on neither
     capture nor evaluation. Explain missing or incomplete traces without
@@ -1037,9 +1037,13 @@ Approve the capture contract before implementing or running it.
     within an image, not the router's choice order for a token.
   - For top-2, show a per-layer class-by-pair heatmap against overall pair
     usage, labeling requested pairs versus pairs where both assignments ran.
-  - Consider a secondary rank-by-expert heatmap for a selected class and
-    layer. Show how often experts occupy each rank across images alongside
-    their patch shares, so rank frequency does not stand in for usage.
+  - Include a secondary rank-by-expert heatmap for selected classes and
+    layers, showing rank frequency with mean patch-share hover values.
   - Document the workflow from training run ID to capture run ID to offline
-    plots, including how to interpret each view. Open: plotting tooling,
-    output formats, and whether rank selection is interactive.
+    plots, including how to interpret each view.
+  - Implemented with self-contained interactive Plotly HTML: layer-selectable
+    class usage and top-2 pair heatmaps, rank-selectable image Sankeys, and
+    rank-by-expert heatmaps. The read-only CLI and Task support explicit view
+    selectors, verified-capture rejection and deterministic regeneration.
+    Verified by 32 routing/pipeline tests and all quality hooks; review
+    approved. No real capture, browser inspection or training ran.
