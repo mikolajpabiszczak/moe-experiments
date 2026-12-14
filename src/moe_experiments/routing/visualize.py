@@ -366,20 +366,36 @@ def _dashboard_payload(
 
 
 def _dashboard_html(
-    *, payload: str, class_ids: tuple[int, ...], include_pairs: bool
+    *,
+    payload: str,
+    class_ids: tuple[int, ...],
+    layer_indices: tuple[int, ...],
+    ranks: tuple[int, ...],
+    include_pairs: bool,
 ) -> str:
-    options = "\n".join(
+    class_options = "\n".join(
         f'<option value="{class_id}">class_{class_id}</option>'
         for class_id in class_ids
+    )
+    layer_options = "\n".join(
+        f'<option value="{index}">Layer {layer}</option>'
+        for index, layer in enumerate(layer_indices)
+    )
+    rank_options = "\n".join(
+        f'<option value="{rank}">{_rank_label(rank=rank)}</option>'
+        for rank in ranks
     )
     pair_panel = (
         ""
         if not include_pairs
         else """
-<section>
-  <h2>Top-2 expert pairs</h2>
-  <div id="top2-pairs"></div>
-</section>"""
+    <section>
+      <h2>Top-2 expert pairs</h2>
+      <p class="description">Compares unordered same-token expert pairs
+      for each true class with their overall frequency. In executed views,
+      both choices must survive capacity limits.</p>
+      <div id="top2-pairs" class="plot"></div>
+    </section>"""
     )
     return f"""<!doctype html>
 <html lang="en">
@@ -389,72 +405,161 @@ def _dashboard_html(
   <title>Routing dashboard</title>
   <script src="plotly.min.js"></script>
   <style>
-    body {{ font-family: system-ui, sans-serif; margin: 1rem; }}
-    section {{ margin-bottom: 2rem; }}
+    :root {{ color-scheme: light; }}
+    body {{
+      font-family: system-ui, sans-serif;
+      margin: 0;
+      color: #17202a;
+      background: #f5f7fa;
+    }}
+    .dashboard {{
+      display: grid;
+      grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+      gap: 1.5rem;
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 1.5rem;
+    }}
+    .dashboard-controls {{
+      position: sticky;
+      top: 1.5rem;
+      align-self: start;
+      padding: 1rem;
+      border: 1px solid #d7dee8;
+      border-radius: 0.6rem;
+      background: #fff;
+    }}
+    .dashboard-controls label {{
+      display: block;
+      margin-top: 1rem;
+      font-weight: 600;
+    }}
+    .dashboard-controls select {{ width: 100%; margin-top: 0.35rem; }}
+    main {{ min-width: 0; }}
+    h1 {{ margin-top: 0; }}
+    section {{
+      margin-bottom: 1.5rem;
+      padding: 1rem;
+      border: 1px solid #d7dee8;
+      border-radius: 0.6rem;
+      background: #fff;
+    }}
+    section h2 {{ margin: 0 0 0.35rem; }}
+    .description {{ margin: 0 0 1rem; max-width: 78ch; color: #4b5563; }}
     .plot {{ min-height: 420px; }}
+    @media (max-width: 760px) {{
+      .dashboard {{ grid-template-columns: 1fr; padding: 0.75rem; }}
+      .dashboard-controls {{ position: static; }}
+    }}
   </style>
 </head>
 <body>
-  <h1>Routing dashboard</h1>
-  <label for="class-select">True class</label>
-  <select id="class-select">{options}</select>
-  <section>
-    <h2>Expert usage</h2>
-    <div id="usage" class="plot"></div>
-  </section>
+  <div class="dashboard">
+    <aside class="dashboard-controls">
+      <h2>Controls</h2>
+      <label for="class-select">True class</label>
+      <select id="class-select">{class_options}</select>
+      <label for="layer-select">Layer</label>
+      <select id="layer-select">{layer_options}</select>
+      <label for="rank-select">Flow rank</label>
+      <select id="rank-select">{rank_options}</select>
+    </aside>
+    <main>
+      <h1>Routing dashboard</h1>
+      <section>
+        <h2>Expert usage</h2>
+        <p class="description">Compares each true class's expert usage share
+        with the overall share in the selected layer. Positive values mean
+        higher-than-average use; click a class row to inspect that class.</p>
+        <div id="usage" class="plot"></div>
+      </section>
 {pair_panel}
-  <section>
-    <h2>Image-level ranked flow</h2>
-    <div id="rank-flow" class="plot"></div>
-  </section>
-  <section>
-    <h2>Rank by expert state</h2>
-    <div id="rank-by-expert" class="plot"></div>
-  </section>
+      <section>
+        <h2>Image-level ranked flow</h2>
+        <p class="description">Follows the same images through adjacent layers
+        at the selected within-image patch-usage rank. Ribbon widths count
+        images; tie and none remain explicit states.</p>
+        <div id="rank-flow" class="plot"></div>
+      </section>
+      <section>
+        <h2>Rank by expert state</h2>
+        <p class="description">Counts images of the selected class by
+        patch-usage rank and expert state in the selected layer. Hover a cell
+        for its mean patch share.</p>
+        <div id="rank-by-expert" class="plot"></div>
+      </section>
+    </main>
+  </div>
   <script id="routing-data" type="application/json">{payload}</script>
   <script>
     const dataElement = document.getElementById("routing-data");
     const data = JSON.parse(dataElement.textContent);
     const classSelect = document.getElementById("class-select");
+    const layerSelect = document.getElementById("layer-select");
+    const rankSelect = document.getElementById("rank-select");
     const classes = new Map(
       data.classes.map(item => [String(item.class_id), item]),
     );
+
+    function dashboardFigure(figure) {{
+      const copy = JSON.parse(JSON.stringify(figure));
+      delete copy.layout.updatemenus;
+      return copy;
+    }}
+
+    function selectTrace(figure, index) {{
+      const dashboard = dashboardFigure(figure);
+      dashboard.data.forEach((trace, traceIndex) => {{
+        trace.visible = traceIndex === index;
+      }});
+      return dashboard;
+    }}
+
+    function render(elementId, figure) {{
+      Plotly.react(elementId, figure.data, figure.layout);
+    }}
 
     function selectClass(classId) {{
       const figures = classes.get(String(classId));
       if (!figures) return;
       classSelect.value = String(classId);
-      Plotly.react(
-        "rank-flow",
-        figures.rank_flow.data,
-        figures.rank_flow.layout,
-      );
-      Plotly.react(
-        "rank-by-expert",
-        figures.rank_by_expert.data,
-        figures.rank_by_expert.layout,
-      );
+      render("rank-flow", selectTrace(
+        figures.rank_flow,
+        rankSelect.selectedIndex,
+      ));
+      render("rank-by-expert", selectTrace(
+        figures.rank_by_expert,
+        layerSelect.selectedIndex,
+      ));
     }}
 
-    Plotly.newPlot("usage", data.usage.data, data.usage.layout);
-    if (data.top2_pairs) {{
-      Plotly.newPlot(
-        "top2-pairs",
-        data.top2_pairs.data,
-        data.top2_pairs.layout,
-      );
+    function selectLayer() {{
+      render("usage", selectTrace(data.usage, layerSelect.selectedIndex));
+      if (data.top2_pairs) {{
+        render(
+          "top2-pairs",
+          selectTrace(data.top2_pairs, layerSelect.selectedIndex),
+        );
+      }}
+      selectClass(classSelect.value);
     }}
+
     classSelect.addEventListener(
       "change",
       () => selectClass(classSelect.value),
     );
+    layerSelect.addEventListener("change", selectLayer);
+    rankSelect.addEventListener(
+      "change",
+      () => selectClass(classSelect.value),
+    );
+    selectLayer();
     document.getElementById("usage").on("plotly_click", event => {{
       const point = event.points[0];
       const label = Array.isArray(point.y) ? point.y[0] : point.y;
       const match = /^class_([0-9]+)$/.exec(label);
       if (match && classes.has(match[1])) selectClass(match[1]);
     }});
-    selectClass(classSelect.value);
   </script>
 </body>
 </html>
@@ -578,6 +683,8 @@ def analyze_routing(
     dashboard_html = _dashboard_html(
         payload=payload,
         class_ids=selected_classes,
+        layer_indices=trace.layer_indices,
+        ranks=selected_ranks,
         include_pairs=pair_figure is not None,
     )
 

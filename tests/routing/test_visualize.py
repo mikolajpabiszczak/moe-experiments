@@ -247,7 +247,14 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
                 class_id=class_id,
             )
         )
-    assert re.findall(r'<option value="([0-9]+)">', html) == ["0", "1"]
+    class_select = re.search(
+        r'<select id="class-select">(.*?)</select>', html, re.DOTALL
+    )
+    assert class_select is not None
+    assert re.findall(r'<option value="([0-9]+)">', class_select.group(1)) == [
+        "0",
+        "1",
+    ]
     assert "Plotly.react" in html
     assert "plotly_click" in html
     assert 'src="plotly.min.js"' in html
@@ -255,11 +262,16 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
     assert 'id="class-select"' in html
     assert 'id="layer-select"' in html
     assert 'id="rank-select"' in html
-    assert re.findall(r'<option value="(Layer [0-9]+)">', html) == [
-        "Layer 0",
-        "Layer 1",
+    assert re.findall(
+        r'<option value="([0-9]+)">Layer ([0-9]+)</option>', html
+    ) == [
+        ("0", "0"),
+        ("1", "1"),
     ]
-    assert re.findall(r'<option value="(winner)">', html) == ["winner"]
+    assert re.findall(r'<option value="([0-9]+)">(winner)</option>', html) == [
+        ("0", "winner")
+    ]
+    normalized_html = " ".join(html.split())
     for description in (
         "Compares each true class's expert usage share with the overall share",
         "Counts images of the selected class by patch-usage rank and "
@@ -267,8 +279,8 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         "Follows the same images through adjacent layers",
         "Compares unordered same-token expert pairs for each true class",
     ):
-        assert description in html
-    assert "delete layout.updatemenus" in html
+        assert description in normalized_html
+    assert "delete copy.layout.updatemenus" in html
 
     analyze_routing(
         tracking_directory=tmp_path / "tracking",
