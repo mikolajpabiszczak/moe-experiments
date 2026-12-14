@@ -5,6 +5,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 import plotly.io as pio
 import pytest
+from plotly.colors import get_colorscale
 from typer.testing import CliRunner
 
 import moe_experiments.routing.visualize as visualize
@@ -94,7 +95,9 @@ def test_usage_heatmap_uses_class_difference_and_labels_view() -> None:
 
     assert isinstance(figure, go.Figure)
     assert list(figure.data[0].z) == summary.share_diff[0].tolist()
-    assert figure.data[0].colorscale == "Viridis"
+    assert [color for _, color in figure.data[0].colorscale] == [
+        color for _, color in get_colorscale("Viridis")
+    ]
     assert "patches" in figure.layout.title.text
     assert "requested_assignments" in figure.layout.title.text
     assert figure.layout.xaxis.title.text == "Expert"
@@ -137,7 +140,9 @@ def test_top2_heatmap_and_rank_heatmap_keep_denominators_visible() -> None:
     )
     pair_figure = build_top2_pair_heatmap(summary=pairs, layer_indices=(0, 1))
     assert pair_figure.data[0].x == ("0-1", "0-2", "1-2")
-    assert pair_figure.data[0].colorscale == "Viridis"
+    assert [color for _, color in pair_figure.data[0].colorscale] == [
+        color for _, color in get_colorscale("Viridis")
+    ]
     assert "executed" in pair_figure.layout.title.text
     assert "tokens" in pair_figure.layout.title.text
 
@@ -150,7 +155,9 @@ def test_top2_heatmap_and_rank_heatmap_keep_denominators_visible() -> None:
         summary=ranks, layer_indices=(0, 1), class_id=0
     )
     assert rank_figure.data[0].y == ("winner", "runner-up", "rank 3")
-    assert rank_figure.data[0].colorscale == "Viridis"
+    assert [color for _, color in rank_figure.data[0].colorscale] == [
+        color for _, color in get_colorscale("Viridis")
+    ]
     assert [list(row) for row in rank_figure.data[0].z] == (
         ranks.class_rank_counts[0, 0].tolist()
     )
