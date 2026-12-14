@@ -152,6 +152,21 @@ tasks:
         --run-id "{{.RUN_ID}}"
         --root "{{.ROOT}}"
 
+  analyze:routing:
+    desc: Visualize a verified routing capture without inference
+    requires:
+      vars: [RUN_ID, OUTPUT_DIR]
+    preconditions:
+      - sh: 'case "{{.TRACKING_DIR}}" in /*) true ;; *) false ;; esac'
+        msg: TRACKING_DIR must be an absolute local directory
+    cmds:
+      - >-
+        uv run moe-experiments analyze-routing
+        --tracking-dir "{{.TRACKING_DIR}}"
+        --run-id "{{.RUN_ID}}"
+        --output-dir "{{.OUTPUT_DIR}}"
+        {{.CLI_ARGS}}
+
   tracking:ui:
     desc: Start local SQLite-backed MLflow with separate artifact storage
     preconditions:

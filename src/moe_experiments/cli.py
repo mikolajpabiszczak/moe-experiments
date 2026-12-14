@@ -9,6 +9,15 @@ from moe_experiments.data.download import download_dataset, verify_dataset
 from moe_experiments.data.split import write_split
 from moe_experiments.evaluation.staged import evaluate, recover_evaluation
 from moe_experiments.routing.capture import capture_routing
+from moe_experiments.routing.summary import (
+    AssignmentScope,
+    ChoiceScope,
+    PairDenominator,
+    TokenScope,
+    UsageDenominator,
+    Weighting,
+)
+from moe_experiments.routing.visualize import analyze_routing
 from moe_experiments.training.entrypoint import train
 from moe_experiments.training.publication import recover_publish
 
@@ -166,6 +175,94 @@ def capture_routing_command(
         confirm_not_running=confirm_not_running,
         retry_inference=retry_inference,
     )
+
+
+@app.command(name="analyze-routing")
+def analyze_routing_command(
+    *,
+    tracking_directory: Annotated[
+        Path, typer.Option("--tracking-dir", help="Local tracking directory.")
+    ],
+    run_id: Annotated[
+        str, typer.Option("--run-id", help="Verified routing capture run ID.")
+    ],
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", help="Directory for offline HTML plots."),
+    ],
+    token_scope: Annotated[
+        TokenScope, typer.Option(help="Token subset: cls or patches.")
+    ] = "patches",
+    choice_scope: Annotated[
+        ChoiceScope, typer.Option(help="Router choices: first or all.")
+    ] = "all",
+    assignment_scope: Annotated[
+        AssignmentScope,
+        typer.Option(help="Assignments: requested or capacity-executed."),
+    ] = "requested",
+    denominator: Annotated[
+        UsageDenominator, typer.Option(help="Usage share denominator.")
+    ] = "requested_assignments",
+    pair_denominator: Annotated[
+        PairDenominator, typer.Option(help="Top-2 pair share denominator.")
+    ] = "tokens",
+    weighting: Annotated[
+        Weighting, typer.Option(help="Usage weighting: count or gate.")
+    ] = "count",
+    classes: Annotated[
+        str | None,
+        typer.Option(help="Comma-separated true class IDs for rank plots."),
+    ] = None,
+    ranks: Annotated[
+        str | None,
+        typer.Option(help="Comma-separated patch-usage ranks (0 = winner)."),
+    ] = None,
+) -> None:
+    """Visualize a verified routing capture without inference or mutation.
+
+    Args:
+        tracking_directory: Local MLflow tracking directory.
+        run_id: Verified FINISHED routing capture run ID.
+        output_dir: Directory receiving self-contained Plotly HTML files.
+        token_scope: CLS or patch-token usage view.
+        choice_scope: First or all requested router choices.
+        assignment_scope: Requested or capacity-retained assignments.
+        denominator: Expert usage share denominator.
+        pair_denominator: Top-2 pair share denominator.
+        weighting: Count or raw-gate usage weighting.
+        classes: Optional comma-separated class IDs; defaults to all classes.
+        ranks: Optional comma-separated ranks; defaults to winner rank zero.
+
+    Raises:
+        ValueError: If selectors or the published capture are invalid.
+        OSError: If tracking artifacts or output files cannot be accessed.
+    """
+    analyze_routing(
+        tracking_directory=tracking_directory,
+        capture_run_id=run_id,
+        output_dir=output_dir,
+        token_scope=token_scope,
+        choice_scope=choice_scope,
+        assignment_scope=assignment_scope,
+        denominator=denominator,
+        pair_denominator=pair_denominator,
+        weighting=weighting,
+        class_ids=_parse_indices(value=classes, label="class"),
+        ranks=_parse_indices(value=ranks, label="rank"),
+    )
+
+
+def _parse_indices(*, value: str | None, label: str) -> tuple[int, ...] | None:
+    if value is None:
+        return None
+    try:
+        return tuple(
+            int(item.strip()) for item in value.split(",") if item.strip()
+        )
+    except ValueError as error:
+        raise ValueError(
+            f"{label} selection must be comma-separated integers"
+        ) from error
 
 
 @recover_app.command(name="publish")

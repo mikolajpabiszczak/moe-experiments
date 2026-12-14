@@ -51,6 +51,8 @@ uv run moe-experiments --help
 uv run moe-experiments data --help
 uv run moe-experiments train --help
 uv run moe-experiments evaluate --help
+uv run moe-experiments capture-routing --help
+uv run moe-experiments analyze-routing --help
 uv run moe-experiments recover publish --help
 uv run moe-experiments recover evaluation --help
 ```
@@ -191,6 +193,32 @@ recover it. See [evaluation rules](docs/experiment_spec.md#final-test-evaluation
 For the chosen comparison family, collect seeds 1/2/3 and report test-accuracy
 mean/std, never tune on test results. Comparison aggregation and whole-training
 compute measurements are not automated.
+
+## Offline routing analysis
+
+After a successful capture, analyze the verified trace without loading test
+images or creating another MLflow run:
+
+```bash
+task capture:routing RUN_ID="<successful-training-run-id>"
+task analyze:routing RUN_ID="<routing-capture-run-id>" \
+  OUTPUT_DIR="mlflow/plots/routing" -- --classes 0,1 --ranks 0,1
+```
+
+`capture-routing` is the separate full-test routing pass; `analyze-routing`
+performs no inference and does not depend on official evaluation. Plot files are
+self-contained HTML and can be regenerated from the same capture. The command
+selects one counting view with `--token-scope`, `--choice-scope`,
+`--assignment-scope`, `--denominator`, `--pair-denominator` and `--weighting`.
+
+The usage heatmap shows each true class's expert share minus overall usage in
+the same model and layer. The Sankey follows the same images through adjacent
+layers and counts **images**, not patch trajectories; `winner` means the
+within-image patch-usage winner, not the router's first choice. The rank-by-expert
+heatmap shows how often each expert, tie, or no-assignment state occupies a rank;
+hover to see the mean patch share. For top-2 traces, the pair heatmap compares
+unordered same-token expert pairs with overall pair usage, with requested and
+executed definitions kept explicit by the selected view.
 
 <a id="tracking-and-artifacts"></a>
 <a id="development-checks"></a>

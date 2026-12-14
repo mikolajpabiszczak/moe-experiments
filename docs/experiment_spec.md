@@ -931,6 +931,35 @@ prior run and staging and link the new attempt with `previous_capture_run_id`.
 Disclose the retry and any partial pass in reporting. Operation is sequential
 and single-owner, matching the operational assumption for official evaluation.
 
+### Offline routing visualization (S13.4 contract)
+
+`moe-experiments analyze-routing --tracking-dir PATH --run-id CAPTURE_ID
+--output-dir PATH` reads one verified FINISHED `routing-v1` capture through
+`load_verified_capture` and writes self-contained Plotly HTML files. Analysis is
+strictly offline: it creates no MLflow run, loads no dataset and does not invoke
+capture, recovery or official evaluation. Invalid, incomplete, unverified or
+tampered captures fail before output is created. Regenerating plots from the same
+verified capture is allowed and overwrites only the selected output files.
+
+One invocation selects one explicit counting view: `--token-scope`
+(`cls`/`patches`), `--choice-scope` (`first`/`all`), `--assignment-scope`
+(`requested`/`executed`), expert-share `--denominator`, top-2 pair
+`--pair-denominator`, and usage `--weighting` (`count`/`gate`). `--classes` and
+`--ranks` are optional comma-separated selections for class-specific rank views.
+Defaults are patches, all choices, requested assignments, requested-assignment
+denominator, token pair denominator, count weighting and winner rank 0.
+
+The `usage.html` class-by-expert heatmap compares class share with overall share
+in each layer. `rank_flow.html` follows the same images through adjacent layers;
+its ribbons count images, its rank means within-image patch usage, and explicit
+`tie`/`none` states are retained. `rank_by_expert.html` shows image counts by
+patch-usage rank and expert state, with mean patch share in hover text. Multiple
+class selections use `rank_flow_class_<id>.html` and
+`rank_by_expert_class_<id>.html`. For discrete top-2 traces,
+`top2_pairs.html` compares unordered same-token class pair shares with overall
+pair shares; executed pairs require both choices to survive. Every title records
+the counting scope and denominator, and every figure has layer controls.
+
 ### Offline routing summaries
 
 Offline summarization operates strictly on CPU tensors decoded from a verified
