@@ -3,7 +3,6 @@ import re
 from pathlib import Path
 
 import plotly.graph_objects as go
-import plotly.io as pio
 import pytest
 from plotly.colors import get_colorscale
 from typer.testing import CliRunner
@@ -80,8 +79,8 @@ def _trace(*, top_k: int = 1) -> LoadedTrace:
     )
 
 
-def _figure_json(figure: go.Figure) -> object:
-    return json.loads(pio.to_json(fig=figure))
+def _reject_nonfinite_json(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
 
 
 def test_usage_heatmap_uses_class_difference_and_labels_view() -> None:
@@ -249,7 +248,7 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         re.DOTALL,
     )
     assert match is not None
-    payload = json.loads(match.group(1))
+    payload = json.loads(match.group(1), parse_constant=_reject_nonfinite_json)
     assert payload["class_ids"] == [0, 1]
     assert (
         payload["views"]["usage"][
@@ -434,9 +433,8 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
 def test_analyze_top1_omits_pair_plot_and_invalid_selection_does_not_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        visualize, "load_verified_capture", lambda **_: _trace()
-    )
+    trace = _trace()
+    monkeypatch.setattr(visualize, "load_verified_capture", lambda **_: trace)
     output = tmp_path / "plots"
 
     dashboard = analyze_routing(
@@ -452,9 +450,16 @@ def test_analyze_top1_omits_pair_plot_and_invalid_selection_does_not_write(
         re.DOTALL,
     )
     assert match is not None
-    payload = json.loads(match.group(1))
+    payload = json.loads(match.group(1), parse_constant=_reject_nonfinite_json)
     assert payload["top_k"] == 1
+    assert payload["num_classes"] == trace.num_classes
     assert set(payload["views"]) == {"usage", "ranks", "flows"}
+    usage = payload["views"]["usage"][
+        "patches|all|requested|requested_assignments|count"
+    ]
+    assert len(usage["share_diff"][0]) == trace.num_classes
+    ranks = payload["views"]["ranks"]["all|requested|requested_assignments"]
+    assert len(ranks["counts"][0]) == 1
     assert 'id="choice-scope-select"' not in html
     assert 'id="pair-denominator-select"' not in html
     assert 'id="top2-pairs"' not in html
