@@ -91,6 +91,7 @@ def build_usage_heatmap(
             x=_labels("expert", summary.share_diff.shape[2]),
             y=_labels("class", summary.share_diff.shape[1]),
             z=summary.share_diff[layer].tolist(),
+            colorscale="Viridis",
             visible=layer == 0,
             colorbar={"title": {"text": "Class share - overall share"}},
             customdata=[
@@ -243,6 +244,7 @@ def build_top2_pair_heatmap(
             x=tuple(f"{first}-{second}" for first, second in summary.pairs),
             y=_labels("class", summary.class_counts.shape[1]),
             z=summary.share_diff[layer].tolist(),
+            colorscale="Viridis",
             visible=layer == 0,
             customdata=[
                 [
@@ -292,7 +294,12 @@ def build_rank_by_expert_heatmap(
 
     Returns:
         Figure with one rank-by-state trace per layer.
+
+    Raises:
+        ValueError: If class_id is outside the summary's class range.
     """
+    if class_id < 0 or class_id >= summary.class_rank_counts.shape[1]:
+        raise ValueError("class_id is outside the trace class range")
     counts = summary.class_rank_counts[:, class_id]
     shares = summary.class_rank_mean_shares[:, class_id]
     traces = [
@@ -303,6 +310,7 @@ def build_rank_by_expert_heatmap(
                 for rank in range(summary.overall_rank_counts.shape[1])
             ),
             z=counts[layer].tolist(),
+            colorscale="Viridis",
             customdata=shares[layer].tolist(),
             visible=layer == 0,
             hovertemplate=(
@@ -612,11 +620,15 @@ def analyze_routing(
         limit=trace.num_classes,
         label="class",
     )
-    selected_ranks = _select_indices(
-        values=ranks,
-        default=(0,),
-        limit=trace.num_experts,
-        label="rank",
+    selected_ranks = tuple(
+        sorted(
+            _select_indices(
+                values=ranks,
+                default=(0,),
+                limit=trace.num_experts,
+                label="rank",
+            )
+        )
     )
     usage = summarize_class_expert_usage(
         trace=trace,
