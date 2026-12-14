@@ -94,6 +94,7 @@ def test_usage_heatmap_uses_class_difference_and_labels_view() -> None:
 
     assert isinstance(figure, go.Figure)
     assert list(figure.data[0].z) == summary.share_diff[0].tolist()
+    assert figure.data[0].colorscale == "Viridis"
     assert "patches" in figure.layout.title.text
     assert "requested_assignments" in figure.layout.title.text
     assert figure.layout.xaxis.title.text == "Expert"
@@ -136,6 +137,7 @@ def test_top2_heatmap_and_rank_heatmap_keep_denominators_visible() -> None:
     )
     pair_figure = build_top2_pair_heatmap(summary=pairs, layer_indices=(0, 1))
     assert pair_figure.data[0].x == ("0-1", "0-2", "1-2")
+    assert pair_figure.data[0].colorscale == "Viridis"
     assert "executed" in pair_figure.layout.title.text
     assert "tokens" in pair_figure.layout.title.text
 
@@ -148,10 +150,28 @@ def test_top2_heatmap_and_rank_heatmap_keep_denominators_visible() -> None:
         summary=ranks, layer_indices=(0, 1), class_id=0
     )
     assert rank_figure.data[0].y == ("winner", "runner-up", "rank 3")
+    assert rank_figure.data[0].colorscale == "Viridis"
     assert [list(row) for row in rank_figure.data[0].z] == (
         ranks.class_rank_counts[0, 0].tolist()
     )
     assert "mean patch share" in rank_figure.layout.title.text
+
+
+@pytest.mark.parametrize("class_id", [-1, 2])
+def test_rank_heatmap_rejects_invalid_class_id(class_id: int) -> None:
+    summary = summarize_patch_ranks(
+        trace=_trace(),
+        choice_scope="all",
+        assignment_scope="requested",
+    )
+
+    # Regression: negative indices silently selected the last class.
+    with pytest.raises(ValueError, match="class_id"):
+        build_rank_by_expert_heatmap(
+            summary=summary,
+            layer_indices=(0, 1),
+            class_id=class_id,
+        )
 
 
 def test_analyze_rejects_non_verified_capture_without_creating_output(
@@ -191,12 +211,13 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         assignment_scope="requested",
     )
     flows = {
-        0: summarize_ranked_flows(
+        rank: summarize_ranked_flows(
             trace=trace,
-            rank=0,
+            rank=rank,
             choice_scope="all",
             assignment_scope="requested",
         )
+        for rank in (0, 1)
     }
     pairs = summarize_top2_pairs(
         trace=trace, token_scope="patches", assignment_scope="requested"
@@ -207,7 +228,8 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         capture_run_id="capture",
         output_dir=output,
         class_ids=(0, 1),
-        ranks=(0,),
+        # Regression: unsorted ranks mislabeled sidebar-selected traces.
+        ranks=(1, 0),
     )
 
     assert dashboard == output / "dashboard.html"
@@ -268,9 +290,9 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         ("0", "0"),
         ("1", "1"),
     ]
-    assert re.findall(r'<option value="([0-9]+)">(winner)</option>', html) == [
-        ("0", "winner")
-    ]
+    assert re.findall(
+        r'<option value="([0-9]+)">(winner|runner-up)</option>', html
+    ) == [("0", "winner"), ("1", "runner-up")]
     normalized_html = " ".join(html.split())
     for description in (
         "Compares each true class's expert usage share with the overall share",
@@ -287,7 +309,7 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         capture_run_id="capture",
         output_dir=output,
         class_ids=(0, 1),
-        ranks=(0,),
+        ranks=(1, 0),
     )
     assert dashboard.read_text(encoding="utf-8") == html
 
