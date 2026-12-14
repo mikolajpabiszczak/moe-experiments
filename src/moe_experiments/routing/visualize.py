@@ -1,6 +1,7 @@
 """Offline Plotly visualizations for verified routing captures."""
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,6 @@ from moe_experiments.routing.summary import (
     Weighting,
     summarize_class_expert_usage,
     summarize_patch_ranks,
-    summarize_ranked_flows,
     summarize_top2_pairs,
 )
 from moe_experiments.routing.trace import LoadedTrace
@@ -354,13 +354,25 @@ def _view_key(*parts: object) -> str:
     return "|".join(str(part) for part in parts)
 
 
-def _tensor_list(tensor: Tensor) -> list[Any]:
-    return tensor.tolist()
+type JsonScalar = bool | int | float | None
+type JsonValue = JsonScalar | list[JsonValue]
 
 
-def _usage_views(
-    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
-) -> dict[str, dict[str, Any]]:
+def _tensor_list(tensor: Tensor) -> list[JsonValue]:
+    def json_value(value: JsonValue) -> JsonValue:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, list):
+            return [json_value(value=item) for item in value]
+        return value
+
+    values = tensor.tolist()
+    if not isinstance(values, list):
+        raise ValueError("Expected a non-scalar tensor")
+    return [json_value(value=item) for item in values]
+
+
+def _usage_views(*, trace: LoadedTrace) -> dict[str, dict[str, Any]]:
     token_scopes: tuple[TokenScope, ...] = ("cls", "patches")
     choice_scopes: tuple[ChoiceScope, ...] = (
         ("first", "all") if trace.top_k > 1 else ("all",)
@@ -396,20 +408,14 @@ def _usage_views(
                             weighting,
                         )
                         views[key] = {
-                            "share_diff": _tensor_list(
-                                summary.share_diff[:, selected_classes]
-                            ),
-                            "class_shares": _tensor_list(
-                                summary.class_shares[:, selected_classes]
-                            ),
+                            "share_diff": _tensor_list(summary.share_diff),
+                            "class_shares": _tensor_list(summary.class_shares),
                             "overall_shares": _tensor_list(
                                 summary.overall_shares
                             ),
-                            "class_values": _tensor_list(
-                                summary.class_values[:, selected_classes]
-                            ),
+                            "class_values": _tensor_list(summary.class_values),
                             "class_drop_rate": _tensor_list(
-                                summary.class_drop_rate[:, selected_classes]
+                                summary.class_drop_rate
                             ),
                         }
     return views
@@ -461,42 +467,57 @@ def _flow_views(
         ("first", "all") if trace.top_k > 1 else ("all",)
     )
     views: dict[str, dict[str, Any]] = {}
-    for rank in range(trace.num_experts):
-        for choice_scope in choice_scopes:
-            for assignment_scope in ("requested", "executed"):
-                summary = summarize_ranked_flows(
-                    trace=trace,
-                    rank=rank,
-                    choice_scope=choice_scope,
-                    assignment_scope=assignment_scope,
-                )
-                transitions = summary.class_transitions
+    for choice_scope in choice_scopes:
+        for assignment_scope in ("requested", "executed"):
+            rank_summary = summarize_patch_ranks(
+                trace=trace,
+                choice_scope=choice_scope,
+                assignment_scope=assignment_scope,
+            )
+            state_labels = rank_summary.state_labels
+            for rank in range(trace.num_experts):
                 links: list[list[list[int]]] = []
                 for class_id in selected_classes:
+                    selected = trace.labels == class_id
                     class_links: list[list[int]] = []
                     for transition_layer in range(trace.num_layers - 1):
-                        matrix = transitions[class_id, transition_layer]
-                        starts, ends = matrix.nonzero(as_tuple=True)
+                        starts = rank_summary.image_ranks[
+                            selected, transition_layer, rank
+                        ]
+                        ends = rank_summary.image_ranks[
+                            selected, transition_layer + 1, rank
+                        ]
+                        starts = starts.where(
+                            starts != -1, trace.num_experts
+                        ).where(starts != -2, trace.num_experts + 1)
+                        ends = ends.where(ends != -1, trace.num_experts).where(
+                            ends != -2, trace.num_experts + 1
+                        )
+                        matrix: dict[tuple[int, int], int] = {}
+                        for start, end in zip(starts, ends, strict=True):
+                            pair = (int(start.item()), int(end.item()))
+                            matrix[pair] = matrix.get(pair, 0) + 1
                         class_links.extend(
                             [
                                 transition_layer,
-                                int(start.item()),
-                                int(end.item()),
-                                int(matrix[start, end].item()),
+                                start_state,
+                                end_state,
+                                value,
                             ]
-                            for start, end in zip(starts, ends, strict=True)
+                            for (
+                                start_state,
+                                end_state,
+                            ), value in sorted(matrix.items())
                         )
                     links.append(class_links)
                 views[_view_key(rank, choice_scope, assignment_scope)] = {
                     "links": links,
-                    "state_labels": summary.state_labels,
+                    "state_labels": state_labels,
                 }
     return views
 
 
-def _pair_views(
-    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
-) -> dict[str, dict[str, Any]]:
+def _pair_views(*, trace: LoadedTrace) -> dict[str, dict[str, Any]]:
     if trace.top_k != 2:
         return {}
     views: dict[str, dict[str, Any]] = {}
@@ -519,16 +540,10 @@ def _pair_views(
                 views[
                     _view_key(token_scope, assignment_scope, denominator)
                 ] = {
-                    "share_diff": _tensor_list(
-                        summary.share_diff[:, selected_classes]
-                    ),
-                    "class_shares": _tensor_list(
-                        summary.class_shares[:, selected_classes]
-                    ),
+                    "share_diff": _tensor_list(summary.share_diff),
+                    "class_shares": _tensor_list(summary.class_shares),
                     "overall_shares": _tensor_list(summary.overall_shares),
-                    "class_counts": _tensor_list(
-                        summary.class_counts[:, selected_classes]
-                    ),
+                    "class_counts": _tensor_list(summary.class_counts),
                 }
     return {key: {"pairs": pairs, **value} for key, value in views.items()}
 
@@ -537,22 +552,23 @@ def _dashboard_payload(
     *, trace: LoadedTrace, selected_classes: tuple[int, ...]
 ) -> str:
     views: dict[str, Any] = {
-        "usage": _usage_views(trace=trace, selected_classes=selected_classes),
+        "usage": _usage_views(trace=trace),
         "ranks": _rank_views(trace=trace, selected_classes=selected_classes),
         "flows": _flow_views(trace=trace, selected_classes=selected_classes),
     }
     if trace.top_k == 2:
-        views["top2_pairs"] = _pair_views(
-            trace=trace, selected_classes=selected_classes
-        )
+        views["top2_pairs"] = _pair_views(trace=trace)
     payload = {
         "top_k": trace.top_k,
         "num_experts": trace.num_experts,
+        "num_classes": trace.num_classes,
         "layer_indices": trace.layer_indices,
         "class_ids": selected_classes,
         "views": views,
     }
-    return json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
+    return json.dumps(payload, allow_nan=False, separators=(",", ":")).replace(
+        "<", "\\u003c"
+    )
 
 
 def _dashboard_html(
@@ -758,12 +774,14 @@ def _dashboard_html(
     const layer = () => Number(layerSelect.value);
     const expertLabels = data.num_experts === undefined ? [] :
       Array.from({{length: data.num_experts}}, (_, i) => `expert_${{i}}`);
-    const classLabels = data.class_ids.map(id => `class_${{id}}`);
+    const classLabels = Array.from({{length: data.num_classes}},
+      (_, id) => `class_${{id}}`);
 
     function selectOption(select, value) {{
+      if (!select) return;
       const found = [...select.options].some(
         option => option.value === value);
-      if (select && found) {{
+      if (found) {{
         select.value = value;
       }}
     }}
