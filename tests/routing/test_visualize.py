@@ -2,8 +2,10 @@ from pathlib import Path
 
 import plotly.graph_objects as go
 import pytest
+from typer.testing import CliRunner
 
 import moe_experiments.routing.visualize as visualize
+from moe_experiments.cli import app
 from moe_experiments.routing.summary import (
     summarize_class_expert_usage,
     summarize_patch_ranks,
@@ -229,3 +231,105 @@ def test_analyze_top1_omits_pair_plot_and_rejects_invalid_selection(
             output_dir=tmp_path / "plots",
             ranks=(3,),
         )
+
+
+def test_sankey_rejects_invalid_class_before_indexing_trace() -> None:
+    flows = {
+        0: summarize_ranked_flows(
+            trace=_trace(),
+            rank=0,
+            choice_scope="all",
+            assignment_scope="requested",
+        )
+    }
+
+    for class_id in (-1, 2):
+        # Regression: invalid IDs indexed transitions before the bounds check.
+        with pytest.raises(ValueError, match="class_id"):
+            build_ranked_flow_sankey(
+                flows=flows, layer_indices=(0, 1), class_id=class_id
+            )
+
+
+def test_invalid_top2_view_fails_before_creating_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        visualize, "load_verified_capture", lambda **_: _trace(top_k=2)
+    )
+    output = tmp_path / "plots"
+
+    with pytest.raises(ValueError, match="executed_pairs"):
+        analyze_routing(
+            tracking_directory=tmp_path / "tracking",
+            capture_run_id="capture",
+            output_dir=output,
+            assignment_scope="requested",
+            pair_denominator="executed_pairs",
+        )
+    # Regression: pair validation used to happen after partial HTML writes.
+    assert not output.exists()
+
+
+def test_analyze_shares_one_offline_plotly_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        visualize, "load_verified_capture", lambda **_: _trace()
+    )
+
+    paths = analyze_routing(
+        tracking_directory=tmp_path / "tracking",
+        capture_run_id="capture",
+        output_dir=tmp_path / "plots",
+        ranks=(0,),
+    )
+
+    bundle = tmp_path / "plots" / "plotly.min.js"
+    assert bundle.is_file()
+    assert all(
+        "plotly.min.js" in path.read_text(encoding="utf-8") for path in paths
+    )
+    assert all(
+        "plotly.js v" not in path.read_text(encoding="utf-8") for path in paths
+    )
+
+
+def test_analyze_routing_cli_help_forwarding_and_invalid_indices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    help_result = CliRunner().invoke(
+        app=app, args=["analyze-routing", "--help"]
+    )
+    assert help_result.exit_code == 0
+
+    calls: list[dict[str, object]] = []
+
+    def record(**kwargs: object) -> tuple[Path, ...]:
+        calls.append(kwargs)
+        return ()
+
+    monkeypatch.setattr("moe_experiments.cli.analyze_routing", record)
+    arguments = [
+        "analyze-routing",
+        "--tracking-dir",
+        str(tmp_path / "tracking"),
+        "--run-id",
+        "capture",
+        "--output-dir",
+        str(tmp_path / "plots"),
+        "--classes",
+        "0,1",
+        "--ranks",
+        "0,1",
+    ]
+    result = CliRunner().invoke(app=app, args=arguments)
+    assert result.exit_code == 0
+    assert calls[0]["class_ids"] == (0, 1)
+    assert calls[0]["ranks"] == (0, 1)
+
+    invalid = CliRunner().invoke(
+        app=app, args=[*arguments[:-4], "--classes", "abc"]
+    )
+    assert isinstance(invalid.exception, ValueError)
+    assert len(calls) == 1
