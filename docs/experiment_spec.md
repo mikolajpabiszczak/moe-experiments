@@ -950,19 +950,24 @@ One invocation selects one explicit counting view: `--token-scope`
 Defaults are patches, all choices, requested assignments, requested-assignment
 denominator, token pair denominator, count weighting and winner rank 0.
 
-The dashboard renders one active Plotly figure in each panel. The expert-usage
-panel compares class share with overall share in each layer. The image-level
-ranked-flow panel follows the same images through adjacent layers; its ribbons
-count images, its rank means within-image patch usage, and explicit `tie`/`none`
-states are retained. The rank-by-expert panel shows image counts by patch-usage
-rank and expert state, with mean patch share in hover text. A shared class
-selector swaps the ranked-flow and rank-by-expert figures in place, and clicking
-a class row or cell in the usage heatmap selects the same class when it is in
-the invocation's class selection. For discrete top-2 traces only, a fourth panel
-compares unordered same-token class pair shares with overall pair shares;
-executed pairs require both choices to survive. Each figure retains its existing
-layer or rank controls, and every title records the counting scope and
-denominator.
+The dashboard renders one active Plotly figure in each panel. A shared sidebar
+contains true-class, layer and flow-rank controls. The layer control updates the
+expert-usage, rank-by-expert and optional top-2-pair panels; the rank control
+updates the ranked-flow panel. The class control swaps the ranked-flow and
+rank-by-expert figures in place, and clicking a class row or cell in the usage
+heatmap selects the same class when it is in the invocation's class selection.
+Each panel includes a short description of the visualization and how to read it.
+
+The expert-usage panel compares class share with overall share in each layer.
+The image-level ranked-flow panel follows the same images through adjacent
+layers; its ribbons count images, its rank means within-image patch usage, and
+explicit `tie`/`none` states are retained. The rank-by-expert panel shows image
+counts by patch-usage rank and expert state, with mean patch share in hover text.
+For discrete top-2 traces only, a fourth panel compares unordered same-token
+class pair shares with overall pair shares; executed pairs require both choices
+to survive. Standalone figures retain their layer or rank controls, while the
+dashboard replaces them with the shared sidebar. Every title records the
+counting scope and denominator.
 
 ### Offline routing summaries
 
