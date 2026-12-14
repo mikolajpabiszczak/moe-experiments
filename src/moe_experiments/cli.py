@@ -1,7 +1,7 @@
 """Package command-line interface."""
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -9,14 +9,6 @@ from moe_experiments.data.download import download_dataset, verify_dataset
 from moe_experiments.data.split import write_split
 from moe_experiments.evaluation.staged import evaluate, recover_evaluation
 from moe_experiments.routing.capture import capture_routing
-from moe_experiments.routing.summary import (
-    AssignmentScope,
-    ChoiceScope,
-    PairDenominator,
-    TokenScope,
-    UsageDenominator,
-    Weighting,
-)
 from moe_experiments.routing.visualize import analyze_routing
 from moe_experiments.training.entrypoint import train
 from moe_experiments.training.publication import recover_publish
@@ -191,23 +183,28 @@ def analyze_routing_command(
         typer.Option("--output-dir", help="Directory for offline HTML plots."),
     ],
     token_scope: Annotated[
-        TokenScope, typer.Option(help="Token subset: cls or patches.")
+        Literal["cls", "patches"],
+        typer.Option(help="Token subset: cls or patches."),
     ] = "patches",
     choice_scope: Annotated[
-        ChoiceScope, typer.Option(help="Router choices: first or all.")
+        Literal["first", "all"],
+        typer.Option(help="Router choices: first or all."),
     ] = "all",
     assignment_scope: Annotated[
-        AssignmentScope,
+        Literal["requested", "executed"],
         typer.Option(help="Assignments: requested or capacity-executed."),
     ] = "requested",
     denominator: Annotated[
-        UsageDenominator, typer.Option(help="Usage share denominator.")
+        Literal["requested_assignments", "tokens", "executed_assignments"],
+        typer.Option(help="Usage share denominator."),
     ] = "requested_assignments",
     pair_denominator: Annotated[
-        PairDenominator, typer.Option(help="Top-2 pair share denominator.")
+        Literal["tokens", "executed_pairs"],
+        typer.Option(help="Top-2 pair share denominator."),
     ] = "tokens",
     weighting: Annotated[
-        Weighting, typer.Option(help="Usage weighting: count or gate.")
+        Literal["count", "gate"],
+        typer.Option(help="Usage weighting: count or gate."),
     ] = "count",
     classes: Annotated[
         str | None,

@@ -1027,6 +1027,7 @@ establish ordering; dependencies may run concurrently. Freshness is not provenan
 | `train` | CONFIG, ROOT, SPLIT and TRACKING_DIR; optional NEW_ATTEMPT requests a repeat of a verified success. Depends only on verify/split, never download/evaluate. Produces no local checkpoint output. |
 | `evaluate` | RUN_ID (required), ROOT and TRACKING_DIR; no train/split/download dependencies and no checksum sources or generated outputs. A verified successful evaluation is skipped by the CLI; other reserved states stop for recovery. |
 | `capture:routing` | RUN_ID (required), ROOT and TRACKING_DIR; no stage dependencies or checksum freshness. The CLI handles reuse; confirmed recovery uses the CLI directly. |
+| `analyze:routing` | capture RUN_ID and OUTPUT_DIR (required), plus TRACKING_DIR; no stage dependencies, checksum freshness or MLflow mutation. |
 
 Defaults: ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
 EXPERIMENT=cifar100-comparison. Training matching, incomplete-attempt
