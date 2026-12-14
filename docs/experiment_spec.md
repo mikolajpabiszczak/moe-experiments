@@ -942,21 +942,28 @@ capture, recovery or official evaluation. Invalid, incomplete, unverified or
 tampered captures fail before output is created. Regenerating the dashboard from
 the same verified capture deterministically overwrites those two files.
 
-One invocation selects one explicit counting view: `--token-scope`
-(`cls`/`patches`), `--choice-scope` (`first`/`all`), `--assignment-scope`
-(`requested`/`executed`), expert-share `--denominator`, top-2 pair
-`--pair-denominator`, and usage `--weighting` (`count`/`gate`). `--classes` and
-`--ranks` are optional comma-separated selections for class-specific rank views.
-Defaults are patches, all choices, requested assignments, requested-assignment
+One invocation computes every valid counting view from the verified capture.
+The generated dashboard, not the CLI, selects `token_scope` (`cls`/`patches`),
+`choice_scope` (`first`/`all` where `top_k > 1`), `assignment_scope`
+(`requested`/`executed`), expert-share denominator, top-2 pair denominator and
+usage weighting (`count`/`gate`). It also computes every patch-usage rank and
+makes each rank selectable. `--classes` is the only optional class selection and
+limits the class-specific rank views included in the payload. Defaults in the
+pane are patches, all choices, requested assignments, requested-assignment
 denominator, token pair denominator, count weighting and winner rank 0.
 
-The dashboard renders one active Plotly figure in each panel. A shared sidebar
-contains true-class, layer and flow-rank controls. The layer control updates the
-expert-usage, rank-by-expert and optional top-2-pair panels; the rank control
-updates the ranked-flow panel. The class control swaps the ranked-flow and
-rank-by-expert figures in place, and clicking a class row or cell in the usage
-heatmap selects the same class when it is in the invocation's class selection.
-Each panel includes a short description of the visualization and how to read it.
+The compact dashboard payload records summary values rather than pre-rendered
+Plotly figures. The dashboard renders one active Plotly figure in each panel
+from the selected summary values. A shared sidebar contains true-class, layer,
+flow-rank, token-scope, choice-scope, assignment-scope, denominator,
+pair-denominator and weighting controls. The assignment control disables and
+reconciles executed-only denominators in requested views. The layer control
+updates the expert-usage, rank-by-expert and optional top-2-pair panels; the rank
+control updates the ranked-flow panel. The class control swaps the ranked-flow
+and rank-by-expert figures in place, and clicking a class row or cell in the
+usage heatmap selects the same class when it is in the invocation's class
+selection. Each panel and sidebar control includes a short description of how
+to read or use it; the control description tracks the selected option.
 
 The expert-usage panel compares class share with overall share in each layer.
 The image-level ranked-flow panel follows the same images through adjacent
@@ -965,9 +972,11 @@ explicit `tie`/`none` states are retained. The rank-by-expert panel shows image
 counts by patch-usage rank and expert state, with mean patch share in hover text.
 For discrete top-2 traces only, a fourth panel compares unordered same-token
 class pair shares with overall pair shares; executed pairs require both choices
-to survive. Standalone figures retain their layer or rank controls, while the
-dashboard replaces them with the shared sidebar. Every title records the
-counting scope and denominator.
+to survive. Standalone figures retain their layer or rank controls, while the dashboard
+replaces them with the shared sidebar. Every rendered dashboard title records
+the active counting scope and denominator. For top-1 captures, the
+choice-scope and top-2-pair controls and panel are omitted because `first` is
+identical to `all` and no pair view exists.
 
 ### Offline routing summaries
 
@@ -1036,7 +1045,7 @@ establish ordering; dependencies may run concurrently. Freshness is not provenan
 | `train` | CONFIG, ROOT, SPLIT and TRACKING_DIR; optional NEW_ATTEMPT requests a repeat of a verified success. Depends only on verify/split, never download/evaluate. Produces no local checkpoint output. |
 | `evaluate` | RUN_ID (required), ROOT and TRACKING_DIR; no train/split/download dependencies and no checksum sources or generated outputs. A verified successful evaluation is skipped by the CLI; other reserved states stop for recovery. |
 | `capture:routing` | RUN_ID (required), ROOT and TRACKING_DIR; no stage dependencies or checksum freshness. The CLI handles reuse; confirmed recovery uses the CLI directly. |
-| `analyze:routing` | capture RUN_ID and OUTPUT_DIR (required), plus TRACKING_DIR; no stage dependencies, checksum freshness or MLflow mutation. |
+| `analyze:routing` | capture RUN_ID and OUTPUT_DIR (required), plus TRACKING_DIR and optional CLI class IDs; all counting views are selected in the generated dashboard; no stage dependencies, checksum freshness or MLflow mutation. |
 
 Defaults: ROOT=data/cifar100, SPLIT=data/splits/cifar100.json,
 EXPERIMENT=cifar100-comparison. Training matching, incomplete-attempt

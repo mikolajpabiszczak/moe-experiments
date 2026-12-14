@@ -235,8 +235,6 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         capture_run_id="capture",
         output_dir=output,
         class_ids=(0, 1),
-        # Regression: unsorted ranks mislabeled sidebar-selected traces.
-        ranks=(1, 0),
     )
 
     assert dashboard == output / "dashboard.html"
@@ -252,30 +250,32 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
     )
     assert match is not None
     payload = json.loads(match.group(1))
-    assert payload["usage"] == _figure_json(
-        build_usage_heatmap(summary=usage, layer_indices=trace.layer_indices)
+    assert payload["class_ids"] == [0, 1]
+    assert (
+        payload["views"]["usage"][
+            "patches|all|requested|requested_assignments|count"
+        ]["share_diff"]
+        == usage.share_diff.tolist()
     )
-    assert payload["top2_pairs"] == _figure_json(
-        build_top2_pair_heatmap(
-            summary=pairs, layer_indices=trace.layer_indices
-        )
+    assert (
+        payload["views"]["top2_pairs"]["patches|requested|tokens"][
+            "share_diff"
+        ]
+        == pairs.share_diff.tolist()
     )
-    assert [item["class_id"] for item in payload["classes"]] == [0, 1]
-    for class_id, item in zip((0, 1), payload["classes"], strict=True):
-        assert item["rank_flow"] == _figure_json(
-            build_ranked_flow_sankey(
-                flows=flows,
-                layer_indices=trace.layer_indices,
-                class_id=class_id,
-            )
-        )
-        assert item["rank_by_expert"] == _figure_json(
-            build_rank_by_expert_heatmap(
-                summary=ranks,
-                layer_indices=trace.layer_indices,
-                class_id=class_id,
-            )
-        )
+    assert (
+        payload["views"]["ranks"]["all|requested|requested_assignments"][
+            "counts"
+        ]
+        == ranks.class_rank_counts.tolist()
+    )
+    for rank, flow in flows.items():
+        payload_flow = payload["views"]["flows"][f"{rank}|all|requested"]
+        expected = flow.class_transitions[:, 0]
+        for class_id in (0, 1):
+            assert sum(
+                link[-1] for link in payload_flow["links"][class_id]
+            ) == int(expected[class_id].sum().item())
     class_select = re.search(
         r'<select id="class-select">(.*?)</select>', html, re.DOTALL
     )
@@ -362,12 +362,12 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         "patches|executed|executed_pairs",
     }
     for value in (
-        "usage",
-        "top2_pairs",
-        "rank_flow",
-        "rank_by_expert",
+        "usage-panel",
+        "top2-pairs-panel",
+        "rank-flow-panel",
+        "rank-by-expert-panel",
     ):
-        assert f'id="{value.replace("_", "-")}-control"' in html
+        assert f'id="{value}"' in html
     for control_id in (
         "token-scope-select",
         "choice-scope-select",
@@ -427,7 +427,6 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
         capture_run_id="capture",
         output_dir=output,
         class_ids=(0, 1),
-        ranks=(1, 0),
     )
     assert dashboard.read_text(encoding="utf-8") == html
 
@@ -445,7 +444,6 @@ def test_analyze_top1_omits_pair_plot_and_invalid_selection_does_not_write(
         capture_run_id="capture",
         output_dir=output,
         class_ids=(0,),
-        ranks=(0,),
     )
     html = dashboard.read_text(encoding="utf-8")
     match = re.search(
@@ -475,16 +473,6 @@ def test_analyze_top1_omits_pair_plot_and_invalid_selection_does_not_write(
         )
     assert not invalid_class_output.exists()
 
-    invalid_rank_output = tmp_path / "invalid-rank"
-    with pytest.raises(ValueError, match="rank"):
-        analyze_routing(
-            tracking_directory=tmp_path / "tracking",
-            capture_run_id="capture",
-            output_dir=invalid_rank_output,
-            ranks=(3,),
-        )
-    assert not invalid_rank_output.exists()
-
 
 def test_sankey_rejects_invalid_class_before_indexing_trace() -> None:
     flows = {
@@ -504,26 +492,6 @@ def test_sankey_rejects_invalid_class_before_indexing_trace() -> None:
             )
 
 
-def test_invalid_top2_view_fails_before_creating_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        visualize, "load_verified_capture", lambda **_: _trace(top_k=2)
-    )
-    output = tmp_path / "plots"
-
-    with pytest.raises(ValueError, match="executed_pairs"):
-        analyze_routing(
-            tracking_directory=tmp_path / "tracking",
-            capture_run_id="capture",
-            output_dir=output,
-            assignment_scope="requested",
-            pair_denominator="executed_pairs",
-        )
-    # Regression: pair validation used to happen after partial HTML writes.
-    assert not output.exists()
-
-
 def test_analyze_shares_one_offline_plotly_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -535,7 +503,6 @@ def test_analyze_shares_one_offline_plotly_bundle(
         tracking_directory=tmp_path / "tracking",
         capture_run_id="capture",
         output_dir=tmp_path / "plots",
-        ranks=(0,),
     )
 
     bundle = tmp_path / "plots" / "plotly.min.js"
@@ -570,8 +537,6 @@ def test_analyze_routing_cli_help_forwarding_and_invalid_indices(
         str(tmp_path / "plots"),
         "--classes",
         "0,1",
-        "--ranks",
-        "0,1",
     ]
     result = CliRunner().invoke(app=app, args=arguments)
     assert result.exit_code == 0
@@ -591,8 +556,6 @@ def test_analyze_routing_cli_help_forwarding_and_invalid_indices(
     assert "--weighting" not in help_result.output
     assert "--ranks" not in help_result.output
 
-    invalid = CliRunner().invoke(
-        app=app, args=[*arguments[:-4], "--classes", "abc"]
-    )
+    invalid = CliRunner().invoke(app=app, args=[*arguments[:-1], "abc"])
     assert isinstance(invalid.exception, ValueError)
     assert len(calls) == 1

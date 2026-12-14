@@ -202,15 +202,15 @@ images or creating another MLflow run:
 ```bash
 task capture:routing RUN_ID="<successful-training-run-id>"
 task analyze:routing RUN_ID="<routing-capture-run-id>" \
-  OUTPUT_DIR="mlflow/plots/routing" -- --classes 0,1 --ranks 0,1
+  OUTPUT_DIR="mlflow/plots/routing" -- --classes 0,1
 ```
 
 `capture-routing` is the separate full-test routing pass; `analyze-routing`
 performs no inference and does not depend on official evaluation. Plot files
 use one shared `plotly.min.js` bundle in the output directory, remain fully
-offline, and can be regenerated from the same capture. The command
-selects one counting view with `--token-scope`, `--choice-scope`,
-`--assignment-scope`, `--denominator`, `--pair-denominator` and `--weighting`.
+offline, and can be regenerated from the same capture. The command computes all
+valid routing views; select token scope, router choices, assignment scope,
+denominators, weighting, class, layer and flow rank from the dashboard sidebar.
 
 The usage heatmap shows each true class's expert share minus overall usage in
 the same model and layer. The Sankey follows the same images through adjacent

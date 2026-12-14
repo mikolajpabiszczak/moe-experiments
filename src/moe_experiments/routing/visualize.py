@@ -5,9 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import plotly.graph_objects as go
-import plotly.io as pio
 from plotly.graph_objects import Figure
 from plotly.offline import get_plotlyjs
+from torch import Tensor
 
 from moe_experiments.routing.capture import load_verified_capture
 from moe_experiments.routing.summary import (
@@ -26,6 +26,7 @@ from moe_experiments.routing.summary import (
     summarize_ranked_flows,
     summarize_top2_pairs,
 )
+from moe_experiments.routing.trace import LoadedTrace
 
 
 def _labels(prefix: str, count: int) -> tuple[str, ...]:
@@ -349,61 +350,265 @@ def _select_indices(
     return selected
 
 
+def _view_key(*parts: object) -> str:
+    return "|".join(str(part) for part in parts)
+
+
+def _tensor_list(tensor: Tensor) -> list[Any]:
+    return tensor.tolist()
+
+
+def _usage_views(
+    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
+) -> dict[str, dict[str, Any]]:
+    token_scopes: tuple[TokenScope, ...] = ("cls", "patches")
+    choice_scopes: tuple[ChoiceScope, ...] = (
+        ("first", "all") if trace.top_k > 1 else ("all",)
+    )
+    views: dict[str, dict[str, Any]] = {}
+    for token_scope in token_scopes:
+        for choice_scope in choice_scopes:
+            for assignment_scope in ("requested", "executed"):
+                denominators: tuple[UsageDenominator, ...] = (
+                    ("requested_assignments", "tokens")
+                    if assignment_scope == "requested"
+                    else (
+                        "requested_assignments",
+                        "tokens",
+                        "executed_assignments",
+                    )
+                )
+                for denominator in denominators:
+                    for weighting in ("count", "gate"):
+                        summary = summarize_class_expert_usage(
+                            trace=trace,
+                            token_scope=token_scope,
+                            choice_scope=choice_scope,
+                            assignment_scope=assignment_scope,
+                            denominator=denominator,
+                            weighting=weighting,
+                        )
+                        key = _view_key(
+                            token_scope,
+                            choice_scope,
+                            assignment_scope,
+                            denominator,
+                            weighting,
+                        )
+                        views[key] = {
+                            "share_diff": _tensor_list(
+                                summary.share_diff[:, selected_classes]
+                            ),
+                            "class_shares": _tensor_list(
+                                summary.class_shares[:, selected_classes]
+                            ),
+                            "overall_shares": _tensor_list(
+                                summary.overall_shares
+                            ),
+                            "class_values": _tensor_list(
+                                summary.class_values[:, selected_classes]
+                            ),
+                            "class_drop_rate": _tensor_list(
+                                summary.class_drop_rate[:, selected_classes]
+                            ),
+                        }
+    return views
+
+
+def _rank_views(
+    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
+) -> dict[str, dict[str, Any]]:
+    choice_scopes: tuple[ChoiceScope, ...] = (
+        ("first", "all") if trace.top_k > 1 else ("all",)
+    )
+    views: dict[str, dict[str, Any]] = {}
+    for choice_scope in choice_scopes:
+        for assignment_scope in ("requested", "executed"):
+            denominators: tuple[UsageDenominator, ...] = (
+                ("requested_assignments", "tokens")
+                if assignment_scope == "requested"
+                else (
+                    "requested_assignments",
+                    "tokens",
+                    "executed_assignments",
+                )
+            )
+            for denominator in denominators:
+                summary = summarize_patch_ranks(
+                    trace=trace,
+                    choice_scope=choice_scope,
+                    assignment_scope=assignment_scope,
+                    denominator=denominator,
+                )
+                views[
+                    _view_key(choice_scope, assignment_scope, denominator)
+                ] = {
+                    "counts": _tensor_list(
+                        summary.class_rank_counts[:, selected_classes]
+                    ),
+                    "mean_shares": _tensor_list(
+                        summary.class_rank_mean_shares[:, selected_classes]
+                    ),
+                    "state_labels": summary.state_labels,
+                }
+    return views
+
+
+def _flow_views(
+    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
+) -> dict[str, dict[str, Any]]:
+    choice_scopes: tuple[ChoiceScope, ...] = (
+        ("first", "all") if trace.top_k > 1 else ("all",)
+    )
+    views: dict[str, dict[str, Any]] = {}
+    for rank in range(trace.num_experts):
+        for choice_scope in choice_scopes:
+            for assignment_scope in ("requested", "executed"):
+                summary = summarize_ranked_flows(
+                    trace=trace,
+                    rank=rank,
+                    choice_scope=choice_scope,
+                    assignment_scope=assignment_scope,
+                )
+                transitions = summary.class_transitions
+                links: list[list[list[int]]] = []
+                for class_id in selected_classes:
+                    class_links: list[list[int]] = []
+                    for transition_layer in range(trace.num_layers - 1):
+                        matrix = transitions[class_id, transition_layer]
+                        starts, ends = matrix.nonzero(as_tuple=True)
+                        class_links.extend(
+                            [
+                                transition_layer,
+                                int(start.item()),
+                                int(end.item()),
+                                int(matrix[start, end].item()),
+                            ]
+                            for start, end in zip(starts, ends, strict=True)
+                        )
+                    links.append(class_links)
+                views[_view_key(rank, choice_scope, assignment_scope)] = {
+                    "links": links,
+                    "state_labels": summary.state_labels,
+                }
+    return views
+
+
+def _pair_views(
+    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
+) -> dict[str, dict[str, Any]]:
+    if trace.top_k != 2:
+        return {}
+    views: dict[str, dict[str, Any]] = {}
+    pairs: tuple[tuple[int, int], ...] | None = None
+    for token_scope in ("cls", "patches"):
+        for assignment_scope in ("requested", "executed"):
+            denominators: tuple[PairDenominator, ...] = (
+                ("tokens",)
+                if assignment_scope == "requested"
+                else ("tokens", "executed_pairs")
+            )
+            for denominator in denominators:
+                summary = summarize_top2_pairs(
+                    trace=trace,
+                    token_scope=token_scope,
+                    assignment_scope=assignment_scope,
+                    denominator=denominator,
+                )
+                pairs = summary.pairs
+                views[
+                    _view_key(token_scope, assignment_scope, denominator)
+                ] = {
+                    "share_diff": _tensor_list(
+                        summary.share_diff[:, selected_classes]
+                    ),
+                    "class_shares": _tensor_list(
+                        summary.class_shares[:, selected_classes]
+                    ),
+                    "overall_shares": _tensor_list(summary.overall_shares),
+                    "class_counts": _tensor_list(
+                        summary.class_counts[:, selected_classes]
+                    ),
+                }
+    return {key: {"pairs": pairs, **value} for key, value in views.items()}
+
+
 def _dashboard_payload(
-    *,
-    usage: Figure,
-    flows: list[dict[str, Any]],
-    pairs: Figure | None,
+    *, trace: LoadedTrace, selected_classes: tuple[int, ...]
 ) -> str:
-    payload: dict[str, Any] = {
-        "usage": json.loads(pio.to_json(fig=usage)),
-        "classes": [
-            {
-                "class_id": item["class_id"],
-                "rank_flow": json.loads(pio.to_json(fig=item["rank_flow"])),
-                "rank_by_expert": json.loads(
-                    pio.to_json(fig=item["rank_by_expert"])
-                ),
-            }
-            for item in flows
-        ],
+    views: dict[str, Any] = {
+        "usage": _usage_views(trace=trace, selected_classes=selected_classes),
+        "ranks": _rank_views(trace=trace, selected_classes=selected_classes),
+        "flows": _flow_views(trace=trace, selected_classes=selected_classes),
     }
-    if pairs is not None:
-        payload["top2_pairs"] = json.loads(pio.to_json(fig=pairs))
+    if trace.top_k == 2:
+        views["top2_pairs"] = _pair_views(
+            trace=trace, selected_classes=selected_classes
+        )
+    payload = {
+        "top_k": trace.top_k,
+        "num_experts": trace.num_experts,
+        "layer_indices": trace.layer_indices,
+        "class_ids": selected_classes,
+        "views": views,
+    }
     return json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
 
 
 def _dashboard_html(
-    *,
-    payload: str,
-    class_ids: tuple[int, ...],
-    layer_indices: tuple[int, ...],
-    ranks: tuple[int, ...],
-    include_pairs: bool,
+    *, payload: str, trace: LoadedTrace, selected_classes: tuple[int, ...]
 ) -> str:
     class_options = "\n".join(
         f'<option value="{class_id}">class_{class_id}</option>'
-        for class_id in class_ids
+        for class_id in selected_classes
     )
     layer_options = "\n".join(
         f'<option value="{index}">Layer {layer}</option>'
-        for index, layer in enumerate(layer_indices)
+        for index, layer in enumerate(trace.layer_indices)
     )
     rank_options = "\n".join(
         f'<option value="{rank}">{_rank_label(rank=rank)}</option>'
-        for rank in ranks
+        for rank in range(trace.num_experts)
+    )
+    choice_control = (
+        ""
+        if trace.top_k == 1
+        else """
+      <div id="choice-scope-control" class="control">
+        <label for="choice-scope-select">Router choices</label>
+        <select id="choice-scope-select">
+          <option value="all">All choices</option>
+          <option value="first">First choice only</option>
+        </select>
+        <p id="choice-scope-help" class="control-help">Chooses the first
+        requested router choice or all requested choices.</p>
+      </div>"""
+    )
+    pair_control = (
+        ""
+        if trace.top_k != 2
+        else """
+      <div id="pair-denominator-control" class="control">
+        <label for="pair-denominator-select">Pair denominator</label>
+        <select id="pair-denominator-select">
+          <option value="tokens">Tokens</option>
+          <option value="executed_pairs">Executed pairs</option>
+        </select>
+        <p id="pair-denominator-help" class="control-help">Sets the base for
+        same-token pair shares; executed pairs require both choices to run.</p>
+      </div>"""
     )
     pair_panel = (
         ""
-        if not include_pairs
+        if trace.top_k != 2
         else """
-    <section>
-      <h2>Top-2 expert pairs</h2>
-      <p class="description">Compares unordered same-token expert pairs
-      for each true class with their overall frequency. In executed views,
-      both choices must survive capacity limits.</p>
-      <div id="top2-pairs" class="plot"></div>
-    </section>"""
+      <section id="top2-pairs-panel">
+        <h2>Top-2 expert pairs</h2>
+        <p class="description">Compares unordered same-token expert pairs for
+        each true class with their overall frequency. Executed pairs require
+        both choices to survive capacity limits.</p>
+        <div id="top2-pairs" class="plot"></div>
+      </section>"""
     )
     return f"""<!doctype html>
 <html lang="en">
@@ -414,67 +619,96 @@ def _dashboard_html(
   <script src="plotly.min.js"></script>
   <style>
     :root {{ color-scheme: light; }}
-    body {{
-      font-family: system-ui, sans-serif;
-      margin: 0;
-      color: #17202a;
-      background: #f5f7fa;
-    }}
-    .dashboard {{
-      display: grid;
-      grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
-      gap: 1.5rem;
-      max-width: 1600px;
-      margin: 0 auto;
-      padding: 1.5rem;
-    }}
-    .dashboard-controls {{
-      position: sticky;
-      top: 1.5rem;
-      align-self: start;
-      padding: 1rem;
-      border: 1px solid #d7dee8;
-      border-radius: 0.6rem;
-      background: #fff;
-    }}
-    .dashboard-controls label {{
-      display: block;
-      margin-top: 1rem;
-      font-weight: 600;
-    }}
+    body {{ font-family: system-ui, sans-serif; margin: 0; color: #17202a;
+      background: #f5f7fa; }}
+    .dashboard {{ display: grid; grid-template-columns: minmax(220px, 280px)
+      minmax(0, 1fr); gap: 1.5rem; max-width: 1600px; margin: 0 auto;
+      padding: 1.5rem; }}
+    .dashboard-controls {{ position: sticky; top: 1.5rem; align-self: start;
+      max-height: calc(100vh - 3rem); overflow-y: auto; padding: 1rem;
+      border: 1px solid #d7dee8; border-radius: 0.6rem; background: #fff; }}
+    .dashboard-controls label {{ display: block; margin-top: 0.8rem;
+      font-weight: 600; }}
     .dashboard-controls select {{ width: 100%; margin-top: 0.35rem; }}
+    .control-help {{ margin: 0.3rem 0 0; color: #4b5563; font-size: 0.82rem;
+      line-height: 1.3; }}
     main {{ min-width: 0; }}
     h1 {{ margin-top: 0; }}
-    section {{
-      margin-bottom: 1.5rem;
-      padding: 1rem;
-      border: 1px solid #d7dee8;
-      border-radius: 0.6rem;
-      background: #fff;
-    }}
+    section {{ margin-bottom: 1.5rem; padding: 1rem;
+      border: 1px solid #d7dee8; border-radius: 0.6rem; background: #fff; }}
     section h2 {{ margin: 0 0 0.35rem; }}
     .description {{ margin: 0 0 1rem; max-width: 78ch; color: #4b5563; }}
     .plot {{ min-height: 420px; }}
-    @media (max-width: 760px) {{
-      .dashboard {{ grid-template-columns: 1fr; padding: 0.75rem; }}
-      .dashboard-controls {{ position: static; }}
-    }}
+    @media (max-width: 760px) {{ .dashboard {{ grid-template-columns: 1fr;
+      padding: 0.75rem; }} .dashboard-controls {{ position: static;
+      max-height: none; }} }}
   </style>
 </head>
 <body>
   <div class="dashboard">
     <aside class="dashboard-controls">
       <h2>Controls</h2>
-      <label for="class-select">True class</label>
-      <select id="class-select">{class_options}</select>
-      <label for="layer-select">Layer</label>
-      <select id="layer-select">{layer_options}</select>
-      <label for="rank-select">Flow rank</label>
-      <select id="rank-select">{rank_options}</select>
+      <div id="class-control" class="control">
+        <label for="class-select">True class</label>
+        <select id="class-select">{class_options}</select>
+        <p class="control-help">Selects the class for image-level rank and flow
+        panels. Clicking a usage row selects the same class.</p>
+      </div>
+      <div id="layer-control" class="control">
+        <label for="layer-select">Layer</label>
+        <select id="layer-select">{layer_options}</select>
+        <p class="control-help">Selects one routed block for usage, pairs
+        and rank-state heatmaps.</p>
+      </div>
+      <div id="rank-control" class="control">
+        <label for="rank-select">Flow rank</label>
+        <select id="rank-select">{rank_options}</select>
+        <p class="control-help">Selects the within-image patch-usage rank
+        followed between adjacent layers; winner is rank 0.</p>
+      </div>
+      <div id="token-scope-control" class="control">
+        <label for="token-scope-select">Token scope</label>
+        <select id="token-scope-select">
+          <option value="patches">Patch tokens</option>
+          <option value="cls">CLS token</option>
+        </select>
+        <p id="token-scope-help" class="control-help">Restricts usage to
+        the CLS token or to patch tokens.</p>
+      </div>
+{choice_control}
+      <div id="assignment-scope-control" class="control">
+        <label for="assignment-scope-select">Assignment scope</label>
+        <select id="assignment-scope-select">
+          <option value="requested">Requested assignments</option>
+          <option value="executed">Capacity-retained assignments</option>
+        </select>
+        <p id="assignment-scope-help" class="control-help">Counts requested
+        routes or only assignments retained by capacity limits.</p>
+      </div>
+      <div id="denominator-control" class="control">
+        <label for="denominator-select">Usage denominator</label>
+        <select id="denominator-select">
+          <option value="requested_assignments">Requested assignments</option>
+          <option value="tokens">Tokens</option>
+          <option value="executed_assignments">Executed assignments</option>
+        </select>
+        <p id="denominator-help" class="control-help">Sets the base for expert
+        shares; executed-only denominators require executed assignments.</p>
+      </div>
+{pair_control}
+      <div id="weighting-control" class="control">
+        <label for="weighting-select">Usage weighting</label>
+        <select id="weighting-select">
+          <option value="count">Count</option>
+          <option value="gate">Raw gate probability</option>
+        </select>
+        <p id="weighting-help" class="control-help">Weights each included route
+        as one or by its raw gate probability.</p>
+      </div>
     </aside>
     <main>
       <h1>Routing dashboard</h1>
-      <section>
+      <section id="usage-panel">
         <h2>Expert usage</h2>
         <p class="description">Compares each true class's expert usage share
         with the overall share in the selected layer. Positive values mean
@@ -482,14 +716,14 @@ def _dashboard_html(
         <div id="usage" class="plot"></div>
       </section>
 {pair_panel}
-      <section>
+      <section id="rank-flow-panel">
         <h2>Image-level ranked flow</h2>
         <p class="description">Follows the same images through adjacent layers
         at the selected within-image patch-usage rank. Ribbon widths count
         images; tie and none remain explicit states.</p>
         <div id="rank-flow" class="plot"></div>
       </section>
-      <section>
+      <section id="rank-by-expert-panel">
         <h2>Rank by expert state</h2>
         <p class="description">Counts images of the selected class by
         patch-usage rank and expert state in the selected layer. Hover a cell
@@ -500,73 +734,250 @@ def _dashboard_html(
   </div>
   <script id="routing-data" type="application/json">{payload}</script>
   <script>
-    const dataElement = document.getElementById("routing-data");
-    const data = JSON.parse(dataElement.textContent);
-    const classSelect = document.getElementById("class-select");
-    const layerSelect = document.getElementById("layer-select");
-    const rankSelect = document.getElementById("rank-select");
-    const classes = new Map(
-      data.classes.map(item => [String(item.class_id), item]),
+    const data = JSON.parse(
+      document.getElementById("routing-data").textContent,
     );
+    const byId = id => document.getElementById(id);
+    const classSelect = byId("class-select");
+    const layerSelect = byId("layer-select");
+    const rankSelect = byId("rank-select");
+    const tokenSelect = byId("token-scope-select");
+    const choiceSelect = byId("choice-scope-select");
+    const assignmentSelect = byId("assignment-scope-select");
+    const denominatorSelect = byId("denominator-select");
+    const pairDenominatorSelect = byId("pair-denominator-select");
+    const weightingSelect = byId("weighting-select");
+    const viridis = [[0, "#440154"], [0.111111, "#482878"],
+      [0.222222, "#3e4989"], [0.333333, "#31688e"],
+      [0.444444, "#26828e"], [0.555556, "#1f9e89"],
+      [0.666667, "#35b779"], [0.777778, "#6ece58"],
+      [0.888889, "#b5de2b"], [1, "#fde725"]];
+    const choices = () => choiceSelect ? choiceSelect.value : "all";
+    const key = (...parts) => parts.join("|");
+    const classIndex = () => data.class_ids.indexOf(Number(classSelect.value));
+    const layer = () => Number(layerSelect.value);
+    const expertLabels = data.num_experts === undefined ? [] :
+      Array.from({{length: data.num_experts}}, (_, i) => `expert_${{i}}`);
+    const classLabels = data.class_ids.map(id => `class_${{id}}`);
 
-    function dashboardFigure(figure) {{
-      const copy = JSON.parse(JSON.stringify(figure));
-      delete copy.layout.updatemenus;
-      return copy;
-    }}
-
-    function selectTrace(figure, index) {{
-      const dashboard = dashboardFigure(figure);
-      dashboard.data.forEach((trace, traceIndex) => {{
-        trace.visible = traceIndex === index;
-      }});
-      return dashboard;
-    }}
-
-    function render(elementId, figure) {{
-      Plotly.react(elementId, figure.data, figure.layout);
-    }}
-
-    function selectClass(classId) {{
-      const figures = classes.get(String(classId));
-      if (!figures) return;
-      classSelect.value = String(classId);
-      render("rank-flow", selectTrace(
-        figures.rank_flow,
-        rankSelect.selectedIndex,
-      ));
-      render("rank-by-expert", selectTrace(
-        figures.rank_by_expert,
-        layerSelect.selectedIndex,
-      ));
-    }}
-
-    function selectLayer() {{
-      render("usage", selectTrace(data.usage, layerSelect.selectedIndex));
-      if (data.top2_pairs) {{
-        render(
-          "top2-pairs",
-          selectTrace(data.top2_pairs, layerSelect.selectedIndex),
-        );
+    function selectOption(select, value) {{
+      const found = [...select.options].some(
+        option => option.value === value);
+      if (select && found) {{
+        select.value = value;
       }}
-      selectClass(classSelect.value);
     }}
 
-    classSelect.addEventListener(
-      "change",
-      () => selectClass(classSelect.value),
-    );
-    layerSelect.addEventListener("change", selectLayer);
-    rankSelect.addEventListener(
-      "change",
-      () => selectClass(classSelect.value),
-    );
-    selectLayer();
-    document.getElementById("usage").on("plotly_click", event => {{
+    function currentHelp(select, descriptions) {{
+      const help = byId(`${{select.id.replace("-select", "-help")}}`);
+      if (help) help.textContent = descriptions[select.value];
+    }}
+
+    function commonHeatmap(layoutTitle, values, x, y, customdata,
+                           hovertemplate, ztitle) {{
+      return {{
+        data: [{{
+          type: "heatmap", x, y, z: values, customdata,
+          colorscale: viridis,
+          colorbar: {{title: {{text: ztitle}}}}, hovertemplate,
+        }}],
+        layout: {{title: {{text: layoutTitle}}, xaxis: {{title: {{text: x[0]
+          && typeof x[0] === "string" && x[0].startsWith("expert_")
+          ? "Expert" : "Unordered expert pair"}}}}, yaxis: {{title: {{
+          text: "True class"}}}}}},
+      }};
+    }}
+
+    function renderUsage() {{
+      const usageKey = key(tokenSelect.value, choices(),
+        assignmentSelect.value, denominatorSelect.value,
+        weightingSelect.value);
+      const view = data.views.usage[usageKey];
+      const selectedLayer = layer();
+      const customdata = view.class_values[selectedLayer].map(
+        (row, classRow) => row.map((value, expert) => [
+          view.class_shares[selectedLayer][classRow][expert],
+          view.overall_shares[selectedLayer][expert], value,
+          view.class_drop_rate[selectedLayer][classRow],
+        ]),
+      );
+      const figure = commonHeatmap(
+        `Expert usage: true class minus overall; ` +
+        `tokens=${{tokenSelect.value}}; ` +
+        `choices=${{choices()}}; assignments=${{assignmentSelect.value}}; ` +
+        `denominator=${{denominatorSelect.value}}; ` +
+        `weighting=${{weightingSelect.value}}`,
+        view.share_diff[selectedLayer], expertLabels, classLabels,
+        customdata, "class=%{{y}}<br>expert=%{{x}}<br>difference=%{{z:.4f}}" +
+        "<br>class share=%{{customdata[0]:.4f}}" +
+        "<br>overall share=%{{customdata[1]:.4f}}" +
+        "<br>value=%{{customdata[2]:.4f}}<br>drop rate=" +
+        "%{{customdata[3]:.4f}}<extra></extra>", "Class share - overall share",
+      );
+      Plotly.react("usage", figure.data, figure.layout);
+    }}
+
+    function renderPairs() {{
+      if (!pairDenominatorSelect) return;
+      const pairKey = key(tokenSelect.value, assignmentSelect.value,
+        pairDenominatorSelect.value);
+      const view = data.views.top2_pairs[pairKey];
+      const selectedLayer = layer();
+      const customdata = view.class_counts[selectedLayer].map(
+        (row, classRow) => row.map((count, pair) => [
+          view.class_shares[selectedLayer][classRow][pair],
+          view.overall_shares[selectedLayer][pair], count,
+        ]),
+      );
+      const pairLabels = view.pairs.map(pair => pair.join("-"));
+      const figure = commonHeatmap(
+        `Top-2 pair frequency: true class minus overall; ` +
+        `tokens=${{tokenSelect.value}}; ` +
+        `assignments=${{assignmentSelect.value}}; ` +
+        `denominator=${{pairDenominatorSelect.value}}`,
+        view.share_diff[selectedLayer], pairLabels, classLabels,
+        customdata,
+        "class=%{{y}}<br>pair=%{{x}}<br>difference=%{{z:.4f}}" +
+        "<br>class share=%{{customdata[0]:.4f}}" +
+        "<br>overall share=%{{customdata[1]:.4f}}" +
+        "<br>count=%{{customdata[2]}}<extra></extra>",
+        "Class share - overall share",
+      );
+      Plotly.react("top2-pairs", figure.data, figure.layout);
+    }}
+
+    function renderRanks() {{
+      const rankKey = key(choices(), assignmentSelect.value,
+        denominatorSelect.value);
+      const view = data.views.ranks[rankKey];
+      const selectedLayer = layer();
+      const selectedClass = classIndex();
+      const figure = {{
+        data: [{{
+          type: "heatmap", x: view.state_labels,
+          y: Array.from({{length: data.num_experts}}, (_, rank) =>
+            rank === 0 ? "winner" : rank === 1 ? "runner-up" :
+              `rank ${{rank + 1}}`),
+          z: view.counts[selectedLayer][selectedClass],
+          customdata: view.mean_shares[selectedLayer][selectedClass],
+          colorscale: viridis,
+          hovertemplate: "rank=%{{y}}<br>state=%{{x}}<br>image count=%{{z}}" +
+            "<br>mean patch share=%{{customdata:.4f}}<extra></extra>",
+        }}],
+        layout: {{
+          title: {{text: `Class ${{classSelect.value}} patch-usage ranks ` +
+            `(mean patch share shown on hover); choices=${{choices()}}; ` +
+            `assignments=${{assignmentSelect.value}}; ` +
+            `denominator=${{denominatorSelect.value}}`}},
+          xaxis: {{title: {{text: "Expert / tie / none"}}}},
+          yaxis: {{title: {{text: "Patch-usage rank"}}}},
+        }},
+      }};
+      Plotly.react("rank-by-expert", figure.data, figure.layout);
+    }}
+
+    function renderFlow() {{
+      const flowKey = key(rankSelect.value, choices(), assignmentSelect.value);
+      const view = data.views.flows[flowKey];
+      const labels = [`class_${{classSelect.value}}`,
+        ...data.layer_indices.flatMap(
+        layerIndex => view.state_labels.map(
+          state => `Layer ${{layerIndex}}: ${{state}}`),
+      )];
+      const stateCount = view.state_labels.length;
+      const starts = [];
+      const ends = [];
+      const values = [];
+      const links = view.links[classIndex()];
+      const baseEnd = (transitionLayer, state) =>
+        1 + transitionLayer * stateCount + state;
+      const firstCounts = new Map();
+      for (const [transitionLayer, start, end, value] of links) {{
+        if (transitionLayer !== 0) continue;
+        firstCounts.set(start, (firstCounts.get(start) || 0) + value);
+      }}
+      for (const [state, value] of firstCounts) {{
+        ends.push(baseEnd(0, state)); values.push(value);
+      }}
+      starts.push(...[...firstCounts].map(() => 0));
+      for (const [transitionLayer, start, end, value] of links) {{
+        if (transitionLayer >= data.layer_indices.length - 1) continue;
+        starts.push(baseEnd(transitionLayer, start));
+        ends.push(baseEnd(transitionLayer + 1, end));
+        values.push(value);
+      }}
+      const figure = {{
+        data: [{{type: "sankey", node: {{label: labels}}, link: {{
+          source: starts, target: ends, value: values,
+        }}, valueformat: ",d", valuesuffix: " images"}}],
+        layout: {{title: {{text: `Image-level patch usage flow for class ` +
+          `${{classSelect.value}}; choices=${{choices()}}; ` +
+          `assignments=${{assignmentSelect.value}}`}}}},
+      }};
+      Plotly.react("rank-flow", figure.data, figure.layout);
+    }}
+
+    function reconcileOptions() {{
+      const executed = assignmentSelect.value === "executed";
+      denominatorSelect.querySelector(
+        '[value="executed_assignments"]').disabled =
+        !executed;
+      if (!executed && denominatorSelect.value === "executed_assignments") {{
+        selectOption(denominatorSelect, "requested_assignments");
+      }}
+      if (pairDenominatorSelect) {{
+        pairDenominatorSelect.querySelector(
+          '[value="executed_pairs"]').disabled =
+          !executed;
+        if (!executed && pairDenominatorSelect.value === "executed_pairs") {{
+          selectOption(pairDenominatorSelect, "tokens");
+        }}
+      }}
+    }}
+
+    function renderAll() {{
+      reconcileOptions();
+      currentHelp(tokenSelect, {{
+        patches: "Patch tokens only, excluding the CLS token.",
+        cls: "The single CLS token in each routed layer.",
+      }});
+      if (choiceSelect) currentHelp(choiceSelect, {{
+        all: "Every requested router choice is included.",
+        first: "Only router choice 0; secondary choices are not promoted.",
+      }});
+      currentHelp(assignmentSelect, {{
+        requested: "Every requested route, including capacity drops.",
+        executed: "Only capacity-retained assignments that actually ran.",
+      }});
+      currentHelp(denominatorSelect, {{
+        requested_assignments: "Share of all requested assignment slots.",
+        tokens: "Share per token; with top-k routes, totals can exceed one.",
+        executed_assignments: "Conditional share among assignments that ran.",
+      }});
+      if (pairDenominatorSelect) currentHelp(pairDenominatorSelect, {{
+        tokens: "Share of all token-level requested pairs, retaining drops.",
+        executed_pairs:
+          "Conditional share among pairs where both choices ran.",
+      }});
+      currentHelp(weightingSelect, {{
+        count: "Each included assignment contributes one.",
+        gate: "Each assignment contributes its raw gate probability.",
+      }});
+      renderUsage(); renderPairs(); renderRanks(); renderFlow();
+    }}
+
+    [classSelect, layerSelect, rankSelect, tokenSelect, choiceSelect,
+      assignmentSelect, denominatorSelect, pairDenominatorSelect,
+      weightingSelect].filter(Boolean).forEach(select =>
+        select.addEventListener("change", renderAll));
+    renderAll();
+    byId("usage").on("plotly_click", event => {{
       const point = event.points[0];
       const label = Array.isArray(point.y) ? point.y[0] : point.y;
       const match = /^class_([0-9]+)$/.exec(label);
-      if (match && classes.has(match[1])) selectClass(match[1]);
+      if (match && data.class_ids.includes(Number(match[1]))) {{
+        selectOption(classSelect, match[1]); renderAll();
+      }}
     }});
   </script>
 </body>
@@ -579,14 +990,7 @@ def analyze_routing(
     tracking_directory: Path,
     capture_run_id: str,
     output_dir: Path,
-    token_scope: TokenScope = "patches",
-    choice_scope: ChoiceScope = "all",
-    assignment_scope: AssignmentScope = "requested",
-    denominator: UsageDenominator = "requested_assignments",
-    pair_denominator: PairDenominator = "tokens",
-    weighting: Weighting = "count",
     class_ids: tuple[int, ...] | None = None,
-    ranks: tuple[int, ...] | None = None,
 ) -> Path:
     """Create one offline dashboard from a verified routing capture.
 
@@ -594,15 +998,7 @@ def analyze_routing(
         tracking_directory: Local MLflow tracking directory.
         capture_run_id: Verified FINISHED routing capture run ID.
         output_dir: Directory receiving the dashboard and shared Plotly bundle.
-        token_scope: CLS or patch-token usage view.
-        choice_scope: First or all router choices.
-        assignment_scope: Requested or capacity-retained assignments.
-        denominator: Usage share denominator.
-        pair_denominator: Top-2 pair share denominator.
-        weighting: Count or raw gate weighting for usage only.
         class_ids: Classes included in rank visualizations; defaults to all.
-        ranks: Patch-usage ranks included in flow visualizations;
-            defaults to 0.
 
     Returns:
         Path to the generated dashboard.html file.
@@ -620,84 +1016,11 @@ def analyze_routing(
         limit=trace.num_classes,
         label="class",
     )
-    selected_ranks = tuple(
-        sorted(
-            _select_indices(
-                values=ranks,
-                default=(0,),
-                limit=trace.num_experts,
-                label="rank",
-            )
-        )
-    )
-    usage = summarize_class_expert_usage(
-        trace=trace,
-        token_scope=token_scope,
-        choice_scope=choice_scope,
-        assignment_scope=assignment_scope,
-        denominator=denominator,
-        weighting=weighting,
-    )
-    rank_summary = summarize_patch_ranks(
-        trace=trace,
-        choice_scope=choice_scope,
-        assignment_scope=assignment_scope,
-        denominator=denominator,
-    )
-    flows = {
-        rank: summarize_ranked_flows(
-            trace=trace,
-            rank=rank,
-            choice_scope=choice_scope,
-            assignment_scope=assignment_scope,
-        )
-        for rank in selected_ranks
-    }
-    pairs = (
-        summarize_top2_pairs(
-            trace=trace,
-            token_scope=token_scope,
-            assignment_scope=assignment_scope,
-            denominator=pair_denominator,
-        )
-        if trace.top_k == 2
-        else None
-    )
-    usage_figure = build_usage_heatmap(
-        summary=usage, layer_indices=trace.layer_indices
-    )
-    class_figures = [
-        {
-            "class_id": class_id,
-            "rank_flow": build_ranked_flow_sankey(
-                flows=flows,
-                layer_indices=trace.layer_indices,
-                class_id=class_id,
-            ),
-            "rank_by_expert": build_rank_by_expert_heatmap(
-                summary=rank_summary,
-                layer_indices=trace.layer_indices,
-                class_id=class_id,
-            ),
-        }
-        for class_id in selected_classes
-    ]
-    pair_figure = (
-        build_top2_pair_heatmap(
-            summary=pairs, layer_indices=trace.layer_indices
-        )
-        if pairs is not None
-        else None
-    )
     payload = _dashboard_payload(
-        usage=usage_figure, flows=class_figures, pairs=pair_figure
+        trace=trace, selected_classes=selected_classes
     )
     dashboard_html = _dashboard_html(
-        payload=payload,
-        class_ids=selected_classes,
-        layer_indices=trace.layer_indices,
-        ranks=selected_ranks,
-        include_pairs=pair_figure is not None,
+        payload=payload, trace=trace, selected_classes=selected_classes
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)

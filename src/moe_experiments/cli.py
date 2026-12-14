@@ -1,7 +1,7 @@
 """Package command-line interface."""
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 import typer
 
@@ -182,37 +182,9 @@ def analyze_routing_command(
         Path,
         typer.Option("--output-dir", help="Directory for offline HTML plots."),
     ],
-    token_scope: Annotated[
-        Literal["cls", "patches"],
-        typer.Option(help="Token subset: cls or patches."),
-    ] = "patches",
-    choice_scope: Annotated[
-        Literal["first", "all"],
-        typer.Option(help="Router choices: first or all."),
-    ] = "all",
-    assignment_scope: Annotated[
-        Literal["requested", "executed"],
-        typer.Option(help="Assignments: requested or capacity-executed."),
-    ] = "requested",
-    denominator: Annotated[
-        Literal["requested_assignments", "tokens", "executed_assignments"],
-        typer.Option(help="Usage share denominator."),
-    ] = "requested_assignments",
-    pair_denominator: Annotated[
-        Literal["tokens", "executed_pairs"],
-        typer.Option(help="Top-2 pair share denominator."),
-    ] = "tokens",
-    weighting: Annotated[
-        Literal["count", "gate"],
-        typer.Option(help="Usage weighting: count or gate."),
-    ] = "count",
     classes: Annotated[
         str | None,
         typer.Option(help="Comma-separated true class IDs for rank plots."),
-    ] = None,
-    ranks: Annotated[
-        str | None,
-        typer.Option(help="Comma-separated patch-usage ranks (0 = winner)."),
     ] = None,
 ) -> None:
     """Visualize a verified routing capture without inference or mutation.
@@ -221,14 +193,7 @@ def analyze_routing_command(
         tracking_directory: Local MLflow tracking directory.
         run_id: Verified FINISHED routing capture run ID.
         output_dir: Directory receiving self-contained Plotly HTML files.
-        token_scope: CLS or patch-token usage view.
-        choice_scope: First or all requested router choices.
-        assignment_scope: Requested or capacity-retained assignments.
-        denominator: Expert usage share denominator.
-        pair_denominator: Top-2 pair share denominator.
-        weighting: Count or raw-gate usage weighting.
         classes: Optional comma-separated class IDs; defaults to all classes.
-        ranks: Optional comma-separated ranks; defaults to winner rank zero.
 
     Raises:
         ValueError: If selectors or the published capture are invalid.
@@ -238,14 +203,7 @@ def analyze_routing_command(
         tracking_directory=tracking_directory,
         capture_run_id=run_id,
         output_dir=output_dir,
-        token_scope=token_scope,
-        choice_scope=choice_scope,
-        assignment_scope=assignment_scope,
-        denominator=denominator,
-        pair_denominator=pair_denominator,
-        weighting=weighting,
         class_ids=_parse_indices(value=classes, label="class"),
-        ranks=_parse_indices(value=ranks, label="rank"),
     )
 
 
