@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import plotly.graph_objects as go
+import plotly.io as pio
 import pytest
 from typer.testing import CliRunner
 
@@ -76,6 +77,10 @@ def _trace(*, top_k: int = 1) -> LoadedTrace:
         choices=choices,
         retained=retained,
     )
+
+
+def _figure_json(figure: go.Figure) -> object:
+    return json.loads(pio.to_json(fig=figure))
 
 
 def test_usage_heatmap_uses_class_difference_and_labels_view() -> None:
@@ -218,35 +223,29 @@ def test_analyze_writes_one_deterministic_dashboard_with_all_views(
     )
     assert match is not None
     payload = json.loads(match.group(1))
-    assert (
-        payload["usage"]
-        == build_usage_heatmap(
-            summary=usage, layer_indices=trace.layer_indices
-        ).to_plotly_json()
+    assert payload["usage"] == _figure_json(
+        build_usage_heatmap(summary=usage, layer_indices=trace.layer_indices)
     )
-    assert (
-        payload["top2_pairs"]
-        == build_top2_pair_heatmap(
+    assert payload["top2_pairs"] == _figure_json(
+        build_top2_pair_heatmap(
             summary=pairs, layer_indices=trace.layer_indices
-        ).to_plotly_json()
+        )
     )
     assert [item["class_id"] for item in payload["classes"]] == [0, 1]
     for class_id, item in zip((0, 1), payload["classes"], strict=True):
-        assert (
-            item["rank_flow"]
-            == build_ranked_flow_sankey(
+        assert item["rank_flow"] == _figure_json(
+            build_ranked_flow_sankey(
                 flows=flows,
                 layer_indices=trace.layer_indices,
                 class_id=class_id,
-            ).to_plotly_json()
+            )
         )
-        assert (
-            item["rank_by_expert"]
-            == build_rank_by_expert_heatmap(
+        assert item["rank_by_expert"] == _figure_json(
+            build_rank_by_expert_heatmap(
                 summary=ranks,
                 layer_indices=trace.layer_indices,
                 class_id=class_id,
-            ).to_plotly_json()
+            )
         )
     assert re.findall(r'<option value="([0-9]+)">', html) == ["0", "1"]
     assert "Plotly.react" in html
