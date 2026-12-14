@@ -188,7 +188,8 @@ def test_analyze_writes_self_contained_html_and_top2_outputs(
         "top2_pairs.html",
     }
     first = {path.name: path.read_text(encoding="utf-8") for path in paths}
-    assert all("plotly.js" in html for html in first.values())
+    assert (output / "plotly.min.js").is_file()
+    assert all("plotly.min.js" in html for html in first.values())
     analyze_routing(
         tracking_directory=tmp_path / "tracking",
         capture_run_id="capture",

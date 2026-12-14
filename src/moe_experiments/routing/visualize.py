@@ -194,6 +194,9 @@ def build_ranked_flow_sankey(
     if not flows:
         raise ValueError("flows must contain at least one rank")
     ordered = sorted(flows)
+    first = flows[ordered[0]]
+    if class_id >= first.class_image_counts.shape[0] or class_id < 0:
+        raise ValueError("class_id is outside the trace class range")
     traces = [
         _rank_sankey_trace(
             summary=flows[rank], layer_indices=layer_indices, class_id=class_id
@@ -202,9 +205,6 @@ def build_ranked_flow_sankey(
     ]
     for index, trace in enumerate(traces):
         trace.visible = index == 0
-    first = flows[ordered[0]]
-    if class_id >= first.class_image_counts.shape[0] or class_id < 0:
-        raise ValueError("class_id is outside the trace class range")
     buttons = [
         {
             "label": _rank_label(rank),
@@ -323,34 +323,25 @@ def build_rank_by_expert_heatmap(
     )
 
 
-def _selected_classes(
-    *, classes: int, class_ids: tuple[int, ...] | None
+def _select_indices(
+    *,
+    values: tuple[int, ...] | None,
+    default: tuple[int, ...],
+    limit: int,
+    label: str,
 ) -> tuple[int, ...]:
-    selected = tuple(range(classes)) if class_ids is None else class_ids
-    if not selected or any(
-        class_id < 0 or class_id >= classes for class_id in selected
-    ):
-        raise ValueError("class selection is outside the trace class range")
+    selected = default if values is None else values
+    if not selected or any(index < 0 or index >= limit for index in selected):
+        raise ValueError(f"{label} selection is outside the trace range")
     if len(set(selected)) != len(selected):
-        raise ValueError("class selection contains duplicates")
-    return selected
-
-
-def _selected_ranks(
-    *, experts: int, ranks: tuple[int, ...] | None
-) -> tuple[int, ...]:
-    selected = (0,) if ranks is None else ranks
-    if not selected or any(rank < 0 or rank >= experts for rank in selected):
-        raise ValueError("rank selection is outside the expert range")
-    if len(set(selected)) != len(selected):
-        raise ValueError("rank selection contains duplicates")
+        raise ValueError(f"{label} selection contains duplicates")
     return selected
 
 
 def _write_html(*, figure: Figure, path: Path) -> Path:
     figure.write_html(
         file=path,
-        include_plotlyjs=True,
+        include_plotlyjs="directory",
         full_html=True,
         div_id=f"routing-{path.stem}",
     )
@@ -397,10 +388,18 @@ def analyze_routing(
     trace = load_verified_capture(
         tracking_directory=tracking_directory, capture_run_id=capture_run_id
     )
-    selected_classes = _selected_classes(
-        classes=trace.num_classes, class_ids=class_ids
+    selected_classes = _select_indices(
+        values=class_ids,
+        default=tuple(range(trace.num_classes)),
+        limit=trace.num_classes,
+        label="class",
     )
-    selected_ranks = _selected_ranks(experts=trace.num_experts, ranks=ranks)
+    selected_ranks = _select_indices(
+        values=ranks,
+        default=(0,),
+        limit=trace.num_experts,
+        label="rank",
+    )
     usage = summarize_class_expert_usage(
         trace=trace,
         token_scope=token_scope,
@@ -424,6 +423,16 @@ def analyze_routing(
         )
         for rank in selected_ranks
     }
+    pairs = (
+        summarize_top2_pairs(
+            trace=trace,
+            token_scope=token_scope,
+            assignment_scope=assignment_scope,
+            denominator=pair_denominator,
+        )
+        if trace.top_k == 2
+        else None
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = [
         _write_html(
@@ -464,13 +473,7 @@ def analyze_routing(
                 ),
             )
         )
-    if trace.top_k == 2:
-        pairs = summarize_top2_pairs(
-            trace=trace,
-            token_scope=token_scope,
-            assignment_scope=assignment_scope,
-            denominator=pair_denominator,
-        )
+    if pairs is not None:
         paths.append(
             _write_html(
                 figure=build_top2_pair_heatmap(

@@ -206,8 +206,9 @@ task analyze:routing RUN_ID="<routing-capture-run-id>" \
 ```
 
 `capture-routing` is the separate full-test routing pass; `analyze-routing`
-performs no inference and does not depend on official evaluation. Plot files are
-self-contained HTML and can be regenerated from the same capture. The command
+performs no inference and does not depend on official evaluation. Plot files
+use one shared `plotly.min.js` bundle in the output directory, remain fully
+offline, and can be regenerated from the same capture. The command
 selects one counting view with `--token-scope`, `--choice-scope`,
 `--assignment-scope`, `--denominator`, `--pair-denominator` and `--weighting`.
 

@@ -935,8 +935,9 @@ and single-owner, matching the operational assumption for official evaluation.
 
 `moe-experiments analyze-routing --tracking-dir PATH --run-id CAPTURE_ID
 --output-dir PATH` reads one verified FINISHED `routing-v1` capture through
-`load_verified_capture` and writes self-contained Plotly HTML files. Analysis is
-strictly offline: it creates no MLflow run, loads no dataset and does not invoke
+`load_verified_capture` and writes self-contained Plotly HTML views plus one
+shared `plotly.min.js` bundle in the output directory. Analysis is strictly
+offline: it creates no MLflow run, loads no dataset and does not invoke
 capture, recovery or official evaluation. Invalid, incomplete, unverified or
 tampered captures fail before output is created. Regenerating plots from the same
 verified capture is allowed and overwrites only the selected output files.
